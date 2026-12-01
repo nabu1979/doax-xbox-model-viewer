@@ -6,9 +6,10 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.Choreographer
-import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.widget.*
+import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.google.android.filament.IndirectLight
@@ -17,6 +18,8 @@ import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
 import java.io.File
+import org.json.JSONObject
+import java.nio.ByteOrder
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
@@ -31,7 +34,22 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private val labels = listOf("ヒトミ · Aries", "あやね · Nymph", "かすみ · Cyclamen", "ティナ · Sirius",
         "エレナ · Panache", "レイファン · Robin", "リサ · Brigit", "クリスティ · Lapis lazuli")
     private var iso: Uri? = null
-    private var current: File? = null
+    private lateinit var controls: MotionControls
+    private var playback: PyObject? = null
+    private var joints = IntArray(0)
+    private var displayedSlot = -1
+    private var displayedTick = 0
+    private var requestedTick = 0
+    private var playing = false
+    private var poseBusy = false
+    private var saving = false
+    private var revision = 0
+    private var clock = 0L
+    private var clockTick = 0
+    private var renderFrames = 0
+    private var lastRender = 0L
+
+    private fun refreshView() { renderFrames = 6 }
     private var pendingSave: File? = null
     private var selected = 0
     private var generation = 0
@@ -47,7 +65,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(244, 243, 239))
         }
-        val surface = SurfaceView(this)
+        val surface = TextureView(this).apply { contentDescription = "3Dモデル" }
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(6),dp(16),dp(8)) }
         picker = Spinner(this).apply {
             adapter = ArrayAdapter(this@ViewerActivity, android.R.layout.simple_spinner_dropdown_item, labels)
@@ -55,6 +73,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             setSelection(selected)
         }
         controls.addView(picker)
+        this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback)
+        controls.addView(this.controls)
         val buttons = LinearLayout(this)
         source = Button(this).apply { text = "ISOを選ぶ"; setOnClickListener { openDisc() } }
         save = Button(this).apply { text = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
@@ -68,6 +88,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val camera = Manipulator.Builder().targetPosition(0f,0f,-4f)
             .orbitHomePosition(0f,0f,-7.3f).viewport(1,1).build(Manipulator.Mode.ORBIT)
         viewer = ModelViewer(surface, manipulator = camera)
+        viewer.view.setShadowingEnabled(false)
+        viewer.view.isPostProcessingEnabled = false
         viewer.renderer.clearOptions = Renderer.ClearOptions().apply {
             clear = true
             clearColor = floatArrayOf(0.29f, 0.33f, 0.36f, 1f)
@@ -77,14 +99,19 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         viewer.engine.lightManager.apply {
             setDirection(getInstance(viewer.light), -0.45f,-0.7f,0.65f)
         }
-        surface.setOnTouchListener { _, event -> viewer.onTouchEvent(event); true }
+        surface.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refreshView() }
+        surface.setOnTouchListener { _, event ->
+            viewer.onTouchEvent(event)
+            refreshView()
+            true
+        }
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (position != selected) { selected = position; iso?.let(::load) }
+                if (position != selected) { selected = position; iso?.let { load(it) } }
             }
         }
-        iso?.let(::load)
+        iso?.let { load(it, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0) }
     }
 
     private fun openDisc() {
@@ -96,18 +123,56 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun chooseDestination() {
-        pendingSave = current ?: return
-        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "model/gltf-binary"
-            putExtra(Intent.EXTRA_TITLE, keys[selected] + "-standing.glb")
-        }, 2)
+        val session = playback ?: return
+        if (!save.isEnabled || saving) return
+        freeze()
+        val slot = displayedSlot
+        val tick = displayedTick
+        val key = keys[selected]
+        val version = generation
+        saving = true
+        save.isEnabled = false
+        status.text = "停止位置のGLBを作成中…"
+        worker.execute {
+            var file: File? = null
+            val result = runCatching {
+                val target = File.createTempFile("pose-", ".glb", cacheDir)
+                file = target
+                session.callAttr("save", slot, tick, target.absolutePath)
+                target
+            }
+            runOnUiThread {
+                if (version != generation || isDestroyed) { file?.delete(); return@runOnUiThread }
+                result.onSuccess { target ->
+                    pendingSave = target
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "model/gltf-binary"
+                        putExtra(Intent.EXTRA_TITLE, "%s-m%03d-f%04d.glb".format(key, slot, tick+1))
+                    }, 2)
+                }.onFailure {
+                    file?.delete()
+                    saving = false
+                    status.text = it.localizedMessage
+                    updateSave()
+                }
+            }
+        }
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request,result,data)
         val uri = data?.data
-        if (result != RESULT_OK || uri == null) { if (request == 2) pendingSave = null; return }
+        if (result != RESULT_OK || uri == null) {
+            if (request == 2) {
+                pendingSave?.delete()
+                pendingSave = null
+                saving = false
+                status.text = "ドラッグで回転 · ピンチでズーム"
+                updateSave()
+            }
+            return
+        }
         when (request) {
             1 -> {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -121,7 +186,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 save.isEnabled = false
                 val input = runCatching { file.inputStream() }.getOrElse {
                     status.text = "一時ファイルを読み取れません。ISOをもう一度選んでください。"
-                    save.isEnabled = current != null
+                    saving = false
+                    updateSave()
                     return
                 }
                 val version = generation
@@ -132,10 +198,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                             target.use { src.copyTo(it) }
                         }
                     }
+                    file.delete()
                     runOnUiThread {
                         if (version == generation && !isDestroyed) {
                             status.text = outcome.fold({ "GLBを保存しました。" }, { "保存に失敗しました。 " + it.localizedMessage })
-                            save.isEnabled = current != null
+                            saving = false
+                            updateSave()
                         }
                     }
                 }
@@ -143,47 +211,154 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
     }
 
-    private fun load(uri: Uri) {
+    private fun updateSave() {
+        save.isEnabled = playback != null && !saving && displayedSlot == controls.motion?.slot &&
+                (playing || displayedTick == requestedTick)
+    }
+
+    private fun freeze() {
+        playing = false
+        controls.playing(false)
+        revision++
+        requestedTick = displayedTick
+    }
+
+    private fun seekTo(tick: Int) {
+        freeze()
+        requestedTick = tick
+        dispatchPose()
+        updateSave()
+    }
+
+    private fun togglePlayback() {
+        if (playing) {
+            freeze()
+        } else {
+            if (displayedSlot != controls.motion?.slot || displayedTick != requestedTick) return
+            playing = true
+            clockTick = displayedTick
+            clock = System.nanoTime()
+            controls.playing(true)
+        }
+        updateSave()
+    }
+
+    private fun dispatchPose() {
+        val session = playback ?: return
+        val motion = controls.motion ?: return
+        val tick = requestedTick
+        if (poseBusy || (motion.slot == displayedSlot && tick == displayedTick)) return
+        poseBusy = true
+        val version = generation
+        val request = revision
+        worker.execute {
+            val result = runCatching {
+                session.callAttr("matrices", motion.slot, tick).toJava(ByteArray::class.java)
+            }
+            runOnUiThread {
+                if (version != generation || isDestroyed) return@runOnUiThread
+                poseBusy = false
+                if (request == revision) result.mapCatching { bytes ->
+                    placeBones(bytes)
+                    displayedSlot = motion.slot
+                    displayedTick = tick
+                    controls.showFrame(tick)
+                    refreshView()
+                }.onFailure {
+                    freeze()
+                    status.text = it.localizedMessage
+                    // Leave the current rendered pose in place until the next explicit selection.
+                    requestedTick = -1
+                }
+                updateSave()
+            }
+        }
+    }
+
+    private fun placeBones(bytes: ByteArray) {
+        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        require(data.remaining() == joints.size * 16)
+        val matrix = FloatArray(16)
+        val tm = viewer.engine.transformManager
+        tm.openLocalTransformTransaction()
+        try {
+            for (joint in joints) {
+                data.get(matrix)
+                tm.setTransform(joint, matrix)
+            }
+        } finally { tm.commitLocalTransformTransaction() }
+        viewer.animator?.updateBoneMatrices()
+    }
+
+    private data class Loaded(val session: PyObject, val info: JSONObject, val buffer: ByteBuffer,
+                              val slot: Int, val tick: Int)
+
+    private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0) {
         val version = ++generation
         val key = keys[selected]
-        val previous = current
-        current = null
+        freeze()
+        playback = null
+        poseBusy = false
+        saving = pendingSave != null
         save.isEnabled = false
         source.isEnabled = false
         picker.isEnabled = false
+        controls.visibility = View.GONE
         viewer.destroyModel()
         status.text = labels[selected] + " をISOから変換中…"
         worker.execute {
-            val file = File.createTempFile("standing-", ".glb", cacheDir)
             val outcome = runCatching {
                 synchronized(Python::class.java) {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                 }
                 val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: error("ISOを開けません。")
-                descriptor.use {
-                    Python.getInstance().getModule("exporter").callAttr("export_fd", it.fd, key, file.absolutePath)
+                val session = descriptor.use {
+                    Python.getInstance().getModule("playback").callAttr("Playback", it.fd, key)
                 }
-                val bytes = file.readBytes()
-                ByteBuffer.allocateDirect(bytes.size).apply { put(bytes); flip() }
+                val initial = JSONObject(session.callAttr("info").toString())
+                val slot = if (savedSlot >= 0) savedSlot else initial.getInt("slot")
+                val tick = if (savedSlot >= 0) savedTick else initial.getInt("tick")
+                val bytes = session.callAttr("preview", slot, tick).toJava(ByteArray::class.java)
+                Loaded(session, JSONObject(session.callAttr("info").toString()),
+                    ByteBuffer.allocateDirect(bytes.size).apply { put(bytes); flip() }, slot, tick)
             }
             runOnUiThread {
-                if (version != generation || isDestroyed) { file.delete(); return@runOnUiThread }
+                if (version != generation || isDestroyed) return@runOnUiThread
                 source.isEnabled = true
                 picker.isEnabled = true
-                val loaded = outcome.mapCatching { buffer ->
-                    viewer.loadModelGlb(buffer)
-                    checkNotNull(viewer.asset) { "Filamentでモデルを開けません。" }
-                    viewer.transformToUnitCube()
-                }
-                loaded.onSuccess {
-                    current = file
-                    save.isEnabled = true
+                outcome.mapCatching { loaded ->
+                    viewer.loadModelGlb(loaded.buffer)
+                    val asset = checkNotNull(viewer.asset) { "Filamentでモデルを開けません。" }
+                    val tm = viewer.engine.transformManager
+                    joints = IntArray(loaded.info.getInt("joints")) { i ->
+                        tm.getInstance(asset.getFirstEntityByName("joint_" + i)).also { check(it != 0) }
+                    }
+                    val fit = loaded.info.getJSONArray("fit")
+                    val scale = fit.getDouble(3).toFloat()
+                    val matrix = FloatArray(16)
+                    for (i in 0..2) {
+                        matrix[i*5] = scale
+                        matrix[12+i] = -scale * fit.getDouble(i).toFloat()
+                    }
+                    matrix[14] -= 4f
+                    matrix[15] = 1f
+                    tm.setTransform(tm.getInstance(asset.root), matrix)
+                    viewer.engine.renderableManager.apply {
+                        for (entity in asset.renderableEntities) setCulling(getInstance(entity), false)
+                    }
+                    viewer.animator?.updateBoneMatrices()
+                    displayedSlot = loaded.slot
+                    displayedTick = loaded.tick
+                    requestedTick = loaded.tick
+                    playback = loaded.session
+                    controls.bind(loaded.info, loaded.slot, loaded.tick)
+                    refreshView()
+                    updateSave()
                     status.text = "ドラッグで回転 · ピンチでズーム"
                 }.onFailure {
-                    file.delete()
+                    viewer.destroyModel()
                     status.text = it.localizedMessage ?: "読み込みに失敗しました。"
                 }
-                if (previous != pendingSave) previous?.delete()
             }
         }
     }
@@ -193,18 +368,32 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         out.putInt("selected", selected)
         out.putString("iso", iso?.toString())
         out.putString("pending", pendingSave?.name)
+        out.putInt("slot", if (playback != null) displayedSlot else -1)
+        out.putInt("tick", displayedTick)
     }
 
-    override fun onResume() { super.onResume(); Choreographer.getInstance().postFrameCallback(this) }
-    override fun onPause() { Choreographer.getInstance().removeFrameCallback(this); super.onPause() }
+    override fun onResume() { super.onResume(); refreshView(); Choreographer.getInstance().postFrameCallback(this) }
+    override fun onPause() { if (playing) freeze(); Choreographer.getInstance().removeFrameCallback(this); super.onPause() }
     override fun doFrame(time: Long) {
-        if (viewer.asset != null) viewer.render(time)
+        if (playing) {
+            val count = controls.motion!!.frames
+            requestedTick = ((clockTick + (time-clock).coerceAtLeast(0L)*60/1_000_000_000) % count).toInt()
+        }
+        if (requestedTick >= 0) dispatchPose()
+        if (viewer.asset != null && time - lastRender >= 30_000_000L) {
+            if (viewer.progress < 1f) refreshView()
+            if (renderFrames > 0) {
+                viewer.render(time)
+                lastRender = time
+                renderFrames--
+            }
+        }
         Choreographer.getInstance().postFrameCallback(this)
     }
     override fun onDestroy() {
         ++generation
         worker.shutdown()
-        if (current != pendingSave) current?.delete()
+        if (isFinishing) pendingSave?.delete()
         super.onDestroy()
     }
 }

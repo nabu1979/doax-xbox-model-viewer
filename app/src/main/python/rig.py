@@ -26,7 +26,7 @@ class Rig:
         p = self.pos(self.word(self.pos(table_va)))
         return [struct.unpack_from("<3f", self.data, p+i*16) for i in range(24)]
 
-    def solve(self, character, motion):
+    def prepare(self, character):
         primary = self.offsets(0x2d0c18+4*character["cid"])
         alternate = self.offsets(0x2d0c98)
         start = self.pos(0x2cfa70)
@@ -39,15 +39,22 @@ class Rig:
                 values.update({prefix+"proximal": a, prefix+"distal": b,
                                prefix+"squared_difference": f32(a*a-b*b)})
             lengths.append(values)
-        clip = parse_clip(motion, character["slot"])
-        pose = clip.sample(character["tick"])
-        if None in pose[:56]:
-            raise ValueError("立ち姿のチャンネルが不足しています。")
-        pose = [v or 0. for v in pose]
         state = dict(lengths=lengths, position=[0]*3, heading=0, ground_height=0,
                      hip_height=0, neck_height=0, limb_height=[0]*4, terrain_disabled=1,
-                     look_weight=0, look_target=[0]*3, eyes=pose[56:], upper_morph=0,
+                     look_weight=0, look_target=[0]*3, eyes=[0]*4, upper_morph=0,
                      lower_morph=0, derived_blend=0, minimum_bend=0, target_mask=0,
                      target_weight=0, target_offset=[0]*3)
-        world = solve_skeleton(dict(offsets=primary, alternate_offsets=alternate, limbs=limbs), pose, state)
-        return primary, world
+        return dict(offsets=primary, alternate_offsets=alternate, limbs=limbs), state
+
+    @staticmethod
+    def evaluate(prepared, clip, tick):
+        tables, state = prepared
+        pose = clip.sample(tick)
+        if None in pose[:56]:
+            raise ValueError("全身モーションのチャンネルが不足しています。")
+        pose = [v or 0. for v in pose]
+        return solve_skeleton(tables, pose, dict(state, eyes=pose[56:]))
+
+    def solve(self, character, motion):
+        prepared = self.prepare(character)
+        return prepared[0]['offsets'], self.evaluate(prepared, parse_clip(motion, character['slot']), character['tick'])

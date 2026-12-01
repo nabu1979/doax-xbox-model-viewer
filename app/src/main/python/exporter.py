@@ -1,4 +1,4 @@
-"""Bake one verified standing sample into a self-contained textured GLB."""
+"""Bake one motion sample into a self-contained textured GLB."""
 import json
 import math
 import struct
@@ -62,7 +62,6 @@ def apply(matrix_list, weights, xyz, point):
 
 
 def add_part(doc, label, model, draws, rig, offsets, world):
-    j = doc.json
     mats = {}
     for draw in draws:
         oid = draw["object"]
@@ -82,17 +81,29 @@ def add_part(doc, label, model, draws, rig, offsets, world):
         attrs = dict(POSITION=doc.accessor(pos,'VEC3',target=34962,bounds=True),
                      NORMAL=doc.accessor(normals,'VEC3',target=34962),
                      TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962))
-        primitives = []
-        for texture,faces in mesh.subsets:
-            if texture not in mats:
-                mats[texture] = len(j['materials'])
-                j['materials'].append(None)
-            triangles = [(faces[k+d],) for k in range(0,len(faces),3) for d in (0,2,1)]
-            primitives.append(dict(attributes=attrs,material=mats[texture],
-                                   indices=doc.accessor(triangles,'SCALAR',5123,34963)))
-        j['nodes'][0]['children'].append(len(j['nodes']))
-        j['nodes'].append(dict(mesh=len(j['meshes']),name=f'{label}_obj_{oid}'))
-        j['meshes'].append(dict(primitives=primitives))
+        emit_mesh(doc, label, oid, mesh, attrs, mats)
+    add_materials(doc, label, model, mats)
+
+
+def emit_mesh(doc, label, oid, mesh, attrs, mats, skin=None):
+    j = doc.json
+    primitives = []
+    for texture,faces in mesh.subsets:
+        if texture not in mats:
+            mats[texture] = len(j['materials'])
+            j['materials'].append(None)
+        triangles = [(faces[k+d],) for k in range(0,len(faces),3) for d in (0,2,1)]
+        primitives.append(dict(attributes=attrs,material=mats[texture],
+                               indices=doc.accessor(triangles,'SCALAR',5123,34963)))
+    j['nodes'][0]['children'].append(len(j['nodes']))
+    j['nodes'].append(dict(mesh=len(j['meshes']),name=f'{label}_obj_{oid}'))
+    if skin is not None:
+        j['nodes'][-1]['skin'] = skin
+    j['meshes'].append(dict(primitives=primitives))
+
+
+def add_materials(doc, label, model, mats):
+    j = doc.json
     for i,(_,tex,pix,pal,error) in enumerate(tr.texture_payloads(model,True)):
         if i not in mats:
             continue
@@ -125,6 +136,10 @@ def convert(exe, character, body, companion, suit, suit_cat, motion):
         raise ValueError("未対応の衣装描画コマンドです。")
     add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world)
     add_part(doc,character["title"],suit,suit_draws,rig,offsets,world)
+    return pack(doc)
+
+
+def pack(doc):
     if None in doc.json["materials"]:
         raise ValueError("テクスチャが不足しています。")
     doc.json['buffers'] = [dict(byteLength=len(doc.binary))]
@@ -136,11 +151,16 @@ def convert(exe, character, body, companion, suit, suit_cat, motion):
             struct.pack('<I4s',len(binary),b'BIN\0')+binary)
 
 
-def export_fd(fd, key, destination):
+def read_character(fd, key):
     disc = Disc(fd)
     exe = disc.executable()
     c = roster()[key]
     archives = [b'datadvd.afs']*2 + [b'datahdd.afs']*2 + [b'datadvd.afs']
     ordinals = [c["body"],c["body"]+1,c["suit"],c["suit"]+1,c["motion"]]
     assets = [disc.member(ar,n,expected) for ar,n,expected in zip(archives,ordinals,c["files"])]
+    return exe, c, assets
+
+
+def export_fd(fd, key, destination):
+    exe, c, assets = read_character(fd, key)
     Path(destination).write_bytes(convert(exe,c,*assets))

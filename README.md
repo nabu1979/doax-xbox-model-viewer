@@ -1,14 +1,15 @@
 # DOAX Viewer for Android
 
-初代Xbox『Dead or Alive Xtreme Beach Volleyball』北米版のISOから、プレイアブル8人の立ち姿を端末内で表示し、テクスチャ付きの静止GLBとして保存するAndroidアプリです。各キャラにつき1衣装・1ポーズに対応します。
+初代Xbox『Dead or Alive Xtreme Beach Volleyball』北米版のISOから、プレイアブル8人を端末内で表示するAndroidアプリです。各キャラクターの1衣装に対応し、ISO内のモーションを再生して、選んだ瞬間の姿勢をテクスチャ付きの静止GLBとして保存できます。
 
-**[試用版APK 0.1をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
+**[試用版APK 0.2をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
 ## 使い方
 
 1. Android 7.0以降の64ビットARM端末にAPKをインストールし、自分で用意したISOを端末内のファイルに保存します。表示にはOpenGL ES 3.0が必要です。
 2. **ISOを選ぶ**でそのファイルを開くと、ヒトミが表示されます。キャラクター欄から別の人物を選ぶと、その人物の本体・衣装・モーションを読み直します。
-3. 画面をドラッグして回転、2本指でピンチして拡大・縮小できます。**GLBを保存**で保存先を選ぶと、表示中のモデルが1ファイルに入ります。Blenderでは「ファイル → インポート → glTF 2.0」で開けます。
+3. 初期表示は確認済みの立ち姿で一時停止しています。モーション欄で番号を選んで **再生** を押すとループし、**一時停止** でその瞬間に止まります。スライダーで直接フレームを選べます。ドラッグで回転、2本指のピンチで拡大・縮小できます。
+4. **GLBを保存** を押すと、画面に出ているフレームを固定してAndroidの保存先選択画面を開きます。ファイル名にはキャラクター・モーション番号・画面と同じ1始まりのフレーム番号が入ります。Blenderでは「ファイル → インポート → glTF 2.0」で開けます。
 
 ファイル選択と保存にはAndroid標準のドキュメント選択画面を使用します。ISOを読み取り専用で開き、XDVDFSのルート、AFSの該当項目、キャラに必要な資産だけを範囲読みします。クラウド上のファイルはプロバイダーの仕様で範囲読みできない場合があります。機内モードでは端末内のISOと保存先を選んでください。
 
@@ -32,9 +33,14 @@ JDK 17、Android SDK Platform 35、Build Tools 35.0.0を使用します。Gradle
 ```sh
 python -m unittest discover -s tests
 python tools/check_reference.py /path/to/game.iso /path/to/DOAX-all-8-standing.zip
+python tools/check_motion.py /path/to/game.iso
 ```
 
+`check_motion.py` は全モーションの先頭・中央・末尾の行列を評価し、各キャラクターの3姿勢について、表示用スキンから計算した頂点・法線と静止GLBを照合します。
+
 ## 研究記録
+
+- [全8人のモーション選択と停止姿勢の検証](docs/research/2026-12-02-motion-viewer.md)
 
 - [2026-12-02　プレイアブルキャラクター全8人の立ち姿GLB](docs/research/2026-12-02-standing-roster.md) — 新たに5人の初期衣装・モーション・関節を確認。エレナの頭部メッシュのストリップも記録。
 - [2026-12-01　ヒトミ・あやね・かすみの立ち姿GLB](docs/research/2026-12-01-standing-trio.md) — 衣装とモーションの項目番号、32本の骨行列と関節の照合、Blenderでの検証結果。

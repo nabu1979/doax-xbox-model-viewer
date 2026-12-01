@@ -1,0 +1,192 @@
+"""Live GPU skinning for authenticated body, costume and CAT4 joint meshes."""
+import json
+import struct
+from pathlib import Path
+
+import model_format as mf
+from exporter import Document, add_materials, convert, emit_mesh, pack, read_character
+from joints import END, blended, frames, inverse_affine, xyz
+from model_animation import parse_clip
+from model_skeleton import multiply
+from rig import Rig
+
+
+def mirror(v):
+    return (v[0], v[1], -v[2])
+
+
+def gl_matrix(m):
+    return [-x if (i // 4 == 2) != (i % 4 == 2) else x for i, x in enumerate(m)]
+
+
+def clip_catalog(bank):
+    seen, result = set(), {}
+    for slot, p in enumerate(struct.unpack_from('<1000I', bank)):
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        count, channels = struct.unpack_from('<HH', bank, p)
+        if count and channels == 60 and all(struct.unpack_from('<56I', bank, p+4)):
+            result[slot] = count
+    return result
+
+
+def joint_meshes(cat):
+    def word(p):
+        return struct.unpack_from('<I', cat, p)[0]
+    def words(p):
+        while p+4 <= len(cat):
+            yield word(p)
+            p += 4
+        raise ValueError('Incomplete joint table')
+    salt = (word(0)//43)*2537//67
+    for _ in range(3):
+        salt = salt*59//67
+    base = (word(16)-salt) & END
+    for entry in words(base):
+        if not entry:
+            break
+        if entry == 1:
+            continue
+        interior, frame, obj, a, b, flags = struct.unpack_from('<II4B', cat, base+entry)
+        if a in (3, 9) and flags & 8:
+            continue
+        if flags & 48:
+            raise ValueError('Unsupported joint copy list')
+        b = {(4,8):30, (10,14):31}.get((a,b), b)
+        data = struct.unpack_from('<40f', cat, base+frame)
+        source = base+frame+160
+        stream = words(base+interior)
+        replacements = {}
+        step = None
+        for command in stream:
+            if not command:
+                break
+            if command < 16:
+                step = command
+            for target in stream:
+                if target == END:
+                    break
+                vertex = struct.unpack_from('<8f', cat, source)
+                source += 32
+                while target != END:
+                    if target % 32:
+                        raise ValueError('Unaligned joint vertex')
+                    replacements[target//32] = (vertex[:3], vertex[4:7], step)
+                    target = next(stream)
+        yield obj, a, b, data, replacements
+
+
+class Playback:
+    def __init__(self, fd, key):
+        self.exe, self.char, self.assets = read_character(fd, key)
+        self.rig = Rig(self.exe)
+        self.prepared = self.rig.prepare(self.char)
+        self.catalog = clip_catalog(self.assets[-1])
+        self.clip_slot, self.clip = None, None
+        self.recipes, self.joints = {}, {}
+        self.fit = None
+
+    def info(self):
+        return json.dumps(dict(clips=list(self.catalog.items()), slot=self.char['slot'],
+                               tick=self.char['tick'], fit=self.fit, joints=len(self.recipes)))
+
+    def recipe(self, key):
+        return self.recipes.setdefault(key, len(self.recipes))
+
+    def evaluate(self, slot, tick):
+        if slot not in self.catalog:
+            raise ValueError('Unsupported motion slot')
+        if slot != self.clip_slot:
+            self.clip = parse_clip(self.assets[-1], slot)
+            self.clip_slot = slot
+        world = self.rig.evaluate(self.prepared, self.clip, tick)
+        offsets = self.prepared[0]['offsets']
+        axes = {}
+        result = []
+        for kind, index, arg in self.recipes:
+            if kind == 'palette':
+                matrix, = mf.palette_matrices([(index, arg)], offsets, world)
+            else:
+                a,b,data = self.joints[index]
+                if arg is None:
+                    matrix = world[b]
+                else:
+                    if index not in axes:
+                        axes[index] = frames(multiply(world[b], inverse_affine(world[a])), data)
+                    matrix = multiply(blended(axes[index], arg), world[a])
+            result.append(matrix)
+        return result
+
+    def matrices(self, slot, tick):
+        return b''.join(struct.pack('<16f', *gl_matrix(m)) for m in self.evaluate(slot,tick))
+
+    def geometry(self, model, draw, joint):
+        oid = draw['object']
+        mesh = mf.read_mesh(model, oid)
+        if 'bone' in draw:
+            rigid = self.recipe(('palette',draw['bone'],()))
+            ids = [(rigid,0,0,0)]*len(mesh.positions)
+            weights = [(1.,0.,0.,0.)]*len(ids)
+        else:
+            obj = struct.unpack_from('<I', model, 40+oid*4)[0]
+            n = 1+struct.unpack_from('<I', model, obj+4)[0]
+            p = self.rig.pos(0x33f988+16*draw['palette'])
+            ops = mf.palette_operations(self.exe[p:p+16], n)
+            indices = [self.recipe(('palette',bone,tuple(map(tuple,translations)))) for bone,translations in ops]
+            ids = [tuple(indices+[0]*(4-len(indices)))]*len(mesh.positions)
+            weights = mesh.weights
+        pos, normals = list(mesh.positions), list(mesh.normals)
+        if joint:
+            for vertex, (p, n, step) in joint.items():
+                pos[vertex], normals[vertex] = p, n
+                ids[vertex] = (self.recipe(('joint',oid,step)),0,0,0)
+        return mesh, pos, normals, ids, weights
+
+    def preview(self, slot, tick):
+        body, cat, suit, suit_cat, _ = self.assets
+        body_draws, _ = mf.companion_draws(cat)
+        suit_draws, skipped = mf.companion_draws(suit_cat)
+        if skipped:
+            raise ValueError('Unsupported costume draw')
+        inserts = {}
+        for oid,a,b,data,replacements in joint_meshes(cat):
+            self.joints[oid] = (a,b,data)
+            inserts[oid] = replacements
+            body_draws.append(dict(object=oid,bone=a))
+        doc = Document()
+        points = []
+        for label,model,draws,extra in ((self.char['stem'],body,body_draws,inserts),
+                                        (self.char['title'],suit,suit_draws,{})):
+            materials = {}
+            for draw in draws:
+                oid = draw['object']
+                mesh,pos,normals,ids,weights = self.geometry(model,draw,extra.get(oid))
+                attrs = dict(POSITION=doc.accessor(list(map(mirror,pos)),'VEC3',target=34962,bounds=True),
+                             NORMAL=doc.accessor(list(map(mirror,normals)),'VEC3',target=34962),
+                             TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962),
+                             JOINTS_0=doc.accessor(ids,'VEC4',5123,34962),
+                             WEIGHTS_0=doc.accessor(weights,'VEC4',target=34962))
+                emit_mesh(doc,label,oid,mesh,attrs,materials,skin=0)
+                points.extend(zip(pos,ids,weights))
+            add_materials(doc,label,model,materials)
+        matrices = self.evaluate(slot,tick)
+        positions = []
+        for p,indices,weights in points:
+            terms = [(xyz(matrices[i],p,True),w) for i,w in zip(indices,weights) if w]
+            positions.append(mirror([sum(v[k]*w for v,w in terms) for k in range(3)]))
+        ranges = [(min(v),max(v)) for v in zip(*positions)]
+        self.fit = [sum(r)/2 for r in ranges]+[2/max(b-a for a,b in ranges)]
+        nodes = doc.json['nodes']
+        bones = []
+        for i, matrix in enumerate(matrices):
+            bones.append(len(nodes))
+            nodes.append(dict(name=f'joint_{i}',matrix=gl_matrix(matrix)))
+        nodes[0]['children'].extend(bones)
+        identity = [int(i%5==0) for i in range(16)]
+        doc.json['skins'] = [dict(joints=bones,skeleton=0,
+                                  inverseBindMatrices=doc.accessor([identity]*len(bones),'MAT4'))]
+        return pack(doc)
+
+    def save(self, slot, tick, filename):
+        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), *self.assets))
