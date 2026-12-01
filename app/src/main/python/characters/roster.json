@@ -1,0 +1,306 @@
+{
+  "hitomi": {
+    "display": "ヒトミ",
+    "cid": 14,
+    "body": 92,
+    "stem": "vht00",
+    "suit": 67,
+    "title": "Aries",
+    "motion": 31,
+    "slot": 61,
+    "tick": 279,
+    "files": [
+      {
+        "name": "vht00.xpr",
+        "bytes": 1224704,
+        "sha256": "a93faec8eb0e6cfdde8d6ca809a589a78507834117af8f140708960e2dfe6908"
+      },
+      {
+        "name": "vht00.cat",
+        "bytes": 757580,
+        "sha256": "11f4e48e656b45c582fdb2883c5d7582b743754c17614e7a48e5ee3f68a94ecd"
+      },
+      {
+        "name": "mdHt00ht.xpr",
+        "bytes": 258048,
+        "sha256": "06a05dd75d0d7ed95d9c87668c722d3fb246e30fac5b7efe4fda61d22a4715a8"
+      },
+      {
+        "name": "mdHt00ht.cat",
+        "bytes": 28436,
+        "sha256": "f9c9b20d737f3c63a8fc7897a0601c6027f8b99e3f3cfe6576f97c327c8fbb0d"
+      },
+      {
+        "name": "hitomi.mot",
+        "bytes": 642530,
+        "sha256": "751680a197e68e1ce2802e64e3a703bd5b137a96bb779a6f0b34975fb517ebf7"
+      }
+    ]
+  },
+  "ayane": {
+    "display": "あやね",
+    "cid": 13,
+    "body": 86,
+    "stem": "vay00",
+    "suit": 1105,
+    "title": "Nymph",
+    "motion": 26,
+    "slot": 62,
+    "tick": 116,
+    "files": [
+      {
+        "name": "vay00.xpr",
+        "bytes": 1259520,
+        "sha256": "9d0a839ea4497fb6ba9f7a5027534d079094c7ce14ff58740cbb922d4cab2c58"
+      },
+      {
+        "name": "vay00.cat",
+        "bytes": 730304,
+        "sha256": "0a9773aab9171d1a4bdcbc49c03d5a2df9e65ee5d4d825183f3eecf6367f0313"
+      },
+      {
+        "name": "mdAy00ay.xpr",
+        "bytes": 247808,
+        "sha256": "6b02a4316d97067d1c34fc5b9039f82233122cea84f7a0656a328e9934670b34"
+      },
+      {
+        "name": "mdAy00ay.cat",
+        "bytes": 21004,
+        "sha256": "d189d03b5015274a02d99b055cdac7cb7860fd8e974d003a265a84d8408be784"
+      },
+      {
+        "name": "ayane.mot",
+        "bytes": 758050,
+        "sha256": "f5b8b6da6f2c7c5a61b646413b1223d1f443b6cdc0004e064a580b6b2808b3f1"
+      }
+    ]
+  },
+  "kasumi": {
+    "display": "かすみ",
+    "cid": 5,
+    "body": 50,
+    "stem": "vks00",
+    "suit": 1183,
+    "title": "Cyclamen",
+    "motion": 12,
+    "slot": 61,
+    "tick": 380,
+    "files": [
+      {
+        "name": "vks00.xpr",
+        "bytes": 1411072,
+        "sha256": "7bd97c955917fc9ff8741b8a4057f2e181c4b4e58a5bc409792386f34d9302cf"
+      },
+      {
+        "name": "vks00.cat",
+        "bytes": 753032,
+        "sha256": "26797d448a3feed6b2cd56bf925187fa827f2d9dd6b877dc0f2c55470a2b215b"
+      },
+      {
+        "name": "mdKs10ay.xpr",
+        "bytes": 157696,
+        "sha256": "210d78cd0da1a34fe8300c37b0f574dd0a5af395857d1d2881ee0e5e708e4645"
+      },
+      {
+        "name": "mdKs10ay.cat",
+        "bytes": 20924,
+        "sha256": "0931709fa8d9cece0ca911220b4bc7b24ffae8313f39e6f3e4f2c4962664cc9d"
+      },
+      {
+        "name": "kasumi.mot",
+        "bytes": 800384,
+        "sha256": "ada95455908e2fda0e416e567fd5fe14ec86f2522bc40404992bc274f2a35656"
+      }
+    ]
+  },
+  "tina": {
+    "display": "ティナ",
+    "cid": 1,
+    "body": 46,
+    "stem": "vtn00",
+    "suit": 2649,
+    "title": "Sirius",
+    "motion": 7,
+    "slot": 62,
+    "tick": 214,
+    "files": [
+      {
+        "name": "vtn00.xpr",
+        "bytes": 1349632,
+        "sha256": "edb9c1328566fd9a90b758b4479c0c27038b810b66da96168cf16da0242e2344"
+      },
+      {
+        "name": "vtn00.cat",
+        "bytes": 731688,
+        "sha256": "c36247ccfedd426d9670b20daaa95fc16e1d2f14cfd4be159b26c23c6dd9e4ab"
+      },
+      {
+        "name": "mdTn00tn.xpr",
+        "bytes": 258048,
+        "sha256": "ce9809a60f76078407b9b28610cad07a468a23d58fea86e09799c68845cbffff"
+      },
+      {
+        "name": "mdTn00tn.cat",
+        "bytes": 22244,
+        "sha256": "fd6d914f7265d7947d09ba4d30fa270bce3b0bcf18f0e2b4d10ce82409309a9c"
+      },
+      {
+        "name": "tina.mot",
+        "bytes": 724076,
+        "sha256": "fcbb12e81f01ef3d799319d1af42d55b37676759ccc2b7736d22d74540d2837d"
+      }
+    ]
+  },
+  "helena": {
+    "display": "エレナ",
+    "cid": 7,
+    "body": 66,
+    "stem": "vhe00",
+    "suit": 1959,
+    "title": "Panache",
+    "motion": 17,
+    "slot": 61,
+    "tick": 276,
+    "files": [
+      {
+        "name": "vhe00.xpr",
+        "bytes": 1396736,
+        "sha256": "18bc071f9266bc99520b08832d67ccd1f06be7f09568027e0e8026e405c386aa"
+      },
+      {
+        "name": "vhe00.cat",
+        "bytes": 741424,
+        "sha256": "21d50200f80190cb9975d3fbed948cadc43c9fb1eaf11b3a7d232789c758b55e"
+      },
+      {
+        "name": "mdHe00ls.xpr",
+        "bytes": 245760,
+        "sha256": "89abbd9093576efb9225dd18a26b19a6e7fa19731ec0a880a58062a1ca0f14f0"
+      },
+      {
+        "name": "mdHe00ls.cat",
+        "bytes": 32888,
+        "sha256": "a7df201f24ccd34afbefea588f470d400ef5e75b21b2dc801c0e4bcc5e707949"
+      },
+      {
+        "name": "hika.mot",
+        "bytes": 725998,
+        "sha256": "eb79a145f2d5320e802269bfaefc611bf3a4ca43591efa1ee0113416de9df7d4"
+      }
+    ]
+  },
+  "leifang": {
+    "display": "レイファン",
+    "cid": 12,
+    "body": 72,
+    "stem": "vle00",
+    "suit": 173,
+    "title": "Robin",
+    "motion": 22,
+    "slot": 61,
+    "tick": 279,
+    "files": [
+      {
+        "name": "vle00.xpr",
+        "bytes": 1396736,
+        "sha256": "6c9668142f05abd356539f719e32f27573f6042fc8fe1ee045aa459af7c9837f"
+      },
+      {
+        "name": "vle00.cat",
+        "bytes": 754096,
+        "sha256": "71ff91ac7dbb7c664ca9e9050a9f0b09f9f0878a6281cc372dbe7ba6775ae9ca"
+      },
+      {
+        "name": "mdLe00ht.xpr",
+        "bytes": 161792,
+        "sha256": "67cb96660d12f1a2c3830573525fb675ebb7ad097451e4b3a13a3e5f9f173e25"
+      },
+      {
+        "name": "mdLe00ht.cat",
+        "bytes": 29516,
+        "sha256": "6babf3a7eba50c68b528f6031abae9b74166819a4724c43bbd237cce72632812"
+      },
+      {
+        "name": "leifang.mot",
+        "bytes": 806268,
+        "sha256": "64113683b91a06cb1d21bb4aa59ee590fdef46d94da121fcc6ef44cf6cba5f6f"
+      }
+    ]
+  },
+  "lisa": {
+    "display": "リサ",
+    "cid": 15,
+    "body": 102,
+    "stem": "vls00",
+    "suit": 1875,
+    "title": "Brigit",
+    "motion": 40,
+    "slot": 62,
+    "tick": 182,
+    "files": [
+      {
+        "name": "vls00.xpr",
+        "bytes": 1351680,
+        "sha256": "1cc20aa834909593550780197e4cd1b3ce71a3b93ecb7c31127a89b7135f3347"
+      },
+      {
+        "name": "vls00.cat",
+        "bytes": 774160,
+        "sha256": "05011f6098bb411c989fb89bfe95ccd7c2739f30b2f0c8df39dd62e7608d4a8d"
+      },
+      {
+        "name": "mdLs00ls.xpr",
+        "bytes": 251904,
+        "sha256": "490ba42cc6e6209a5179056848c7ba23ef07585afce6ea03a70efee7401e4e6b"
+      },
+      {
+        "name": "mdLs00ls.cat",
+        "bytes": 37228,
+        "sha256": "4178e1117d07bb92b3e2ced639e172d1758482eb78671dea34b8d275fa8e4d4a"
+      },
+      {
+        "name": "lisa.mot",
+        "bytes": 750356,
+        "sha256": "ca066cf16e2f2f35f1184abeba23680c4e053561b8f520af9e35b515a82ad28b"
+      }
+    ]
+  },
+  "christie": {
+    "display": "クリスティ",
+    "cid": 20,
+    "body": 98,
+    "stem": "vcr00",
+    "suit": 3339,
+    "title": "Lapis lazuli",
+    "motion": 35,
+    "slot": 61,
+    "tick": 160,
+    "files": [
+      {
+        "name": "vcr00.xpr",
+        "bytes": 1085440,
+        "sha256": "a7efa41cd3966920fbe61c1ad57aeb682bebddcebeb5f0d5651bacdf11fe6d60"
+      },
+      {
+        "name": "vcr00.cat",
+        "bytes": 728832,
+        "sha256": "8e8364b9f451022772103eb164a5c24f4d4df4a60c4cd675c5b3f7f1b51320ff"
+      },
+      {
+        "name": "mdCr00cr.xpr",
+        "bytes": 159744,
+        "sha256": "10c5dc40cbf543a6604b9ffb33b7d8e81c3de1bf828d25d5f9a6726060dedf1a"
+      },
+      {
+        "name": "mdCr00cr.cat",
+        "bytes": 22244,
+        "sha256": "2f3d26d8e39d3d8d265f59f3dfed88a12976041a5b5e872cd5cc06b90a48fe3a"
+      },
+      {
+        "name": "gokei.mot",
+        "bytes": 663392,
+        "sha256": "21c7d5fb536d84f5fd9acf3246580ca41b2ab981cb301fcdd523a6ba5f3d26a5"
+      }
+    ]
+  }
+}
