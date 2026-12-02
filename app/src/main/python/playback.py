@@ -4,6 +4,7 @@ import struct
 from pathlib import Path
 
 import model_format as mf
+from chest import ChestTimeline, bindings, posed_positions, vertex_shapes
 from exporter import Document, add_materials, convert, draw_palette, emit_mesh, pack, read_character
 from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
@@ -84,6 +85,9 @@ class Playback:
         self.prepared = self.rig.prepare(self.char)
         self.catalog = clip_catalog(self.assets[-1])
         self.clip_slot, self.clip = None, None
+        body, cat, suit, suit_cat, _ = self.assets
+        self.bindings = (bindings(body, cat, body=True), bindings(suit, suit_cat))
+        self.timeline = None
         self.recipes, self.joints = {}, {}
         self.fit = None
 
@@ -94,12 +98,20 @@ class Playback:
     def recipe(self, key):
         return self.recipes.setdefault(key, len(self.recipes))
 
-    def evaluate(self, slot, tick):
+    def select_clip(self, slot):
         if slot not in self.catalog:
             raise ValueError('Unsupported motion slot')
         if slot != self.clip_slot:
             self.clip = parse_clip(self.assets[-1], slot)
             self.clip_slot = slot
+            self.timeline = ChestTimeline(self.rig, self.prepared, self.clip)
+
+    def chest_weight(self, slot, tick):
+        self.select_clip(slot)
+        return self.timeline.at(tick)
+
+    def evaluate(self, slot, tick):
+        self.select_clip(slot)
         world = self.rig.evaluate(self.prepared, self.clip, tick)
         offsets = self.prepared[0]['offsets']
         axes = {}
@@ -120,6 +132,9 @@ class Playback:
 
     def matrices(self, slot, tick):
         return b''.join(struct.pack('<16f', *gl_matrix(m)) for m in self.evaluate(slot,tick))
+
+    def frame(self, slot, tick):
+        return self.matrices(slot, tick) + struct.pack('<f', self.chest_weight(slot, tick))
 
     def geometry(self, model, draw, joint):
         oid = draw['object']
@@ -152,19 +167,34 @@ class Playback:
             body_draws.append(dict(object=oid,bone=a))
         doc = Document()
         points = []
-        for label,model,draws,extra in ((self.char['stem'],body,body_draws,inserts),
-                                        (self.char['title'],suit,suit_draws,{})):
+        chest_weight = self.chest_weight(slot, tick)
+        for label,model,draws,extra,bound in ((self.char['stem'],body,body_draws,inserts,self.bindings[0]),
+                                        (self.char['title'],suit,suit_draws,{},self.bindings[1])):
             materials = {}
             for draw in draws:
                 oid = draw['object']
                 mesh,pos,normals,ids,weights = self.geometry(model,draw,extra.get(oid))
+                shapes = list(vertex_shapes(mesh, bound[oid])) if oid in bound else []
+                for i, (neutral, _, _) in shapes:
+                    pos[i] = neutral
                 attrs = dict(POSITION=doc.accessor(list(map(mirror,pos)),'VEC3',target=34962,bounds=True),
                              NORMAL=doc.accessor(list(map(mirror,normals)),'VEC3',target=34962),
                              TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962),
                              JOINTS_0=doc.accessor(ids,'VEC4',5123,34962),
                              WEIGHTS_0=doc.accessor(weights,'VEC4',target=34962))
                 emit_mesh(doc,label,oid,mesh,attrs,materials,skin=0)
-                points.extend(zip(pos,ids,weights))
+                if shapes:
+                    targets = []
+                    for side in (1, 2):
+                        delta = [(0., 0., 0.)] * len(pos)
+                        for i, values in shapes:
+                            delta[i] = mirror(tuple(b-a for a,b in zip(values[0], values[side])))
+                        targets.append(dict(POSITION=doc.accessor(delta, 'VEC3', target=34962, bounds=True)))
+                    surface = doc.json['meshes'][-1]
+                    surface['weights'] = [max(chest_weight, 0.), max(-chest_weight, 0.)]
+                    for primitive in surface['primitives']:
+                        primitive['targets'] = targets
+                points.extend(zip(posed_positions(pos, shapes, chest_weight), ids, weights))
             add_materials(doc,label,model,materials)
         matrices = self.evaluate(slot,tick)
         positions = []
@@ -185,4 +215,5 @@ class Playback:
         return pack(doc)
 
     def save(self, slot, tick, filename):
-        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), *self.assets))
+        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), *self.assets,
+                                           chest_bindings=self.bindings, chest_weight=self.chest_weight(slot,tick)))

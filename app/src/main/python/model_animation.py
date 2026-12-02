@@ -94,6 +94,11 @@ class Clip:
     count: int
     tracks: tuple
 
+    @staticmethod
+    def sample_track(track, tick):
+        segment = next((s for s in track if tick < s.start + s.duration), track[-1])
+        return segment.sample(tick)
+
     def sample(self, tick):
         """Sample an integer pose. Fractional game blending is a separate stage."""
         if not isinstance(tick, int) or not 0 <= tick < self.count:
@@ -103,8 +108,7 @@ class Clip:
             if track is None:
                 result.append(None)
                 continue
-            segment = next((s for s in track if tick < s.start + s.duration), track[-1])
-            value = segment.sample(tick)
+            value = self.sample_track(track, tick)
             if not math.isfinite(value):
                 raise ValueError('Nonfinite animation sample')
             result.append(value)

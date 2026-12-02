@@ -7,6 +7,7 @@ import struct
 from tempfile import TemporaryDirectory
 
 from check_motion import compare_pose
+from chest import bindings, vertex_shapes
 from check_reference import Glb, roster
 from disc import Disc
 from exporter import Document, add_materials, draw_palette
@@ -38,12 +39,16 @@ def audit(disc, exe):
             model, cat = blobs
             draws, skipped = companion_draws(cat)
             assert draws and not skipped, pair
+            bound = bindings(model, cat)
             materials = {}
             for draw in draws:
                 oid = draw['object']
                 mesh = read_mesh(model,oid)
                 assert all(0.98 < math.hypot(*n) < 1.02 for n in mesh.normals), pair
                 assert all(abs(sum(w)-1.) < 1e-6 and min(w)>=0 for w in mesh.weights), pair
+                if oid in bound:
+                    resolved = list(vertex_shapes(mesh, bound[oid]))
+                    assert len(resolved) == len(bound[oid]), (pair, oid, 'unresolved APV vertices')
                 if 'palette' in draw:
                     draw_palette(rig,model,draw,mesh)
                 for mat,faces in mesh.subsets:

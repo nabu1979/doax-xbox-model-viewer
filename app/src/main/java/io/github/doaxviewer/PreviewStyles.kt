@@ -74,7 +74,8 @@ internal object PreviewStyles {
         for (i in 0 until nodes.length()) {
             val node = nodes.getJSONObject(i)
             if (!node.has("mesh")) continue
-            val surfaces = meshes.getJSONObject(node.getInt("mesh")).getJSONArray("primitives")
+            val mesh = meshes.getJSONObject(node.getInt("mesh"))
+            val surfaces = mesh.getJSONArray("primitives")
             val lines = JSONArray()
             for (j in 0 until surfaces.length()) {
                 val primitive = surfaces.getJSONObject(j)
@@ -104,13 +105,17 @@ internal object PreviewStyles {
                 val attrs = JSONObject(primitive.getJSONObject("attributes").toString())
                 attrs.remove("NORMAL")
                 attrs.remove("TEXCOORD_0")
-                lines.put(obj("attributes" to attrs, "material" to wireMaterial,
-                    "indices" to accessors.length() - 1, "mode" to 1))
+                val line = obj("attributes" to attrs, "material" to wireMaterial,
+                    "indices" to accessors.length() - 1, "mode" to 1)
+                primitive.optJSONArray("targets")?.let { line.put("targets", it) }
+                lines.put(line)
             }
             if (lines.length() > 0) {
                 children.put(nodes.length())
                 nodes.put(obj("name" to wirePrefix + i, "skin" to node.getInt("skin"), "mesh" to meshes.length()))
-                meshes.put(obj("primitives" to lines))
+                val wireMesh = obj("primitives" to lines)
+                mesh.optJSONArray("weights")?.let { wireMesh.put("weights", it) }
+                meshes.put(wireMesh)
             }
         }
         while (binary.size() % 4 != 0) binary.write(0)

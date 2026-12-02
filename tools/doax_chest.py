@@ -1,6 +1,5 @@
 """Export Hitomi in Aries with the US game's isolated chest-state update."""
 import argparse
-import math
 from pathlib import Path
 import struct
 import sys
@@ -8,50 +7,17 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app/src/main/python'))
 from exporter import convert, read_character
 from model_animation import parse_clip
+from chest import simulate
 from model_skeleton import f32
 from rig import Rig
 
 
-def transformed_axis(point, axis, translation):
-    # 0x17b3f0 groups the four terms into two SSE float sums.
-    xy = f32(f32(point[0] * axis[0]) + f32(point[1] * axis[1]))
-    zt = f32(f32(point[2] * axis[2]) + translation)
-    return f32(xy + zt)
-
-
 def chest_weights(rig, character, clip, last_tick):
-    """Isolated actor, default scene coefficients, initialized at clip frame zero."""
     if not 0 <= last_tick < clip.count:
         raise ValueError("Frame outside clip")
     prepared = rig.prepare(character)
-    stiffness, damping, inertia, gravity = struct.unpack_from('<4f', rig.data, rig.pos(0x33fb90))
-    anchor = (0., f32(0.2), f32(0.3))
-    previous_point = anchor
-    previous_displacement = velocity = position = 0.
-    for tick in range(last_tick + 1):
-        torso = rig.evaluate(prepared, clip, tick)[0]
-        point = [transformed_axis(anchor, torso[i:12:4], torso[12+i]) for i in range(3)]
-        up_y = f32(torso[5] + torso[13])
-        rest = gravity * 0.5 * (1.0 + f32(torso[13] - up_y))
-        # The native reset sets the counter to two. Those two updates still
-        # track the anchor and rest position before enabling inertial forcing.
-        if tick <= 2:
-            position, velocity, displacement = f32(rest), 0., 0.
-        else:
-            y_axis = torso[4:7]
-            offset = f32(-sum(a*b for a, b in zip(y_axis, torso[12:15])))
-            displacement = f32(anchor[1] - transformed_axis(previous_point, y_axis, offset))
-            acceleration = f32(displacement - previous_displacement)
-            advance = damping * velocity - stiffness * (position - rest) - inertia * acceleration
-            velocity = f32(advance)
-            position = f32(position + advance)
-            if abs(position) > 1.0:
-                position = math.copysign(1.0, position)
-                if velocity * position > 0:
-                    velocity = 0.
-        previous_point, previous_displacement = point, displacement
-        magnitude = abs(position)
-        yield math.copysign(0.3 * math.sqrt(magnitude) + 0.7 * magnitude, position)
+    coefficients = struct.unpack_from('<4f', rig.data, rig.pos(0x33fb90))
+    return simulate(coefficients, (rig.evaluate(prepared, clip, tick)[0] for tick in range(last_tick+1)))
 
 
 def apply_chest(model, cat, indices, weight):

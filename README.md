@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**[0.4.5-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1d37KLm16pd0X63IlC87YQe-2NWv3jSj0/view)**　DOAXの身体と水着に胸の揺れを反映します。再生、一時停止、シーク、着替え、静止GLB保存で同じフレームの揺れを再現できます。
+
 **[0.4.4-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1sCL5MudU87o99vVJhmtOlzAz0iI27SSy/view)**　衣装とモーションの選択画面で、各行の☆を押すとお気に入りに登録できます。★を押すと解除します。「お気に入りのみ」と検索を併用できます。登録はキャラクターごとに端末内に保存します。
 
 **[0.4.3-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1-Sy22JKCW9q99SsQFtkHGtOgxSa3rLMr/view?usp=drivesdk)**　自動回転はモデルを上から見て時計回りです。[背景3種と床4状態の比較画像](https://drive.google.com/file/d/1B1b7YdUrIkXPwe35SW12DNrlDctzH_BE/view?usp=drivesdk)
@@ -57,6 +59,7 @@ python tools/check_wardrobe.py /path/to/game.iso
 
 ## 研究記録
 
+- [3作の瞬き・口の形・胸の変形を比較](docs/research/2026-12-02-face-and-chest.md)
 - [DOAXの胸と水着の二次変形を元のXBEと照合](docs/research/2026-12-02-doax-chest.md)
 - [Androidの肌色・照明・色変換の比較](docs/research/2026-12-02-display-color.md)
 - [ゲーム内の動作単位とMOTスロットの調査](docs/research/2026-12-02-action-banks.md)

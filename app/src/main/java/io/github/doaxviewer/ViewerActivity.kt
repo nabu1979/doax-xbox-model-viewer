@@ -115,6 +115,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
     private var joints = IntArray(0)
+    private var morphInstances = IntArray(0)
+    private val morphWeights = FloatArray(2)
     private var displayedSlot = -1
     private var displayedTick = 0
     private var requestedTick = 0
@@ -567,7 +569,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val request = revision
         worker.execute {
             val result = runCatching {
-                session.callAttr("matrices", motion.slot, tick).toJava(ByteArray::class.java)
+                session.callAttr("frame", motion.slot, tick).toJava(ByteArray::class.java)
             }
             runOnUiThread {
                 if (version != generation || isDestroyed) return@runOnUiThread
@@ -592,7 +594,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun placeBones(bytes: ByteArray) {
         val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-        require(data.remaining() == joints.size * 16)
+        require(data.remaining() == joints.size * 16 + 1)
         val matrix = FloatArray(16)
         val tm = viewer.engine.transformManager
         tm.openLocalTransformTransaction()
@@ -603,7 +605,16 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             }
         } finally { tm.commitLocalTransformTransaction() }
         viewer.animator?.updateBoneMatrices()
-        contact?.let { it.update(data); floor.place(it, modelTransform, baseTransform[5]) }
+        val weight = data.get()
+        applyChestWeight(weight)
+        contact?.let { it.update(data, weight); floor.place(it, modelTransform, baseTransform[5]) }
+    }
+
+    private fun applyChestWeight(weight: Float) {
+        morphWeights[0] = maxOf(0f, weight)
+        morphWeights[1] = maxOf(0f, -weight)
+        val manager = viewer.engine.renderableManager
+        for (instance in morphInstances) manager.setMorphWeights(instance, morphWeights, 0)
     }
 
     private data class Loaded(val session: PyObject, val info: JSONObject, val preview: PreviewStyles.Preview,
@@ -673,8 +684,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     positionModel()
                     updateFloorVisibility()
                     viewer.engine.renderableManager.apply {
-                        for (entity in asset.renderableEntities) setCulling(getInstance(entity), false)
+                        val instances = asset.renderableEntities.map { getInstance(it) }
+                        for (instance in instances) setCulling(instance, false)
+                        morphInstances = instances.filter { getMorphTargetCount(it) == 2 }.toIntArray()
                     }
+                    applyChestWeight(loaded.preview.contact.initialWeight)
                     viewer.animator?.updateBoneMatrices()
                     applyFinish()
                     displayedSlot = loaded.slot

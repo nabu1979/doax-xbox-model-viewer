@@ -6,7 +6,10 @@ import java.nio.FloatBuffer
 
 /** Bounds of the indexed, skinned vertices in the current pose, including the outfit. */
 internal class GroundContact private constructor(private val ends: IntArray, private val rows: IntArray,
-        private val points: FloatArray, boneCount: Int) {
+        private val points: FloatArray, private val morphTerms: IntArray,
+        private val positive: FloatArray, private val negative: FloatArray,
+        val initialWeight: Float, boneCount: Int) {
+    private val posed = points.copyOf()
     private val bones = FloatArray(boneCount * 16)
     private val positions = FloatArray(3 * ends.size)
     var centerX = 0f
@@ -18,7 +21,13 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
     var radius = 0f
         private set
 
-    fun update(matrices: FloatBuffer) {
+    fun update(matrices: FloatBuffer, weight: Float) {
+        val delta = if (weight >= 0f) positive else negative
+        val amount = kotlin.math.abs(weight)
+        for (i in morphTerms.indices) {
+            val start = 4 * morphTerms[i]
+            for (k in 0..2) posed[start+k] = points[start+k] + amount * delta[3*i+k]
+        }
         matrices.position(0)
         matrices.get(bones)
         var minX = Float.POSITIVE_INFINITY
@@ -35,7 +44,7 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             while (term < ends[i]) {
                 val row = rows[term]
                 for (k in 0..3) {
-                    val value = points[term*4 + k]
+                    val value = posed[term*4 + k]
                     val m = row + 4*k
                     x += bones[m] * value
                     y += bones[m+1] * value
@@ -79,6 +88,10 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             val ends = ArrayList<Int>()
             val rows = ArrayList<Int>()
             val points = ArrayList<Float>()
+            val morphTerms = ArrayList<Int>()
+            val positive = ArrayList<Float>()
+            val negative = ArrayList<Float>()
+            var initialWeight = 0f
             for (i in 0 until meshes.length()) {
                 val primitives = meshes.getJSONObject(i).getJSONArray("primitives")
                 // The preview shares the vertex attributes across all material subsets of a mesh.
@@ -92,6 +105,12 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                         used[data.getShort(base + 2*k).toInt() and 65535] = true
                     }
                 }
+                val mesh = meshes.getJSONObject(i)
+                val targets = primitives.getJSONObject(0).optJSONArray("targets")
+                val deltas = targets?.let { t -> IntArray(2) { offset(t.getJSONObject(it).getInt("POSITION")) } }
+                mesh.optJSONArray("weights")?.let {
+                    initialWeight = (it.getDouble(0) - it.getDouble(1)).toFloat()
+                }
                 val p = offset(pos)
                 val w = offset(attrs.getInt("WEIGHTS_0"))
                 val joints = offset(attrs.getInt("JOINTS_0"))
@@ -103,6 +122,16 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                         val idx = v*4 + k
                         val weight = data.getFloat(w + 4*idx) / total
                         if (weight == 0f) continue
+                        if (deltas != null) {
+                            val vertex = 12*v
+                            if (deltas.any { d -> (0..2).any { data.getFloat(d + vertex + 4*it) != 0f } }) {
+                                morphTerms.add(rows.size)
+                                for (axis in 0..2) {
+                                    positive.add(weight * data.getFloat(deltas[0] + vertex + 4*axis))
+                                    negative.add(weight * data.getFloat(deltas[1] + vertex + 4*axis))
+                                }
+                            }
+                        }
                         rows.add((data.getShort(joints + 2*idx).toInt() and 65535) * 16)
                         for (axis in 0..2) points.add(weight * data.getFloat(p + 4*(3*v+axis)))
                         points.add(weight)
@@ -117,8 +146,9 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                 val matrix = nodes.getJSONObject(bones.getInt(i)).getJSONArray("matrix")
                 for (k in 0..15) initial.put(matrix.getDouble(k).toFloat())
             }
-            return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(), bones.length()).apply {
-                update(initial)
+            return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(),
+                morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(), initialWeight, bones.length()).apply {
+                update(initial, initialWeight)
             }
         }
     }

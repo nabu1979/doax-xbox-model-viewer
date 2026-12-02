@@ -13,6 +13,7 @@ class Mesh:
     uvs: tuple
     weights: tuple
     subsets: tuple
+    streams: tuple = ()
 
 
 def read_mesh(data, index):
@@ -31,6 +32,7 @@ def read_mesh(data, index):
     # 0x20028 supplies two UV sets; portable base color uses UV0.
     positions, normals, uvs, influences, subsets = [], [], [], [], []
     streams = {}
+    layouts = []
     cursor = offset + 32 + blocks * 32
     while True:
         tag = unpack(data, cursor, 'I')[0]
@@ -61,6 +63,7 @@ def read_mesh(data, index):
             all_indices = unpack(data, index_data, f'{indices}H')
             if any(i >= vertices for i in all_indices):
                 raise ValueError('Vertex index outside buffer')
+            layouts.append((len(positions), vertex_data, stride, vertices))
             streams[declaration] = (len(positions), all_indices)
             for i in range(vertices):
                 values = unpack(data, vertex_data+i*stride, f'{8+weights}f')
@@ -124,7 +127,16 @@ def read_mesh(data, index):
                 sign = -1 if sum(x*y for x,y in zip(normal,normals[nearest])) < 0 else 1
                 normals[i] = tuple(sign*x/length for x in normal)
     return Mesh(tuple(positions), tuple(normals), tuple(uvs),
-                tuple(influences), tuple(subsets))
+                tuple(influences), tuple(subsets), tuple(layouts))
+
+
+def companion_header(data):
+    header = list(unpack(data, 0, '5I'))
+    salt = ((header[0] // 43) * 2537) // 67
+    for i in range(1, 5):
+        header[i] = (header[i] - salt) & 0xffffffff
+        salt = salt * 59 // 67
+    return header
 
 
 def companion_draws(data, variant=0):
@@ -133,11 +145,7 @@ def companion_draws(data, variant=0):
     Secondary geometry and material mutations are reported, not simulated.
     Offsets are relative to the first companion section after header decoding.
     """
-    header = list(unpack(data, 0, '5I'))
-    salt = ((header[0] // 43) * 2537) // 67
-    for i in range(1, 5):
-        header[i] = (header[i] - salt) & 0xffffffff
-        salt = salt * 59 // 67
+    header = companion_header(data)
     base = header[1]
     if not 20 <= base < len(data):
         raise ValueError('Invalid companion section')

@@ -13,7 +13,7 @@ def rows(glb, index, fmt):
     return list(struct.iter_unpack('<'+fmt, glb.view(glb.doc['accessors'][index]['bufferView'])))
 
 
-def compare_pose(live, matrices, baked):
+def compare_pose(live, matrices, baked, chest_weight=None):
     errors = {'POSITION': 0., 'NORMAL': 0.}
     for source, static in zip(live.doc['meshes'], baked.doc['meshes'], strict=True):
         for a,b in zip(source['primitives'], static['primitives'], strict=True):
@@ -25,7 +25,17 @@ def compare_pose(live, matrices, baked):
         ids = rows(live,attrs['JOINTS_0'],'4H')
         weights = rows(live,attrs['WEIGHTS_0'],'4f')
         for name in errors:
-            for v,bones,w,target in zip(rows(live,attrs[name],'3f'), ids, weights,
+            vertices = rows(live,attrs[name],'3f')
+            targets = source['primitives'][0].get('targets')
+            if name == 'POSITION' and targets:
+                if chest_weight is None:
+                    plus,minus = source['weights']
+                else:
+                    plus,minus = max(0., chest_weight), max(0., -chest_weight)
+                up,down = (rows(live,t['POSITION'],'3f') for t in targets)
+                vertices = [tuple(x + plus*a + minus*b for x,a,b in zip(v,p,n))
+                            for v,p,n in zip(vertices,up,down,strict=True)]
+            for v,bones,w,target in zip(vertices, ids, weights,
                                          rows(baked,expected[name],'3f'), strict=True):
                 out = [0.,0.,0.]
                 for bone, weight in zip(bones,w):
@@ -63,9 +73,11 @@ def main():
             poses = [standing, (other,0), (other,session.catalog[other]//2)]
             path = Path(tmp)/'sample.glb'
             for slot,tick in poses:
-                matrices = list(struct.iter_unpack('<16f', session.matrices(slot,tick)))
+                frame = session.frame(slot,tick)
+                matrices = list(struct.iter_unpack('<16f',frame[:-4]))
+                signed, = struct.unpack_from('<f',frame,len(frame)-4)
                 session.save(slot,tick,path)
-                errors = compare_pose(live,matrices,Glb(path.read_bytes()))
+                errors = compare_pose(live,matrices,Glb(path.read_bytes()),signed)
                 print(key,slot,tick,errors,flush=True)
 
 
