@@ -4,34 +4,67 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 
-/** Lowest indexed vertex after the same linear blend skinning as the preview shader.
- * The per-influence products are prepared once per outfit; updating a pose only needs
- * the height row of each joint matrix. The viewer root adds uniform scale and yaw.
- */
+/** Bounds of the indexed, skinned vertices in the current pose, including the outfit. */
 internal class GroundContact private constructor(private val ends: IntArray, private val rows: IntArray,
-        private val points: FloatArray, private val heights: FloatArray) {
-    var initialHeight = 0f
+        private val points: FloatArray, boneCount: Int) {
+    private val bones = FloatArray(boneCount * 16)
+    private val positions = FloatArray(3 * ends.size)
+    var centerX = 0f
+        private set
+    var centerZ = 0f
+        private set
+    var height = 0f
+        private set
+    var radius = 0f
         private set
 
-    fun lowest(matrices: FloatBuffer): Float {
-        for (i in heights.indices step 4) {
-            val j = i * 4
-            for (k in 0..3) heights[i + k] = matrices.get(j + 4*k + 1)
-        }
-        var lowest = Float.POSITIVE_INFINITY
+    fun update(matrices: FloatBuffer) {
+        matrices.position(0)
+        matrices.get(bones)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
         var term = 0
-        for (end in ends) {
+        for (i in ends.indices) {
+            var x = 0f
             var y = 0f
-            while (term < end) {
+            var z = 0f
+            while (term < ends[i]) {
                 val row = rows[term]
-                val p = term * 4
-                y += heights[row] * points[p] + heights[row+1] * points[p+1] +
-                        heights[row+2] * points[p+2] + heights[row+3] * points[p+3]
+                for (k in 0..3) {
+                    val value = points[term*4 + k]
+                    val m = row + 4*k
+                    x += bones[m] * value
+                    y += bones[m+1] * value
+                    z += bones[m+2] * value
+                }
                 term++
             }
-            lowest = minOf(y, lowest)
+            positions[3*i] = x
+            positions[3*i+1] = y
+            positions[3*i+2] = z
+            minX = minOf(minX, x)
+            minY = minOf(minY, y)
+            minZ = minOf(minZ, z)
+            maxX = maxOf(maxX, x)
+            maxY = maxOf(maxY, y)
+            maxZ = maxOf(maxZ, z)
         }
-        return lowest
+        height = minY
+        centerX = (minX + maxX) * 0.5f
+        val centerY = (minY + maxY) * 0.5f
+        centerZ = (minZ + maxZ) * 0.5f
+        var squared = 0f
+        for (i in positions.indices step 3) {
+            val x = positions[i] - centerX
+            val y = positions[i+1] - centerY
+            val z = positions[i+2] - centerZ
+            squared = maxOf(squared, x*x + y*y + z*z)
+        }
+        radius = kotlin.math.sqrt(squared)
     }
 
     companion object {
@@ -70,7 +103,7 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                         val idx = v*4 + k
                         val weight = data.getFloat(w + 4*idx) / total
                         if (weight == 0f) continue
-                        rows.add((data.getShort(joints + 2*idx).toInt() and 65535) * 4)
+                        rows.add((data.getShort(joints + 2*idx).toInt() and 65535) * 16)
                         for (axis in 0..2) points.add(weight * data.getFloat(p + 4*(3*v+axis)))
                         points.add(weight)
                     }
@@ -84,8 +117,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                 val matrix = nodes.getJSONObject(bones.getInt(i)).getJSONArray("matrix")
                 for (k in 0..15) initial.put(matrix.getDouble(k).toFloat())
             }
-            return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(), FloatArray(bones.length()*4)).apply {
-                initialHeight = lowest(initial)
+            return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(), bones.length()).apply {
+                update(initial)
             }
         }
     }

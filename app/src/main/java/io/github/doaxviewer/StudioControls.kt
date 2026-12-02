@@ -3,6 +3,12 @@ package io.github.doaxviewer
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -11,10 +17,24 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 
-internal enum class Backdrop(val label: String, val color: Int, val panel: Int) {
-    DARK("暗色", 0xff252a2e.toInt(), 0xff202529.toInt()),
-    GRAY("グレー", 0xff82878b.toInt(), 0xff41474b.toInt()),
-    LIGHT("明色", 0xffe1e3e4.toInt(), 0xff555c60.toInt())
+internal enum class Backdrop(val label: String, val color: Int, val panel: Int, val alternate: Int = color) {
+    DARK("ダーク", 0xff17181c.toInt(), 0xff202126.toInt()),
+    LIGHT("ライト", 0xffe9e7e1.toInt(), 0xff55534c.toInt()),
+    CHECKER("チェッカー", 0xffc9c9c9.toInt(), 0xff484848.toInt(), 0xffa8a8a8.toInt());
+
+    fun drawable(view: View) = if (this == CHECKER) {
+        val tile = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        tile.density = Bitmap.DENSITY_NONE
+        val canvas = Canvas(tile)
+        canvas.drawColor(color)
+        val paint = Paint().apply { this.color = alternate }
+        canvas.drawRect(12f, 0f, 24f, 12f, paint)
+        canvas.drawRect(0f, 12f, 12f, 24f, paint)
+        BitmapDrawable(view.resources, tile).apply {
+            setTileModeXY(Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            isFilterBitmap = false
+        }
+    } else ColorDrawable(color)
 }
 internal enum class Finish(val label: String) { TEXTURE("通常"), WIRE("ワイヤー"), CLAY("クレイ") }
 

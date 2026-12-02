@@ -1,0 +1,23 @@
+material {
+    name : ModelGrid,
+    shadingModel : unlit,
+    blending : transparent,
+    requires : [uv0],
+    depthWrite : false,
+    culling : none
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        highp vec2 cell = (getUV0() - 0.5) * 20.0;
+        highp vec2 width = max(fwidth(cell), vec2(0.0001));
+        vec2 distanceInPixels = abs(fract(cell + 0.5) - 0.5) / width;
+        float line = 1.0 - smoothstep(0.0, 1.0, min(distanceInPixels.x, distanceInPixels.y));
+        vec2 axisDistance = abs(cell) / width;
+        float axis = 1.0 - smoothstep(0.0, 1.0, min(axisDistance.x, axisDistance.y));
+        // Linear-light equivalents of the specified sRGB line colors.
+        vec3 color = mix(vec3(0.09084, 0.08650, 0.07227), vec3(0.25415, 0.23455, 0.18782), axis);
+        float alpha = 0.35 * line;
+        material.baseColor = vec4(color * alpha, alpha);
+    }
+}

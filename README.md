@@ -4,7 +4,9 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
-**[0.4.1-preview（arm64）を試す](https://drive.google.com/file/d/119MPawjYTif1HvVgQaYFqYPfvZUmvMsf/view)**　この開発版はDOAXの肌色とワイヤーフレーム表示を修正し、再生設定を追加しています。[ヒトミの修正前後の比較画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)
+**[0.4.2-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Aw-u7p2CvRlIXCPWkiBEmGZup2_m1FV3/view?usp=drivesdk)**　この版は3種類の背景と透明な床を使えます。[背景3種と床4状態の比較画像](https://drive.google.com/file/d/1B1b7YdUrIkXPwe35SW12DNrlDctzH_BE/view?usp=drivesdk)
+
+[0.4.1-preview（arm64）を試す](https://drive.google.com/file/d/119MPawjYTif1HvVgQaYFqYPfvZUmvMsf/view)　この開発版はDOAXの肌色とワイヤーフレーム表示を修正し、再生設定を追加しています。[ヒトミの修正前後の比較画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)
 
 ## 使い方
 
@@ -12,7 +14,7 @@
 2. 初回起動時のファイル選択画面でISOを開くと、ヒトミが表示されます。次回からは同じISOを自動で開きます。ファイルを差し替えるときは **設定 → ISOを変更** を使います。元のISOを移動・削除した場合や読み取り権限が失われた場合は、画面の **ISOを選ぶ** から選び直せます。キャラクター欄から別の人物を選ぶと、その人物の本体・衣装・モーションを読み直します。
 3. キャラクターの横の **衣装** を押し、衣装名または3桁の番号で検索して選びます。着替えるときは、選択中のモーションとフレームが保たれます。
 4. 初期表示は確認済みの立ち姿で一時停止しています。モーション欄で番号を選んで **再生** を押すとループし、**一時停止** でその瞬間に止まります。開発版では、再生ボタン横の **再生設定** で **ループ再生**、**連続再生**、**スロー再生（0.5倍）** を個別に切り替えられます。連続再生は選択中の番号から次のモーションへ進み、一覧の最後で停止します。ループも有効なら一覧の先頭へ戻ります。スライダーで直接フレームを選べます。ドラッグで回転、2本指のピンチで拡大・縮小できます。
-5. **表示** で背景（暗色・グレー・明色）、通常・ワイヤーフレーム・クレイ、自動回転を選べます。**視点リセット** で最初の画角に戻ります。床は表示中の衣装と姿勢の最下点に接し、**床の影** と **床のグリッド** は個別に切り替えられます。初期設定はグレーの背景・影あり・グリッドなしです。
+5. **表示** で背景、通常・ワイヤーフレーム・クレイ、自動回転を選べます。**視点リセット** で最初の画角に戻ります。床は表示中の衣装と姿勢の最下点に接し、**床の影** と **床のグリッド** は個別に切り替えられます。0.4.2-previewではダーク・ライト・チェッカーを選べます。初期設定はダーク、影とグリッドは両方オンです。床は透明で、グリッドは正方形の20分割です。
 6. **表示 → スクリーンショットを保存** で、現在のモデル・背景・床を含むビューポートをPNGに保存できます。
 7. **GLBを保存** を押すと、画面に出ているフレームを固定してAndroidの保存先選択画面を開きます。ファイル名にはキャラクター・衣装ID・モーション番号・画面と同じ1始まりのフレーム番号が入ります。表示モードにかかわらず、保存するGLBは元のテクスチャ付きモデルです。Blenderでは「ファイル → インポート → glTF 2.0」で開けます。
 
@@ -37,6 +39,7 @@ JDK 17、Android SDK Platform 35、Build Tools 35.0.0を使用します。Gradle
 
 ```sh
 matc -p mobile -a opengl -o app/src/main/assets/stage.filamat app/src/main/materials/stage.mat
+matc -p mobile -a opengl -o app/src/main/assets/grid.filamat app/src/main/materials/grid.mat
 ```
 
 変換結果はPC上でも検証できます。Python 3.11以降で下記を実行します。2番目のコマンドには対応版ISOと、研究で生成した8人分の参照ZIPを指定します。メッシュ構造・三角形・UV・画像を照合し、頂点・法線の最大誤差を出力します。
