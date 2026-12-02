@@ -72,3 +72,5 @@ python tools/check_doa2u_bust.py --torso torso.glb torso-17.glb
 ```sh
 python tools/check_doa2u_limb_palettes.py /path/to/doa2u-disc2.iso
 ```
+
+Disc 2の四肢用レコードは `0x699c20` から11バイト刻みで4組ある。長さを初期化する実関数 `0xee9c0` にかすみの骨間オフセットを渡すと、腕の2節はそれぞれ0.2397000、脚は0.4033000と0.4199000だった。レコード内のオフセット `+2` と `+0` にある骨番号から独立に計算した長さ、和、二乗差の4値は、原作出力との差がすべて `5e-8` 未満だった。

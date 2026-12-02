@@ -77,6 +77,22 @@ def check(iso):
     print('16 sets of bone matrices, 64 native draw calls, maximum matrix error', worst)
 
 
+    # The IK setup reads offsets at bytes 2 and 0 of each 11-byte limb descriptor.
+    replay.call(0xee9c0, context, offsets)
+    for i in range(4):
+        record = rig.pos(0x699c20+11*i)
+        end, upper, lower, parent = rig.data[record:record+4]
+        assert max(end, lower) < len(native_offsets)
+        proximal = math.hypot(*native_offsets[lower])
+        distal = math.hypot(*native_offsets[end])
+        actual = struct.unpack('<4f', cpu.mem_read(context+0x128+0x110*i, 16))
+        expected = (proximal+distal, proximal, distal, proximal**2-distal**2)
+        difference = max(abs(a-b) for a,b in zip(actual, expected))
+        assert difference < 3e-7, (i, actual, expected)
+        print('limb', i, 'end/upper/lower/parent', (end, upper, lower, parent),
+              'native lengths', actual[1:3], 'maximum setup error', difference)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
