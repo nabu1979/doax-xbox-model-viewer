@@ -12,7 +12,7 @@ data class Motion(val slot: Int, val frames: Int) {
 class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (Int) -> Unit,
                      val toggle: () -> Unit) : LinearLayout(context) {
     private val picker = Spinner(context)
-    private val play = Button(context)
+    private val play = ImageButton(context)
     private val bar = SeekBar(context)
     private val counter = TextView(context)
     private var motions = emptyList<Motion>()
@@ -25,14 +25,17 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
             isBaselineAligned = false
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
+        picker.minimumHeight = dp(CONTROL_HEIGHT_DP)
         picker.contentDescription = "モーション選択"
         top.addView(picker, LayoutParams(0, -2, 1f))
-        play.text = "再生"
+        playing(false)
+        play.setPadding(dp(8), dp(4), dp(8), dp(4))
         play.setOnClickListener { toggle() }
-        top.addView(play)
+        top.addView(play, LayoutParams(dp(48), dp(CONTROL_HEIGHT_DP)))
         addView(top)
         val bottom = LinearLayout(context)
         bottom.gravity = android.view.Gravity.CENTER_VERTICAL
+        bar.minimumHeight = dp(24)
         bar.contentDescription = "フレーム"
         bottom.addView(bar, LayoutParams(0, -2, 1f))
         bottom.addView(counter)
@@ -74,7 +77,13 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         motion = next
         bar.max = next.frames - 1
     }
-    fun playing(value: Boolean) { play.text = if (value) "一時停止" else "再生" }
+    fun playing(value: Boolean) {
+        play.setImageResource(if (value) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        play.contentDescription = if (value) "一時停止" else "再生"
+        play.isSelected = value
+        play.setColorFilter(if (value) 0xff132e2a.toInt() else android.graphics.Color.WHITE)
+        play.fill(if (value) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
+    }
     fun showFrame(tick: Int) {
         bar.progress = tick
         counter.text = "${tick+1} / ${motion?.frames}"

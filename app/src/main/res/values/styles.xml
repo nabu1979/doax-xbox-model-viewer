@@ -1,0 +1,6 @@
+<resources>
+    <style name="ViewerTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#9CE4CE</item>
+        <item name="android:windowBackground">#41474B</item>
+    </style>
+</resources>

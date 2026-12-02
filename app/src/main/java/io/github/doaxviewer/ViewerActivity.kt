@@ -3,7 +3,9 @@ package io.github.doaxviewer
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.opengl.Matrix
 import android.net.Uri
 import android.os.Bundle
 import android.view.Choreographer
@@ -14,7 +16,10 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.google.android.filament.IndirectLight
+import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
+import com.google.android.filament.View.ShadowType
+import com.google.android.filament.utils.Bookmark
 import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
@@ -28,6 +33,24 @@ import java.util.concurrent.Executors
 class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var viewer: ModelViewer
+    private lateinit var surface: TextureView
+    private lateinit var camera: Manipulator
+    private lateinit var initialCamera: Bookmark
+    private lateinit var panel: LinearLayout
+    private lateinit var floor: StudioFloor
+    private val baseTransform = FloatArray(16)
+    private val orbitTransform = FloatArray(16)
+    private val modelTransform = FloatArray(16)
+    private var backdrop = Backdrop.GRAY
+    private var finish = Finish.TEXTURE
+    private var shadows = true
+    private var grid = false
+    private var contact: GroundContact? = null
+    private val materialDepthWrites = mutableMapOf<Long, Boolean>()
+    private var rotating = false
+    private var rotation = 0f
+    private var pendingImage: File? = null
+    private var capturing = false
     private lateinit var source: Button
     private lateinit var save: Button
     private lateinit var picker: Spinner
@@ -110,14 +133,25 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         outfitId = state?.getInt("outfit", -1) ?: -1
         val initialDisc = state?.getString("iso")?.let(Uri::parse) ?: startupDisc()
         pendingSave = state?.getString("pending")?.let { File(cacheDir, it) }
+        val prefs = getSharedPreferences("display", MODE_PRIVATE)
+        backdrop = Backdrop.values().getOrNull(prefs.getInt("backdrop", Backdrop.GRAY.ordinal)) ?: Backdrop.GRAY
+        grid = prefs.getBoolean("grid", false)
+        shadows = prefs.getBoolean("shadows", true)
+        finish = Finish.values().getOrNull(state?.getInt("finish") ?: 0) ?: Finish.TEXTURE
+        rotating = state?.getBoolean("rotating") ?: false
+        pendingImage = state?.getString("image")?.let { File(cacheDir, it) }
+        val wide = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(244, 243, 239))
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
-        val surface = TextureView(this).apply { contentDescription = "3Dモデル" }
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(6),dp(16),dp(8)) }
+        surface = TextureView(this).apply { contentDescription = "3Dモデル" }
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(2),dp(16),dp(3)) }
+        panel = controls
         picker = Spinner(this).apply {
-            adapter = ArrayAdapter(this@ViewerActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            minimumHeight = dp(CONTROL_HEIGHT_DP)
+            adapter = ArrayAdapter(this@ViewerActivity, android.R.layout.simple_spinner_item, labels).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
             contentDescription = "キャラクター"
             setSelection(selected)
         }
@@ -140,6 +174,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 }
             }
         }
+        styleButton(outfitPicker)
         selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
         controls.addView(selection)
         this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback)
@@ -155,28 +190,53 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             }
         }
         save = Button(this).apply { text = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
-        for (button in listOf(source,save)) buttons.addView(button, LinearLayout.LayoutParams(0, dp(50), 1f))
-        controls.addView(buttons)
-        status = TextView(this).apply { text = "端末内の北米版ISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
-        controls.addView(status)
-        layout.addView(surface, LinearLayout.LayoutParams(-1,0,1f))
-        layout.addView(controls)
-        setContentView(layout)
-        val camera = Manipulator.Builder().targetPosition(0f,0f,-4f)
-            .orbitHomePosition(0f,0f,-7.3f).viewport(1,1).build(Manipulator.Mode.ORBIT)
-        viewer = ModelViewer(surface, manipulator = camera)
-        viewer.view.setShadowingEnabled(false)
-        viewer.view.isPostProcessingEnabled = false
-        viewer.renderer.clearOptions = Renderer.ClearOptions().apply {
-            clear = true
-            clearColor = floatArrayOf(0.29f, 0.33f, 0.36f, 1f)
+        val display = Button(this).apply { text = "表示"; setOnClickListener { openDisplay() } }
+        for (button in listOf(source, display, save)) {
+            styleButton(button, primary = button === save)
+            buttons.addView(button, LinearLayout.LayoutParams(0, -2, if (button === save) 1.6f else 1f).apply {
+                if (button !== source) leftMargin = dp(6)
+            })
         }
+        controls.addView(buttons)
+        status = object : TextView(this) {
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
+                super.onTextChanged(text, start, before, count)
+                visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+        }.apply { text = "端末内の北米版ISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
+        controls.addView(status)
+        if (wide) {
+            layout.addView(surface, LinearLayout.LayoutParams(0, -1, 1f))
+            layout.addView(ScrollView(this).apply { setBackgroundColor(backdrop.panel); addView(controls) },
+                LinearLayout.LayoutParams(dp(276), -1))
+        } else {
+            layout.addView(surface, LinearLayout.LayoutParams(-1, 0, 1f))
+            layout.addView(controls)
+        }
+        setContentView(layout)
+        camera = Manipulator.Builder().targetPosition(0f,-0.035f,-4f)
+            .orbitHomePosition(0f,0.30f,-7.3f).viewport(1,1).build(Manipulator.Mode.ORBIT)
+        initialCamera = camera.currentBookmark
+        viewer = ModelViewer(surface, manipulator = camera)
+        viewer.view.setShadowType(ShadowType.VSM)
+        viewer.cameraFocalLength = 33.5f
+        viewer.view.isPostProcessingEnabled = false
+        floor = StudioFloor(this, viewer.engine, viewer.scene)
+        floor.setGrid(grid)
+        applyBackground()
+        viewer.view.setShadowingEnabled(shadows)
         viewer.scene.indirectLight = IndirectLight.Builder()
             .irradiance(1, floatArrayOf(0.9f,0.9f,0.9f)).intensity(30000f).build(viewer.engine)
-        viewer.engine.lightManager.apply {
-            setDirection(getInstance(viewer.light), -0.45f,-0.7f,0.65f)
+        val lightOptions = LightManager.ShadowOptions().apply { mapSize = 512; blurWidth = 5f }
+        LightManager.Builder(LightManager.Type.DIRECTIONAL).direction(-0.45f,-0.85f,0.65f)
+            .intensity(100_000f).castShadows(true).shadowOptions(lightOptions).build(viewer.engine, viewer.light)
+        surface.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            if (b > t && r > l) {
+                // Fixed vertical framing in portrait, with room for the shoulders on narrow screens.
+                viewer.cameraFocalLength = 33.5f * minOf(1f, (r-l).toFloat() / (b-t) / 0.59f)
+                refreshView()
+            }
         }
-        surface.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refreshView() }
         surface.setOnTouchListener { _, event ->
             viewer.onTouchEvent(event)
             refreshView()
@@ -197,6 +257,99 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             load(initialDisc, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0, selectingDisc = true)
         } else if (state == null) {
             openDisc()
+        }
+    }
+
+    private fun openDisplay() {
+        val prefs = getSharedPreferences("display", MODE_PRIVATE)
+        showDisplayOptions(this, backdrop, finish, shadows, grid, rotating, playback != null,
+            { backdrop = it; prefs.edit().putInt("backdrop", it.ordinal).apply(); applyBackground() },
+            { finish = it; applyFinish() },
+            { shadows = it; prefs.edit().putBoolean("shadows", it).apply()
+                viewer.view.setShadowingEnabled(it); refreshView() },
+            { grid = it; prefs.edit().putBoolean("grid", it).apply(); floor.setGrid(it); refreshView() },
+            { rotating = it; refreshView() },
+            { camera.jumpToBookmark(initialCamera); rotation = 0f; positionModel(); refreshView() },
+            ::captureImage)
+    }
+
+    private fun applyBackground() {
+        val color = backdrop.color
+        panel.setBackgroundColor(backdrop.panel)
+        (panel.parent as? ScrollView)?.setBackgroundColor(backdrop.panel)
+        window.navigationBarColor = backdrop.panel
+        window.statusBarColor = backdrop.color
+        window.decorView.systemUiVisibility = if (backdrop == Backdrop.LIGHT) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
+        viewer.renderer.clearOptions = Renderer.ClearOptions().apply {
+            clear = true
+            clearColor = floatArrayOf(Color.red(color)/255f, Color.green(color)/255f, Color.blue(color)/255f, 1f)
+        }
+        applyFinish()
+    }
+
+    private fun applyFinish() {
+        val asset = viewer.asset ?: return
+        asset.instance.applyMaterialVariant(if (finish == Finish.TEXTURE) 0 else 1)
+        val rm = viewer.engine.renderableManager
+        for (entity in asset.renderableEntities) {
+            val instance = rm.getInstance(entity)
+            val wire = asset.getName(entity)?.startsWith(PreviewStyles.wirePrefix) == true
+            rm.setLayerMask(instance, 0xff, if (!wire || finish == Finish.WIRE) 1 else 0)
+            // Filament removes hidden layers from the shadow pass too. Keep solid geometry
+            // in the scene, suppressing only its camera color/depth writes in edge view.
+            rm.setCastShadows(instance, !wire)
+            rm.setReceiveShadows(instance, false)
+            if (wire) {
+                val ink = if (backdrop == Backdrop.DARK) 0.9f else 0.035f
+                rm.getMaterialInstanceAt(instance, 0).setParameter("baseColorFactor", ink, ink, ink, 1f)
+            } else {
+                for (primitive in 0 until rm.getPrimitiveCount(instance)) {
+                    val material = rm.getMaterialInstanceAt(instance, primitive)
+                    val depth = materialDepthWrites.getOrPut(material.nativeObject) { material.isDepthWriteEnabled }
+                    material.setColorWrite(finish != Finish.WIRE)
+                    material.setDepthWrite(finish != Finish.WIRE && depth)
+                }
+            }
+        }
+        refreshView()
+    }
+
+    private fun positionModel() {
+        val asset = viewer.asset ?: return
+        Matrix.setIdentityM(orbitTransform, 0)
+        Matrix.translateM(orbitTransform, 0, 0f, 0f, -4f)
+        Matrix.rotateM(orbitTransform, 0, rotation, 0f, 1f, 0f)
+        Matrix.translateM(orbitTransform, 0, 0f, 0f, 4f)
+        Matrix.multiplyMM(modelTransform, 0, orbitTransform, 0, baseTransform, 0)
+        viewer.engine.transformManager.apply { setTransform(getInstance(asset.root), modelTransform) }
+    }
+
+    private fun captureImage() {
+        if (capturing || pendingImage != null || !surface.isAvailable) return
+        val bitmap = surface.bitmap ?: return
+        val label = "%s-w%03d-m%03d-f%04d.png".format(keys[selected], outfitId, displayedSlot, displayedTick + 1)
+        capturing = true
+        worker.execute {
+            var file: File? = null
+            val result = runCatching {
+                File.createTempFile("view-", ".png", cacheDir).also { target ->
+                    file = target
+                    target.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                }
+            }
+            bitmap.recycle()
+            runOnUiThread {
+                capturing = false
+                if (isDestroyed || isFinishing) { file?.delete(); return@runOnUiThread }
+                result.onSuccess {
+                    pendingImage = it
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/png"
+                        putExtra(Intent.EXTRA_TITLE, label)
+                    }, 3)
+                }.onFailure { file?.delete(); status.text = "画像を作成できません。 " + it.localizedMessage }
+            }
         }
     }
 
@@ -250,12 +403,28 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request,result,data)
         val uri = data?.data
+        if (request == 3) {
+            val file = pendingImage ?: return
+            pendingImage = null
+            if (result != RESULT_OK || uri == null) { file.delete(); return }
+            worker.execute {
+                val outcome = runCatching {
+                    file.inputStream().use { input ->
+                        checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
+                    }
+                }
+                file.delete()
+                runOnUiThread { if (!isDestroyed) status.text = outcome.fold(
+                    { "スクリーンショットを保存しました。" }, { "画像の保存に失敗しました。 " + it.localizedMessage }) }
+            }
+            return
+        }
         if (result != RESULT_OK || uri == null) {
             if (request == 2) {
                 pendingSave?.delete()
                 pendingSave = null
                 saving = false
-                status.text = "ドラッグで回転 · ピンチでズーム"
+                status.text = ""
                 updateSave()
             }
             return
@@ -373,9 +542,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             }
         } finally { tm.commitLocalTransformTransaction() }
         viewer.animator?.updateBoneMatrices()
+        contact?.let { floor.setHeight(baseTransform[13] + baseTransform[5] * it.lowest(data)) }
     }
 
-    private data class Loaded(val session: PyObject, val info: JSONObject, val buffer: ByteBuffer,
+    private data class Loaded(val session: PyObject, val info: JSONObject, val preview: PreviewStyles.Preview,
                               val slot: Int, val tick: Int)
 
     private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
@@ -396,6 +566,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         outfitPicker.isEnabled = false
         val requestedOutfit = outfitId
         controls.visibility = View.GONE
+        contact = null
+        materialDepthWrites.clear()
         viewer.destroyModel()
         status.text = labels[selected] + " をISOから変換中…"
         worker.execute {
@@ -412,7 +584,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 val tick = if (savedSlot >= 0) savedTick else initial.getInt("tick")
                 val bytes = session.callAttr("preview", slot, tick).toJava(ByteArray::class.java)
                 Loaded(session, JSONObject(session.callAttr("info").toString()),
-                    ByteBuffer.allocateDirect(bytes.size).apply { put(bytes); flip() }, slot, tick)
+                    PreviewStyles.prepare(bytes), slot, tick)
             }
             runOnUiThread {
                 if (version != generation || isDestroyed) return@runOnUiThread
@@ -420,7 +592,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 source.isEnabled = true
                 picker.isEnabled = true
                 outcome.mapCatching { loaded ->
-                    viewer.loadModelGlb(loaded.buffer)
+                    viewer.loadModelGlb(loaded.preview.buffer)
                     val asset = checkNotNull(viewer.asset) { "Filamentでモデルを開けません。" }
                     val tm = viewer.engine.transformManager
                     joints = IntArray(loaded.info.getInt("joints")) { i ->
@@ -428,18 +600,21 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     }
                     val fit = loaded.info.getJSONArray("fit")
                     val scale = fit.getDouble(3).toFloat()
-                    val matrix = FloatArray(16)
+                    val matrix = baseTransform
                     for (i in 0..2) {
                         matrix[i*5] = scale
                         matrix[12+i] = -scale * fit.getDouble(i).toFloat()
                     }
                     matrix[14] -= 4f
                     matrix[15] = 1f
-                    tm.setTransform(tm.getInstance(asset.root), matrix)
+                    positionModel()
+                    contact = loaded.preview.contact
+                    floor.setHeight(matrix[13] + scale * loaded.preview.contact.initialHeight)
                     viewer.engine.renderableManager.apply {
                         for (entity in asset.renderableEntities) setCulling(getInstance(entity), false)
                     }
                     viewer.animator?.updateBoneMatrices()
+                    applyFinish()
                     displayedSlot = loaded.slot
                     displayedTick = loaded.tick
                     requestedTick = loaded.tick
@@ -459,7 +634,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     iso = uri
                     source.text = "設定"
                     val retained = !selectingDisc || rememberDisc(uri)
-                    status.text = notice ?: if (retained) "ドラッグで回転 · ピンチでズーム"
+                    status.text = notice ?: if (retained) ""
                         else "この保存先の許可は一時的です。次回の自動読込には端末内のISOを選んでください。"
                 }.onFailure { error ->
                     viewer.destroyModel()
@@ -491,6 +666,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         out.putInt("outfit", outfitId)
         out.putString("iso", (loadingDisc ?: iso)?.toString())
         out.putString("pending", pendingSave?.name)
+        out.putString("image", pendingImage?.name)
+        out.putInt("finish", finish.ordinal)
+        out.putBoolean("rotating", rotating)
         out.putInt("slot", if (playback != null) displayedSlot else -1)
         out.putInt("tick", displayedTick)
     }
@@ -505,6 +683,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         if (requestedTick >= 0) dispatchPose()
         if (viewer.asset != null && time - lastRender >= 30_000_000L) {
             if (viewer.progress < 1f) refreshView()
+            if (rotating) {
+                rotation = (rotation + minOf(time - lastRender, 100_000_000L) * 0.000000012f) % 360f
+                positionModel()
+                refreshView()
+            }
             if (renderFrames > 0) {
                 viewer.render(time)
                 lastRender = time
@@ -516,7 +699,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onDestroy() {
         ++generation
         worker.shutdown()
-        if (isFinishing) pendingSave?.delete()
+        if (isFinishing) { pendingSave?.delete(); pendingImage?.delete() }
+        if (surface.isAttachedToWindow) floor.close()
         super.onDestroy()
     }
 }
