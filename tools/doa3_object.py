@@ -1,4 +1,4 @@
-"""Export a DOA3 disc costume object or assemble the neutral body of Kasumi kas00."""
+"""Export a DOA3 disc costume object or assemble the neutral or posed body of Kasumi kas00."""
 import argparse
 from pathlib import Path
 import math
@@ -9,6 +9,7 @@ from exporter import Document, add_materials, emit_mesh, pack
 from model_format import Mesh
 from disc import Disc
 from rig import Rig
+from doa3_motion import opening_motion, pose_matrices, read_clip
 from doa3_neck import neck_record, neutral_neck, joint_records, bind_matrices, bend_joint
 from joints import inverse_affine
 from model_skeleton import multiply
@@ -211,14 +212,14 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
     return pack(doc)
 
 
-def body_glb(model, stem, companion, exe, select):
+def body_glb(model, stem, companion, exe, select, pose=None):
     parts = rigid_objects(companion)
     records = joint_records(companion)
     table = exe.word(exe.pos(0x2dc578 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(len(parts))]
     if not all(math.isfinite(v) for offset in offsets for v in offset):
         raise ValueError("Invalid body rig offset")
-    worlds = bind_matrices(offsets, records)
+    worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose)
     doc = Document()
     del doc.json['skins']
     materials = {}
@@ -239,7 +240,23 @@ def body_glb(model, stem, companion, exe, select):
     return pack(doc)
 
 
-def export(path, select, row, column, ordinal, destination, *, head=False, bust=False, body=False):
+def sample_body_pose(disc, members, motion, action, tick):
+    def actor_file(index, expected):
+        entry = members.get(index)
+        if not entry or entry['name'].lower() != expected:
+            raise ValueError(f"Missing Kasumi archive member {expected}")
+        return disc.read(entry['offset'], entry['size'])
+
+    if tick < 0:
+        raise ValueError("Negative pose time")
+    start = 0
+    if action is not None:
+        motion, start = opening_motion(actor_file(310, 'kasumi.bin'), action)
+    clip = read_clip(actor_file(311, 'kasumi.mot'), motion)
+    return clip.sample(start + tick)
+
+
+def export(path, select, row, column, ordinal, destination, *, head=False, bust=False, body=False, motion=None, action=None, tick=0):
     edition, records, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError('The object layout requires DOA3 Japan 3.1')
@@ -252,14 +269,16 @@ def export(path, select, row, column, ordinal, destination, *, head=False, bust=
         disc = Disc(f.fileno())
         xpr = members[variant['xpr']]
         model = disc.read(xpr['offset'], xpr['size'])
-        if head or bust or body:
+        posed = motion is not None or action is not None
+        if head or bust or body or posed:
             if (select, variant['stem']) != (5, 'kas00'):
                 raise ValueError("The verified assembly requires Kasumi kas00")
             cat = members[variant['cat']]
             companion = disc.read(cat['offset'], cat['size'])
             exe = Rig(disc.read(*disc.root[b'default.xbe']))
-            if body:
-                glb = body_glb(model, variant['stem'], companion, exe, select)
+            if body or posed:
+                pose = sample_body_pose(disc, members, motion, action, tick) if posed else None
+                glb = body_glb(model, variant['stem'], companion, exe, select, pose)
             else:
                 glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
         else:
@@ -279,5 +298,10 @@ if __name__ == '__main__':
     mode.add_argument('--head', action='store_true', help="Assemble Kasumi's neutral head and eyes")
     mode.add_argument('--bust', action='store_true', help="Include the upper torso with base-color cloth")
     mode.add_argument('--body', action='store_true', help="Assemble the neutral rigid body and CAT joints")
+    mode.add_argument('--motion', type=int, help="Pose the body using a Kasumi MOT slot")
+    mode.add_argument('--action', type=int, help="Pose the opening clip of a Kasumi action")
+    parser.add_argument('--tick', type=int, help="Ticks since the selected motion or action opening")
     args = parser.parse_args()
-    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust, body=args.body)
+    if args.tick is not None and args.motion is None and args.action is None:
+        parser.error('--tick requires --motion or --action')
+    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust, body=args.body, motion=args.motion, action=args.action, tick=args.tick or 0)

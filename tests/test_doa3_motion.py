@@ -1,0 +1,98 @@
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app/src/main/python")]
+from doa3_motion import opening_motion, read_clip, scalar_track
+
+
+def key(value, duration=0, kind=0):
+    return struct.pack('<HH', ((value >> 16) & 15) << 12 | duration << 2 | kind,
+                       value & 0xffff)
+
+
+def action_bank(first, second):
+    base = 0x88
+    start = base + 4098
+    sections = [0] * 34
+    sections[21] = base
+    index = [start] + [start + 2 * len(first)] * 1023
+    return (struct.pack('<34I1024IH', *sections, *index, 0xffff)
+            + struct.pack(f'<{len(first) + len(second)}H', *first, *second))
+
+
+class FightingMotionTest(unittest.TestCase):
+    def test_all_four_interpolations_with_signed_values(self):
+        # Move from -1 to +1 in four ticks. Compare with the midpoint of
+        # each polynomial, including a signed 24-bit tangent at either end.
+        cases = (
+            (0, struct.pack('<HbbH', 100000 & 65535, 1, -2, -100000 & 65535), .1),
+            (1, b'', 0.),
+            (2, struct.pack('<h', -4096), -.5),
+            (3, struct.pack('<hh', -16384, 16384), -.125),
+        )
+        for kind, extra, midpoint in cases:
+            with self.subTest(kind=kind):
+                segment, terminal = scalar_track(key(-10000, 4, kind) + extra + key(10000))
+                self.assertAlmostEqual(segment.sample(2), midpoint)
+                self.assertEqual((segment.sample(0), terminal.start, terminal.value), (-1, 4, 1))
+
+    def test_scalar_directory_aliases_stay_in_bounds(self):
+        track = key(0, 2, 1) + key(10000)
+        base = 4020
+        starts = [base + i * len(track) for i in range(44)]
+        table = base + 44 * len(track)
+        bank = bytearray(struct.pack('<1004II', *([table] * 1004), 0) +
+                         track * 44 + struct.pack('<44I', *starts))
+        clip = read_clip(bank, 1003)
+        self.assertEqual(clip.sample(1), [.5] * 44)
+        self.assertEqual(clip.sample(2), [1.] * 44)
+        with self.assertRaises(ValueError):
+            clip.sample(3)
+        struct.pack_into('<I', bank, table, starts[1])
+        with self.assertRaisesRegex(ValueError, 'scalar track table'):
+            read_clip(bank, 0)
+        with self.assertRaises(ValueError):
+            scalar_track(key(0, 4, 3) + b'\0\0')
+
+    def test_personal_action_uses_its_opening_and_one_based_start(self):
+        bank = action_bank((0, 11, 3), (0x6666, 0x7777, 0x1e, 77, 9, 1))
+        self.assertEqual(opening_motion(bank, 0), (11, 2))
+        self.assertEqual(opening_motion(bank, 1023), (9, 0))
+
+    def test_action_does_not_cross_into_next_record_or_substitute_common_motion(self):
+        bank = action_bank((0x7777, 0, 3), (0, 0x2100, 1))
+        with self.assertRaisesRegex(ValueError, 'Truncated'):
+            opening_motion(bank, 0)
+        with self.assertRaisesRegex(ValueError, 'common MOT'):
+            opening_motion(bank, 1)
+
+    def test_posed_limbs_meet_at_both_ends(self):
+        from doa3_motion import pose_matrices
+        from model_skeleton import translate
+
+        limbs = [(11,14,10,0,1), (5,8,4,0,0), (9,12,13,2,1), (3,6,7,2,0)]
+
+        class TestRig:
+            data = b''.join(bytes(row) for row in limbs) + bytes(
+                channel for base in (12, 20, 28, 36) for channel in (base, base+3, base+6))
+
+            def pos(self, address):
+                return address - 0x2da7c4 if address < 0x2da884 else address - 0x2da884 + 20
+
+        offsets = [(0., 0., 0.)] * 17
+        pose = [0.] * 44
+        for i, (end, _, lower, _, _) in enumerate(limbs):
+            offsets[lower] = offsets[end] = (.3, 0., 0.)
+            pose[12+8*i:15+8*i] = (.04, .05, .45)
+        matrices = pose_matrices(TestRig(), offsets, pose)
+        for end, upper, lower, _, _ in limbs:
+            pairs = [(translate(matrices[upper], (0,0,.3))[12:15], matrices[lower][12:15]),
+                     (translate(matrices[lower], (0,0,-.3))[12:15], matrices[end][12:15]),
+                     (matrices[end][12:15], (.04, .05, .45))]
+            for actual, expected in pairs:
+                for a, b in zip(actual, expected):
+                    # The shared float32 IK uses polynomial sine/cosine.
+                    self.assertAlmostEqual(a, b, delta=1e-4)

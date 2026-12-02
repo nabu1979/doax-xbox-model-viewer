@@ -1,0 +1,139 @@
+"""Sample the 44 scalar tracks of the verified kasumi.mot fighting-game layout."""
+import math
+import struct
+
+from model_animation import Clip, Segment
+from model_skeleton import identity, joint, solve_limb, translate
+
+
+def opening_motion(bank, action):
+    """Resolve the first animation instruction of a personal DOA3 action."""
+    if not 0 <= action < 1024 or len(bank) < 0x88:
+        raise ValueError("Invalid DOA3 action or bank")
+    sections = struct.unpack_from('<34I', bank)
+    directory = sections[0x54 // 4]
+    first = directory + 1024 * 4 + 2
+    if directory < 0x88 or first > len(bank) or bank[first-2:first] != b'\xff\xff':
+        raise ValueError("Invalid action directory")
+    offsets = struct.unpack_from('<1024I', bank, directory)
+    limit = min((s for s in sections if s > directory), default=len(bank))
+    if limit > len(bank) or any(p % 2 or not first <= p < limit for p in offsets):
+        raise ValueError("Invalid action record offset")
+    pos = offsets[action]
+    end = min((p for p in offsets if p > pos), default=limit)
+
+    def word():
+        nonlocal pos
+        if pos + 2 > end:
+            raise ValueError("Truncated action instruction")
+        value, = struct.unpack_from('<H', bank, pos)
+        pos += 2
+        return value
+
+    op = word()
+    if op == 0x6666:
+        op = word()
+    if op == 0x7777:
+        op = word()
+    if op in (0x1e, 0x69):
+        word()
+    elif op != 0:
+        raise ValueError("Unsupported action opening")
+    reference, start = word(), word()
+    if reference >= 0x2000:
+        raise ValueError("Action opening requires the common MOT bank")
+    if not 1 <= start <= 0x7fff:
+        raise ValueError("Unsupported action start")
+    return reference & 0x3ff, start - 1
+
+
+def scalar_track(data):
+    tick = pos = 0
+    segments = []
+    while pos+4 <= len(data):
+        header, low = struct.unpack_from('<hH', data, pos)
+        duration = (header >> 2) & 1023
+        value = ((header >> 12 << 16) + low) * 0.0001
+        if header & 0xfff == 0:
+            if len(data)-pos not in (4,6):
+                raise ValueError("Unexpected bytes beyond MOT track terminator")
+            segments.append(Segment(tick, 0, value, value))
+            return tuple(segments)
+        kind = header & 3
+        end = pos + (10,4,6,8)[kind]
+        if not duration or end+4 > len(data):
+            raise ValueError("Invalid MOT key duration or span")
+        next_header, next_low = struct.unpack_from('<hH', data, end)
+        next_value = ((next_header >> 12 << 16) + next_low) * 0.0001
+        start_slope = end_slope = 0.
+        if kind == 0:
+            a, hi_a, hi_b, b = struct.unpack_from('<HbbH', data, pos+4)
+            start_slope, end_slope = (hi_a*65536+a)*1e-6, (hi_b*65536+b)*1e-6
+        elif kind == 2:
+            curvature, = struct.unpack_from('<h', data, pos+4)
+            secant = (next_value-value)/duration
+            change = curvature * duration / 32768
+            start_slope, end_slope = secant+change, secant-change
+        elif kind == 3:
+            a, b = struct.unpack_from('<hh', data, pos+4)
+            start_slope, end_slope = a/131072, b/131072
+        segments.append(Segment(tick, duration, value, next_value, start_slope, end_slope, kind == 1))
+        tick += duration
+        pos = end
+    raise ValueError("Missing MOT track terminator")
+
+
+def read_clip(bank, slot):
+    if len(bank) < 4020 or not 0 <= slot < 1004:
+        raise ValueError("Invalid kasumi.mot bank or slot")
+    directory = struct.unpack_from('<1005I', bank)
+    if directory[-1] or any(not 4020 <= p <= len(bank)-176 for p in directory[:-1]):
+        raise ValueError("Invalid kasumi.mot directory")
+    table = directory[slot]
+    previous = max((p+176 for p in directory[:-1] if p < table), default=4020)
+    tracks = struct.unpack_from('<44I', bank, table)
+    boundaries = sorted(set(tracks))
+    if len(boundaries) != 44 or boundaries[0] < previous or boundaries[-1]+4 > table:
+        raise ValueError("Unsupported scalar track table")
+    ends = dict(zip(boundaries, boundaries[1:]+[table]))
+    parsed = tuple(scalar_track(memoryview(bank)[start:ends[start]]) for start in tracks)
+    durations = {track[-1].start for track in parsed}
+    if len(durations) != 1:
+        raise ValueError("Inconsistent Kasumi track durations")
+    return Clip(1 + durations.pop(), parsed)
+
+
+def pose_matrices(exe, offsets, pose):
+    """Fixed facing, flat ground, direct look. Reuse the two-bone IK for the static preview."""
+    bones = [identity() for _ in range(17)]
+    bones[2] = joint(identity(), pose[:3], pose[3:6])
+    bones[0] = joint(bones[2], offsets[0], pose[6:9])
+    bones[1] = joint(bones[0], offsets[1], pose[9:12])
+    limbs, lengths = [], []
+    for index in range(4):
+        end, upper, lower, parent, negate = struct.unpack_from(
+            '<5B', exe.data, exe.pos(0x2da7c4 + 5 * index))
+        target, rotation, pole = struct.unpack_from(
+            '<3B', exe.data, exe.pos(0x2da884 + 3 * index))
+        if max(end, upper, lower, parent) >= 15 or negate > 1:
+            raise ValueError("Unsupported DOA3 limb descriptor")
+        if target + 3 > len(pose) or rotation + 3 > len(pose) or pole + 2 > len(pose):
+            raise ValueError("Missing limb motion channel")
+        # The shared solver accepts three groups of channel indices and two
+        # local rotations in quarter turns. DOA3 stores the upper +Z basis at
+        # 0x9f004 and adds a half turn about Y for the lower -Z mesh at 0x9f09b.
+        channels = [*range(target, target + 3), *range(rotation, rotation + 3),
+                    pole, pole + 1]
+        limbs.append([end, parent, upper, lower, 255, *channels, 0,
+                      0, 0, 0, 0, 2, 0, 0, 1 - negate, 0])
+        a, b = math.hypot(*offsets[lower]), math.hypot(*offsets[end])
+        measures = dict(proximal=a, distal=b, squared_difference=a*a-b*b)
+        lengths.append({**measures, **{'alternate_'+k:v for k,v in measures.items()}})
+    tables = dict(limbs=limbs, offsets=offsets)
+    state = dict(position=(0,0,0), ground_height=0, terrain_disabled=1, target_mask=0,
+                 minimum_bend=0, upper_morph=0, lower_morph=0, lengths=lengths)
+    for i in range(4):
+        solve_limb(tables, pose, state, i, bones)
+    for i in (15,16):
+        bones[i] = translate(bones[1], offsets[i])
+    return bones

@@ -57,6 +57,7 @@ python tools/check_wardrobe.py /path/to/game.iso
 
 - [Androidの肌色・照明・色変換の比較](docs/research/2026-12-02-display-color.md)
 - [ゲーム内の動作単位とMOTスロットの調査](docs/research/2026-12-02-action-banks.md)
+- [DOA3のかすみの行動0をISOから姿勢付きGLBにする](docs/research/2026-12-02-doa3-kasumi-motion.md)
 - [DOA3のかすみの全身と12か所の関節の検証](docs/research/2026-12-02-doa3-kasumi-body.md)
 - [DOA3のかすみの瞳・首・胸像GLBの検証](docs/research/2026-12-02-doa3-kasumi-bust.md)
 - [DOA2 Ultimate・DOA3のディスク調査](docs/research/2026-12-02-title-inventory.md)
