@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 
 from check_fighting_shapes import kasumi_assets
+from check_reference import Glb, compare
 from fighting_head_strands import copy_vertices, head_strands
 from doa2u_head import head_glb
 from doa3_object import body_glb
@@ -236,7 +237,7 @@ def compare_frame(replay, actor, native, actual):
     return vertex_error, state_error
 
 
-def motion_frame(iso, motion, tick, output):
+def motion_frame(iso, motion, tick, output, candidate=None):
     """Replay from clip start. Both experiments receive exactly the same sampled pose."""
     edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
     if not 0 <= tick < clip.count:
@@ -261,14 +262,18 @@ def motion_frame(iso, motion, tick, output):
           'different hair vertices at selected tick', sum(d > 1e-5 for d in delta),
           '/', len(delta), 'max at tick', max(delta), 'max through tick', max_difference,
           'portable max vertex/state error', vertex_error, state_error)
-    if output is not None:
+    if output is not None or candidate is not None:
         positions = {vertex: mirror(xyz) for vertex, xyz in zip(sorted(native.targets[native.head]), primary, strict=True)}
         if ultimate:
             blob = head_glb(model, cat, rig, torso=True, angles=pose[9:12],
                             chest_angles=pose[6:9], hair_positions=positions)
         else:
             blob = body_glb(model, 'kas00', cat, rig, 5, pose, hair_positions=positions)
-        output.write_bytes(blob)
+        if output is not None:
+            output.write_bytes(blob)
+        if candidate is not None:
+            errors = compare(Glb(candidate.read_bytes()), Glb(blob))
+            print(edition, candidate.name, "saved GLB maximum errors", errors)
 
 
 if __name__ == '__main__':
@@ -277,10 +282,11 @@ if __name__ == '__main__':
     parser.add_argument('--motion', type=int, help='Kasumi personal motion slot')
     parser.add_argument('--tick', type=int, help='Zero-based frame within the clip')
     parser.add_argument('--output', type=Path, help='Save the sampled pose with the native hair positions as GLB')
+    parser.add_argument('--compare-glb', type=Path, help='Compare a saved GLB to this pose with native hair')
     args = parser.parse_args()
     if args.motion is None:
-        if args.tick is not None or args.output is not None:
-            parser.error('--tick and --output require --motion')
+        if args.tick is not None or args.output is not None or args.compare_glb is not None:
+            parser.error('--tick, --output and --compare-glb require --motion')
         main(args.iso)
     else:
-        motion_frame(args.iso, args.motion, args.tick or 0, args.output)
+        motion_frame(args.iso, args.motion, args.tick or 0, args.output, args.compare_glb)

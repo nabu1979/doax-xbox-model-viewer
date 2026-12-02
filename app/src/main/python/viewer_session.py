@@ -62,7 +62,7 @@ class FightingPose:
 
     def info(self):
         return json.dumps(dict(edition=self.edition, clips=[(k,c.count) for k,c in self.clips.items()],
-                               slot=12, tick=17, joints=0))
+                               slot=0, tick=0, joints=0))
 
     def preview(self, slot, tick):
         from doa2u_head import head_glb
