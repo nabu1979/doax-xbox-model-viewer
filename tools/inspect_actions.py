@@ -22,6 +22,9 @@ def read_actions(bank, widths):
     offsets = []
     for i in range(1001):
         pos = index + i * 4
+        # The retail banks end with 1000 offsets and a 16-bit zero.
+        if i == 1000 and bank[pos:] == b"\0\0":
+            break
         if pos + 4 > len(bank):
             raise ValueError("Truncated action index")
         offset, = struct.unpack_from("<I", bank, pos)

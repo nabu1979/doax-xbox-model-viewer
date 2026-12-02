@@ -50,3 +50,38 @@ class TitleInventoryTest(unittest.TestCase):
             image(iso, cyclic=True)
             with self.assertRaisesRegex(ValueError, "サブディレクトリ"):
                 list(Disc(iso.fileno()).files())
+
+    def test_inventory_reads_secondary_executable_and_nested_archive(self):
+        from tools.inspect_title import inspect
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "untitled.iso"
+            with path.open("w+b") as iso:
+                image(iso)
+                base = 0x02080000
+                iso.seek(base + 36*SECTOR)
+                second = bytearray(iso.read(512))
+                struct.pack_into("<I", second, 0x140+8, 0x87654321)
+                archive = bytearray(116)
+                struct.pack_into("<4sIIIII", archive, 0, b"AFS\0", 1, 32, 4, 68, 48)
+                archive[32:36] = b"XPR0"
+                archive[68:78] = b"hit001.xpr"
+                nested = record(b"LOADFILE.AFS", 39, len(archive))
+                directory = (record(b"DEFAULT.XBE", 36, 512, right=7).ljust(28, b"\0") +
+                             record(b"FIGHT.XBE", 38, 512, right=13).ljust(24, b"\0") +
+                             record(b"DATA", 35, len(nested), folder=True))
+                iso.seek(base+32*SECTOR+24)
+                iso.write(struct.pack("<I", len(directory)))
+                for sector, data in [(34,directory), (35,nested), (38,second), (39,archive)]:
+                    iso.seek(base+sector*SECTOR)
+                    iso.write(data)
+            result = inspect(path)
+            self.assertEqual({e["title_id"] for e in result["executables"]}, {"12345678","87654321"})
+            self.assertEqual(result["executable"]["path"], "default.xbe")
+            row, = result["archives"]
+            self.assertEqual(row["path"], "data/loadfile.afs")
+            member, = row["members"]
+            self.assertEqual((member["index"], member["name"], member["size"]), (0,"hit001.xpr",4))
+            with path.open("rb") as iso:
+                iso.seek(member["offset"])
+                self.assertEqual(iso.read(4), b"XPR0")

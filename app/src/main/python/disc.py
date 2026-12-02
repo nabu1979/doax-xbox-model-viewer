@@ -82,22 +82,28 @@ class Disc:
                     seen.add(offset)
                     pending.append((path+b"/", self._directory(offset, size)))
 
-    def identity(self):
+    def identity(self, name=b"default.xbe"):
         """Read the XBE certificate and digest without executing the game."""
-        blob = self.read(*self.root.get(b"default.xbe", (0, 0)))
-        if len(blob) < 0x11c or blob[:4] != b"XBEH":
-            raise ValueError("default.xbe が不正です。")
-        base, headers = struct.unpack_from("<II", blob, 0x104)
-        cert = struct.unpack_from("<I", blob, 0x118)[0] - base
-        if not 0x11c <= cert <= min(headers, len(blob)) - 0xb0:
+        offset, size = self.root.get(name, (0, 0))
+        header = self.read(offset, min(0x11c, size))
+        if len(header) < 0x11c or header[:4] != b"XBEH":
+            raise ValueError("XBEヘッダーが不正です。")
+        base, headers = struct.unpack_from("<II", header, 0x104)
+        cert = struct.unpack_from("<I", header, 0x118)[0] - base
+        if not 0x11c <= cert <= min(headers, size) - 0xb0:
             raise ValueError("XBE証明書が範囲外です。")
-        cert_size, _, title_id = struct.unpack_from("<3I", blob, cert)
-        if not 0xb0 <= cert_size <= min(headers, len(blob)) - cert:
+        certificate = self.read(offset+cert, 0xb0)
+        cert_size, _, title_id = struct.unpack_from("<3I", certificate)
+        if not 0xb0 <= cert_size <= min(headers, size) - cert:
             raise ValueError("XBE証明書のサイズが不正です。")
-        title = blob[cert+12:cert+92].decode("utf-16-le").split(chr(0), 1)[0]
-        region, _, disc, version = struct.unpack_from("<4I", blob, cert+0xa0)
+        title = certificate[12:92].decode("utf-16-le").split(chr(0), 1)[0]
+        region, _, disc, version = struct.unpack_from("<4I", certificate, 0xa0)
+        digest = hashlib.sha256()
+        block = 1 << 20
+        for pos in range(0, size, block):
+            digest.update(self.read(offset+pos, min(block, size-pos)))
         return dict(title=title, title_id=f"{title_id:08X}", region=region, disc=disc,
-                    version=version, sha256=hashlib.sha256(blob).hexdigest())
+                    version=version, sha256=digest.hexdigest())
 
     def executable(self):
         blob = self.read(*self.root.get(b"default.xbe", (0, 0)))

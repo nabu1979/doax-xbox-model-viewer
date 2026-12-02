@@ -21,6 +21,14 @@ class ActionIndexTest(unittest.TestCase):
         self.assertFalse(rows[0]["terminated"])
         self.assertTrue(rows[1]["terminated"])
 
+    def test_retail_index_ends_with_one_zero_word(self):
+        bank = struct.pack("<IHH1000IH", 8, 255, 0, *([4]*1000), 0)
+        row, = read_actions(bank, {255: 0})
+        self.assertEqual(row["ids"], list(range(1000)))
+        self.assertTrue(row["terminated"])
+        with self.assertRaisesRegex(ValueError, "Truncated"):
+            list(read_actions(bank[:-1], {255: 0}))
+
     def test_reject_index_overlap(self):
         with self.assertRaisesRegex(ValueError, "overlaps"):
             list(read_actions(struct.pack("<3I", 4, 4, 0), {}))
