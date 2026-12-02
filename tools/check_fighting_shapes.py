@@ -7,6 +7,7 @@ import struct
 from fighting_costumes import catalog_from_iso
 from fighting_head_strands import head_strands
 from disc import Disc
+from rig import Rig
 from doa2u_head import restore_member
 
 
@@ -76,7 +77,8 @@ def lnk_shapes(model, cat, index, oid, *, vertices=None):
     return oid, count, len(seen), error, delta
 
 
-def main(iso):
+def kasumi_assets(iso):
+    """Load the verified game executable and its DVD kas00 pair."""
     edition, _, archives = catalog_from_iso(iso)
     ultimate = edition == 'DOA2 Ultimate Disc 2'
     entries = archives['doa2/datadvd.afs' if ultimate else 'loadfile.afs']
@@ -86,10 +88,18 @@ def main(iso):
             row, = (e for e in entries.values() if e['name'].lower() == 'kas00.'+ext)
             return disc.read(row['offset'], row['size'])
         model, cat = member('xpr'), member('cat')
-    eyes, mouth = set(), set()
+        executable = b'doa2.xbe' if ultimate else b'default.xbe'
+        rig = Rig(disc.read(*disc.root[executable]))
     if ultimate:
         model = restore_member(model, companion=False)
         cat = restore_member(cat, companion=True)
+    return edition, ultimate, rig, bytes(model), bytes(cat)
+
+
+def main(iso):
+    edition, ultimate, _, model, cat = kasumi_assets(iso)
+    eyes, mouth = set(), set()
+    if ultimate:
         results = [apv_shapes(model,cat,i,vertices=region) for i,region in ((2,eyes),(3,mouth),(4,None))]
     else:
         results = [lnk_shapes(model,cat,i,oid,vertices=region) for i,oid,region in ((0,5,eyes),(2,5,mouth),(3,1,None))]
