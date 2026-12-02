@@ -15,7 +15,7 @@ from model_format import companion_header
 from rig import Rig
 from playback import Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import Chain, helena_strands, spica_strands, local_frames, transform
+from secondary import Chain, add, helena_strands, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -52,7 +52,7 @@ def inventory(fd):
     assert (len(seen), populated, kinds[1]) == (1654, 976, 904)
 
 
-def trace(fd, key, outfit, ordinal, slots):
+def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_WRITE
     from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
@@ -63,7 +63,11 @@ def trace(fd, key, outfit, ordinal, slots):
     section, entries = directory(body_cat if hair else suit_cat)
     kind, offset = entries[ordinal]
     assert kind == 1
-    strand = helena_strands(body,body_cat)[ordinal-8] if hair else spica_strands(suit,suit_cat)[ordinal]
+    selector, obj = struct.unpack_from('<2H', section, struct.unpack_from('<I', section, offset+76)[0])
+    strand = (helena_strands(body,body_cat)[ordinal-8] if hair else
+              read_strands(suit, suit_cat, (ordinal,), selector, obj, 0)[0])
+    attachment = selector == 0xfff8
+    stride = 32 if hair or attachment else 44
     cpu = Uc(UC_ARCH_X86,UC_MODE_32)
     cpu.mem_map(0x10000,0x1200000)
     for _, address, _, at, size in rig.sections:
@@ -106,7 +110,7 @@ def trace(fd, key, outfit, ordinal, slots):
     write(record+0x60,0)  # unused sibling buffer in the isolated head draw
     write(record+0x64,state)
     selector,obj = struct.unpack('<2H',cpu.mem_read(read(record+0x4c),4))
-    assert (selector,obj) == ((0xfffe,2) if hair else (0xfff9,1))
+    assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,2),(0xfff8,3),(0xfff9,1)))
     for a,v in [(0xa241d4,0xf20000),(0x499b48,0x4d3650),(0x4256ec,0x4d72f0),
                 (0x4256f4 if hair else 0x493170,0x1090000),(0x1090000+4*obj,0x10a0000),
                 (0x10a0024,0x10b0000)]:
@@ -118,17 +122,25 @@ def trace(fd, key, outfit, ordinal, slots):
         cpu.hook_add(UC_HOOK_MEM_WRITE, remember, begin=buffer,end=buffer+0xffff)
     samples = {}
     if not hair:
-        expected = {buffer + 44*v + axis for node in strand.nodes for v in node for axis in (0,4,8)}
+        destinations = set(strand.fixed).union(*strand.nodes)
+        expected = {buffer + stride*v + axis for v in destinations for axis in (0,4,8)}
     for slot in slots:
         clip = parse_clip(motion,slot)
         count = clip.count if hair or key == "hitomi" else min(121, clip.count)
         chain = Chain(strand)
         worst = 0.
         for tick in range(count):
-            world = rig.evaluate(prepared,clip,tick)
-            inverses = [inverse_affine(m) for m in world]
+            frame = slot, tick
+            if pose_cache is None or frame not in pose_cache:
+                world = rig.evaluate(prepared,clip,tick)
+                inverses = [inverse_affine(m) for m in world]
+                if pose_cache is not None:
+                    pose_cache[frame] = world, inverses
+            else:
+                world, inverses = pose_cache[frame]
             for address,bank in [(0x4d3650,world),(0x4d72f0,inverses)]:
                 cpu.mem_write(address,b''.join(struct.pack('<16f',*m) for m in bank))
+            written.clear()
             if tick == 0:
                 cpu.reg_write(UC_X86_REG_EAX, record)
                 call(0x58740,0)
@@ -136,62 +148,144 @@ def trace(fd, key, outfit, ordinal, slots):
                 call(0x57300,record)
                 call(0x57cb0,record,0)
             directions = chain.step(world,inverses)
-            stride = 32 if hair else 44
+            for v, point in strand.fixed.items():
+                native = struct.unpack('<3f', cpu.mem_read(buffer+stride*v,12))
+                worst = max(worst, *(abs(x-y) for x,y in zip(native,add(strand.root,point))))
             for matrix,row in zip(local_frames(strand,directions,inverses[strand.bone]),strand.nodes):
                 for vertex,point in row.items():
                     native = struct.unpack('<3f',cpu.mem_read(buffer+stride*vertex,12))
                     worst = max(worst,*(abs(x-y) for x,y in zip(native,transform(matrix,point))))
+            if not hair and tick in (0,count-1):
+                samples[slot,tick] = {v: struct.unpack('<3f',cpu.mem_read(buffer+stride*v,12))
+                                      for v in destinations}
             if not hair:
                 assert written == expected
-                if ordinal == 0 and key == 'hitomi' and slot == 61:
+                if outfit == 18 and ordinal == 0 and key == 'hitomi' and slot == 61:
                     values = [struct.unpack('<f',cpu.mem_read(a,4))[0] for a in sorted(written)]
                     if tick == 0:
                         initial = values
                     if tick == 120:
                         assert len(written) == 45 and max(abs(a-b) for a,b in zip(initial,values)) > .01
         assert worst < 1e-5, (key, ordinal, slot, worst)
-        print(key, ordinal, slot, count, 'native vertex max error',worst,flush=True)
-        if not hair:
-            samples[slot,count-1] = {
-                v: mirror(transform(world[0], struct.unpack('<3f', cpu.mem_read(buffer+44*v,12))))
-                for node in strand.nodes for v in node
-            }
-    return samples
+        print(key, outfit, ordinal, slot, count, 'native vertex max error',worst,flush=True)
+    return obj, samples
 
 
-def verify_costume(fd, key, native, path):
-    session = Playback(fd, key, 18)
+def attachment_worlds(fd, key, outfit, poses):
+    """Observe the matrix and selected mesh at the two native object-draw calls."""
+    from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
+    from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+                                    UC_X86_REG_ESI, UC_X86_REG_ESP, UC_X86_REG_EIP)
+    exe, _, assets = read_character(fd, key, outfit)
+    data, entries = directory(assets[3])
+    rig = Rig(exe)
+    cpu = Uc(UC_ARCH_X86,UC_MODE_32)
+    cpu.mem_map(0x10000,0x1200000)
+    for _,address,_,at,size in rig.sections:
+        if size:
+            cpu.mem_write(address,exe[at:at+size])
+    def word(address,value):
+        cpu.mem_write(address,struct.pack('<I',value))
+    stack, stop, state, record = 0xfc0004,0xfc8000,0x1070000,0x1080000
+    def call(ip):
+        word(stack,stop)
+        word(stack+4,0)
+        cpu.reg_write(UC_X86_REG_ESP,stack)
+        cpu.emu_start(ip,stop,count=500000)
+        assert cpu.reg_read(UC_X86_REG_EIP)==stop
+    submitted = []
+    def observe(cpu,ip,size,user):
+        submitted.append((cpu.reg_read(UC_X86_REG_ECX),struct.unpack('<16f',cpu.mem_read(0xa24190,64))))
+    for ip in (0x17d520,0x17d670):
+        cpu.hook_add(UC_HOOK_CODE,observe,begin=ip,end=ip)
+        cpu.mem_write(ip,bytes([0xc3]))
+    word(0x499b48,0x4d3650)
+    word(0x493170,0x1090000)
+    cpu.mem_write(0xfc0100,bytes.fromhex('db e3'))
+    cpu.emu_start(0xfc0100,0xfc0102)
+    result = {}
+    for i,(kind,p) in enumerate(entries[:2]):
+        assert kind == 0
+        oid = data[p+5]
+        address = 0x10a0000+0x1000*oid
+        word(0x1090000+4*oid,address)
+        cpu.mem_write(record,data[p:p+68])
+        for (slot,tick),world in sorted(poses.items()):
+            if tick == 0:
+                cpu.mem_write(state,bytes(128))
+                cpu.reg_write(UC_X86_REG_EAX,record)
+                cpu.reg_write(UC_X86_REG_EDX,state)
+                call(0x58b20)
+            cpu.mem_write(0x4d3650,b''.join(struct.pack('<16f',*m) for m in world))
+            cpu.reg_write(UC_X86_REG_ECX,i)
+            cpu.reg_write(UC_X86_REG_EDX,0)
+            cpu.reg_write(UC_X86_REG_ESI,state)
+            submitted.clear()
+            call(0x58ba0 if tick==0 else 0x58cd0)
+            (mesh,matrix), = submitted
+            assert mesh == address
+            result[slot,tick,oid] = matrix
+    return result
+
+
+def verify_costume(fd, key, outfit, native, worlds, path):
+    session = Playback(fd, key, outfit)
     live = Glb(session.preview(session.char['slot'], session.char['tick']))
     assert all(len(skin['joints']) <= 256 for skin in live.doc['skins'])
-    for (slot,tick), vertices in native.items():
+    for (slot,tick), objects in native.items():
         session.save(slot,tick,path)
         baked = Glb(path.read_bytes())
-        node = next(n for n in baked.doc['nodes'] if n.get('name') == 'Spica_obj_1')
-        attrs = baked.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
-        positions = rows(baked, attrs['POSITION'], '3f')
-        assert len(vertices) == 214
-        error = max(abs(a-b) for v,p in vertices.items() for a,b in zip(positions[v],p))
-        assert error < 1e-5, (key,slot,tick,error)
+        worst = 0.
+        for oid, vertices in objects.items():
+            label = session.char['title'] + '_obj_' + str(oid)
+            node = next(n for n in baked.doc['nodes'] if n.get('name') == label)
+            attrs = baked.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
+            positions = rows(baked, attrs['POSITION'], '3f')
+            assert len(vertices) == {18:214, 19:214, 20:140}.get(outfit,130)
+            matrix = worlds[slot,tick,oid]
+            for v, local in vertices.items():
+                expected = mirror(transform(matrix,local))
+                worst = max(worst, *(abs(a-b) for a,b in zip(positions[v],expected)))
+        assert worst < 1e-5, (key,outfit,slot,tick,worst)
         matrices = list(struct.iter_unpack('<16f', session.matrices(slot,tick)))
         compare_pose(live, matrices, baked, session.chest_weight(slot,tick))
-        print(key,slot,tick,'native vs frozen Spica',error,flush=True)
+        print(key,outfit,slot,tick,'native vs frozen',worst,flush=True)
 
+
+def check_family(fd,key,outfit,path):
+    _, _, assets = read_character(fd,key,outfit)
+    slots = [slot for slot in clip_catalog(assets[-1]) if 61 <= slot <= 63][:2]
+    assert len(slots) == 2
+    native, cache = {}, {}
+    for entry in (range(2,10) if outfit == 1 else range(14)):
+        oid,samples = trace(fd,key,outfit,entry,slots,cache)
+        for pose, vertices in samples.items():
+            native.setdefault(pose, {}).setdefault(oid,{}).update(vertices)
+    poses = {pose:cache[pose][0] for pose in native}
+    if outfit == 1:
+        worlds = attachment_worlds(fd,key,outfit,poses)
+        # Every colour variant must have the identical short records and copy lists.
+        # Check its own mesh, materials and frozen/live GLBs as well.
+        section = directory(assets[3])[0]
+        for variant in range(1,10):
+            _,_,other = read_character(fd,key,variant)
+            assert directory(other[3])[0] == section and other[-1] == assets[-1]
+            verify_costume(fd,key,variant,native,worlds,path)
+    else:
+        verify_costume(fd,key,outfit,native,{(*pose,1):w[0] for pose,w in poses.items()},path)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    with parser.parse_args().iso.open('rb') as iso, TemporaryDirectory() as tmp:
-        inventory(iso.fileno())
-        for entry in (8,9,10):
-            trace(iso.fileno(),'helena',-1,entry,(61,62))
-        for key in roster():
-            _, _, assets = read_character(iso.fileno(), key, 18)
-            slots = [slot for slot in clip_catalog(assets[-1]) if 61 <= slot <= 63][:2]
-            assert len(slots) == 2
-            native = {}
-            for entry in range(14):
-                samples = trace(iso.fileno(),key,18,entry,slots)
-                for pose, vertices in samples.items():
-                    native.setdefault(pose, {}).update(vertices)
-            verify_costume(iso.fileno(), key, native, Path(tmp)/'spica.glb')
+    parser.add_argument('--character', choices=list(roster()))
+    parser.add_argument('--outfit', type=int, choices=(1,18,19,20))
+    args = parser.parse_args()
+    with args.iso.open('rb') as iso, TemporaryDirectory() as tmp:
+        if args.outfit is None:
+            inventory(iso.fileno())
+            for entry in (8,9,10):
+                trace(iso.fileno(),'helena',-1,entry,(61,62))
+        for key in ([args.character] if args.character else roster()):
+            for outfit in ([args.outfit] if args.outfit else (1,18,19,20)):
+                check_family(iso.fileno(),key,outfit,Path(tmp)/'frozen.glb')

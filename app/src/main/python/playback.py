@@ -11,7 +11,7 @@ from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
 from rig import Rig
-from secondary import HelenaHair, Spica, StrandTimeline, transform
+from secondary import HelenaHair, SEED_SCALE, StrandTimeline, garment_strands, transform
 
 
 def mirror(v):
@@ -94,15 +94,16 @@ class Playback:
             raise ValueError("Unexpected eye binding in this character")
         self.blinks = eye_scripts(self.rig)
         self.hair = HelenaHair(body, cat) if key == "helena" else None
-        self.costume = Spica(suit, suit_cat) if self.char["outfit_id"] == 18 else None
+        self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"])
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
         if self.costume:
             # The actor draws its chains after the APV update. Keep APV for every
             # other vertex, including the fixed roots of the garment attachments.
-            garment = self.bindings[1].get(self.costume.object_id, {})
-            for vertex in self.costume.vertices:
-                garment.pop(self.costume.buffer + self.costume.stride*vertex, None)
+            for oid, stream in self.costume.streams.items():
+                garment = self.bindings[1].get(oid, {})
+                for vertex in stream.vertices:
+                    garment.pop(stream.buffer + stream.stride*vertex, None)
         self.timeline = None
         self.recipes, self.joints = {}, {}
         self.fit = None
@@ -143,14 +144,19 @@ class Playback:
         axes = {}
         strands = self.strand_frames(tick, world) if self.strands else []
         result = []
+        attachment = world[0]
+        if self.costume and self.costume.extra_draws and tick == 0:
+            attachment = [v*SEED_SCALE if i < 12 else v for i,v in enumerate(attachment)]
         for kind, index, arg in self.recipes:
             if kind == 'palette':
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
+            elif kind == 'attachment':
+                matrix = attachment
             elif kind == 'costume':
                 # Each driven vertex is rigidly weighted to palette bone 0. The
                 # native draw writes XYZ only, so its normal still follows bone 0.
-                matrix = list(world[0])
-                matrix[12:15] = transform(world[0], transform(strands[self.hair_nodes+index], arg))
+                matrix = list(attachment)
+                matrix[12:15] = transform(attachment, transform(strands[self.hair_nodes+index], arg))
             elif kind == 'strand':
                 matrix = self.hair.skin_matrix(world[1], strands[index], arg)
             else:
@@ -173,8 +179,9 @@ class Playback:
     def geometry(self, model, draw, joint):
         oid = draw['object']
         mesh = mf.read_mesh(model, oid)
+        attachment = self.costume and model is self.assets[2] and draw in self.costume.extra_draws
         if 'bone' in draw:
-            rigid = self.recipe(('palette',draw['bone'],()))
+            rigid = self.recipe(('attachment' if attachment else 'palette', draw['bone'], ()))
             ids = [(rigid,0,0,0)]*len(mesh.positions)
             weights = [(1.,0.,0.,0.)]*len(ids)
         else:
@@ -192,13 +199,17 @@ class Playback:
                 pos[start+vertex] = source
                 ids[start+vertex] = tuple(self.recipe(('strand',node,i)) for i in range(4))
                 weights[start+vertex] = barycentric
-        if self.costume and model is self.assets[2] and oid == self.costume.object_id:
-            start = next(i for i, address, _, _ in mesh.streams if address == self.costume.buffer)
+        if self.costume and model is self.assets[2] and oid in self.costume.streams:
+            stream = self.costume.streams[oid]
+            start = next(i for i, address, _, _ in mesh.streams if address == stream.buffer)
             weights = list(weights)
-            for vertex, (node, point) in self.costume.vertices.items():
+            for vertex, (node, point) in stream.vertices.items():
                 i = start+vertex
-                if weights[i] != (0.,0.,0.,1.) or ops[3] != (0, []):
-                    raise ValueError('Unexpected Spica vertex palette')
+                if node is None:
+                    pos[i] = point
+                    continue
+                if not attachment and (weights[i] != (0.,0.,0.,1.) or ops[3] != (0, [])):
+                    raise ValueError('Unexpected costume vertex palette')
                 pos[i] = (0.,0.,0.)
                 ids[i] = (self.recipe(('costume',node,point)),0,0,0)
                 weights[i] = (1.,0.,0.,0.)
@@ -210,6 +221,8 @@ class Playback:
         suit_draws, skipped = mf.companion_draws(suit_cat)
         if skipped:
             raise ValueError('Unsupported costume draw')
+        if self.costume:
+            suit_draws.extend(self.costume.extra_draws)
         inserts = {}
         for oid,a,b,data,replacements in joint_meshes(cat):
             self.joints[oid] = (a,b,data)
@@ -294,4 +307,5 @@ class Playback:
                 suit = self.costume.bake(suit, links[self.hair_nodes:])
         Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), body,cat,suit,suit_cat,motion,
                                            chest_bindings=self.bindings, chest_weight=weight,
-                                           eyelids=self.eyelids, blink=blink))
+                                           eyelids=self.eyelids, blink=blink,
+                                           attachments=self.costume.extra_draws if self.costume else ()))

@@ -91,6 +91,8 @@ def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest
         else:
             ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
+        if 'seed_scale' in draw:
+            matrices = [[v*draw['seed_scale'] if i<12 else v for i,v in enumerate(m)] for m in matrices]
         positions = mesh.positions
         if eyelids and oid in eyelids:
             positions = posed_positions(positions, vertex_shapes(mesh, eyelids[oid]), blink)
@@ -166,7 +168,7 @@ def add_materials(doc, label, model, mats):
 
 
 def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindings=(None, None), chest_weight=0.,
-            eyelids=None, blink=0.):
+            eyelids=None, blink=0., attachments=()):
     rig = Rig(exe)
     offsets, world = rig.solve(character,motion)
     body, joints = bend(body,companion,world)
@@ -177,7 +179,10 @@ def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindi
     if skipped:
         raise ValueError("未対応の衣装描画コマンドです。")
     add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world,chest_bindings[0],chest_weight,eyelids,blink)
-    add_part(doc,character["title"],suit,suit_draws,rig,offsets,world,chest_bindings[1],chest_weight)
+    if attachments and character['tick'] == 0:
+        from secondary import SEED_SCALE
+        attachments = [dict(draw, seed_scale=SEED_SCALE) for draw in attachments]
+    add_part(doc,character["title"],suit,[*suit_draws, *attachments],rig,offsets,world,chest_bindings[1],chest_weight)
     return pack(doc)
 
 

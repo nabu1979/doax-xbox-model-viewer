@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**0.4.9-preview（arm64）**　8人全員でSiriusなど9着の首と背中の結びひもを復元し、DhenebとArcturusの揺れにも対応しました。12着の揺れを表示・静止GLBの両方に反映します。[対応衣装と照合結果](docs/research/2026-12-02-sirius-attachments.md)
+
 **[0.4.8-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Ih2GY22yDgkNkt5PVg1Hb7Zqk4nEYeVg/view)**　衣装を変更しても視点とフレームを保持します。下のメニューは操作を終えて4秒でフェードアウトし、画面に触れると戻ります。8人全員のSpicaで、水着パーツの揺れを表示と停止フレームのGLBに反映します。
 
 **[0.4.7-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Xf1VBnAzHIZdkJOwEaRho8iwiQGHRwBC/view)**　1本指で回転、2本指でピンチとパンができ、指を離すと滑らかに減速します。エレナのポニーテールとリボンの揺れ、身体との接触を表示と静止GLBに反映します。
@@ -65,6 +67,7 @@ python tools/check_wardrobe.py /path/to/game.iso
 
 ## 研究記録
 
+- [Siriusの結びひもと衣装12着の二次変形](docs/research/2026-12-02-sirius-attachments.md)
 - [Spicaの14本の連鎖、着替え時の視点とメニューの検証](docs/research/2026-12-02-spica-and-wardrobe-view.md)
 
 - [Androidのカメラ操作と換算値](docs/research/2026-12-02-orbit-camera.md)

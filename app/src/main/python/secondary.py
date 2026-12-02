@@ -5,6 +5,7 @@ from array import array
 from dataclasses import dataclass
 from joints import inverse_affine
 from model_format import companion_header, read_mesh
+from model_skeleton import sine_cosine
 
 
 def add(a, b):
@@ -48,6 +49,7 @@ class Strand:
     rest_blend: float
     nodes: list
     contacts: list
+    fixed: dict
 
 
 def read_strands(model, cat, ordinals, selector, object_id, parent):
@@ -66,7 +68,7 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
         if (kind,bone,selected,mode) != (1,parent,(selector,object_id),1):
             raise ValueError('Unexpected CAT strand binding')
         nodes = []
-        for _ in range(count):
+        for _ in range(count + (selector == 0xfff8)):
             rows = {}
             while True:
                 point = struct.unpack_from('<3f',data,coords)
@@ -93,7 +95,8 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
             shapes.append((joint,typ,args))
             contacts += 28
         params = struct.unpack_from('<15f',data,p+4)
-        result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes))
+        fixed = nodes.pop(0) if selector == 0xfff8 else {}
+        result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes,fixed))
     return result
 
 
@@ -315,27 +318,70 @@ def inside_contact(point, kind, args, padding):
     return math.hypot(*delta) < radius+padding
 
 
-class Spica:
-    """Selector FFF9 writes OBJ 1 positions after the costume APV pass."""
-    object_id = 1
+@dataclass
+class GarmentStream:
+    buffer: int
+    stride: int
+    vertices: dict
 
-    def __init__(self, model, cat):
-        self.strands = spica_strands(model, cat)
-        obj, = struct.unpack_from('<I', model, 40 + 4*self.object_id)
+
+# The native initial attachment draw evaluates its three zero-angle rotations.
+# Each axis is multiplied by the game's approximate cos(0) twice.
+SEED_SCALE = sine_cosine(0.)[1] ** 2
+
+
+class GarmentStrands:
+    def __init__(self, model, cat, outfit):
+        self.strands = []
+        self.streams = {}
+        self.extra_draws = []
+        if outfit in (18, 19, 20):
+            self.add_stream(model, 1, spica_strands(model, cat))
+            return
+        _, _, section, end, _ = companion_header(cat)
+        data = memoryview(cat)[section:end]
+        for i, oid in enumerate((2, 3)):
+            kind, p = struct.unpack_from('<II', data, i*8)
+            identity_attachment = (
+                bytes(data[p:p+12]) == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
+                and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
+                and struct.unpack_from('<3f', data, p+52) == (0.,0.,0.))
+            if kind != 0 or not identity_attachment:
+                raise ValueError('Unexpected costume attachment transform')
+            self.extra_draws.append(dict(object=oid, bone=0))
+            start = 2 + 4*i
+            self.add_stream(model, oid, read_strands(model, cat, range(start,start+4), 0xfff8, oid, 0))
+        if data[80] != 0xff:
+            raise ValueError('Unexpected costume attachment directory')
+
+    def add_stream(self, model, oid, strands):
+        obj, = struct.unpack_from('<I', model, 40+4*oid)
         weights, = struct.unpack_from('<I', model, obj+4)
-        self.stride = 32+4*weights
-        self.buffer, = struct.unpack_from('<I', model, obj+36)
-        nodes = (row for strand in self.strands for row in strand.nodes)
-        self.vertices = {}
-        for node, rows in enumerate(nodes):
-            for vertex, point in rows.items():
-                if vertex in self.vertices:
-                    raise ValueError('Overlapping costume strand destinations')
-                self.vertices[vertex] = node, point
+        address, = struct.unpack_from('<I', model, obj+36)
+        vertices = {}
+        node = sum(len(s.nodes) for s in self.strands)
+        for strand in strands:
+            # The native vertex writer processes CAT records in directory order.
+            # A later strand can own a destination also present in an earlier ring.
+            for v, point in strand.fixed.items():
+                vertices[v] = None, add(strand.root, point)
+            for rows in strand.nodes:
+                for v, point in rows.items():
+                    vertices[v] = node, point
+                node += 1
+        self.strands.extend(strands)
+        self.streams[oid] = GarmentStream(address, 32+4*weights, vertices)
 
     def bake(self, model, matrices):
         result = bytearray(model)
-        for vertex, (node, point) in self.vertices.items():
-            position = transform(matrices[node], point)
-            struct.pack_into('<3f', result, self.buffer + self.stride*vertex, *position)
+        for stream in self.streams.values():
+            for vertex, (node, point) in stream.vertices.items():
+                position = point if node is None else transform(matrices[node], point)
+                struct.pack_into('<3f', result, stream.buffer + stream.stride*vertex, *position)
         return result
+
+
+def garment_strands(model, cat, outfit):
+    if 1 <= outfit <= 9 or outfit in (18, 19, 20):
+        return GarmentStrands(model, cat, outfit)
+    return None
