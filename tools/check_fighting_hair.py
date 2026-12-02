@@ -41,7 +41,7 @@ class Replay:
     section, records, states = 0x1c00000, 0x1c10000, 0x1c20000
     stop, stack = 0x1d22000, 0x1d30004
 
-    def __init__(self, ultimate, rig, model, cat, *, chest_contacts=True):
+    def __init__(self, ultimate, rig, model, cat, *, chest_contacts=True, register_hair=True):
         self.ultimate = ultimate
         self.game = DOA2U if ultimate else DOA3
         self.head = 1 if ultimate else 5
@@ -63,6 +63,8 @@ class Replay:
             self.install_buffer(model, oid)
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
         cpu.mem_write(self.game.lock, bytes((0xc2, 8 if ultimate else 20, 0)))
+        if not register_hair:
+            return
         start, end = struct.unpack_from('<2I', cat, 8)
         data = cat[start:end]
         assert len(data) <= self.records-self.section

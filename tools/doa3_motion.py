@@ -132,13 +132,23 @@ def scalar_track(data, *, ultimate=False):
 
 
 def read_clip(bank, slot, *, ultimate=False):
-    if len(bank) < 4020 or not 0 <= slot < 1004:
-        raise ValueError("Invalid kasumi.mot bank or slot")
-    directory = struct.unpack_from('<1005I', bank)
-    if directory[-1] or any(not 4020 <= p <= len(bank)-176 for p in directory[:-1]):
-        raise ValueError("Invalid kasumi.mot directory")
+    # Personal MOT directories terminate with a null pointer. Their lengths
+    # differ by fighter; the first track follows the terminator.
+    directory = []
+    for at in range(0, len(bank)-3, 4):
+        word, = struct.unpack_from('<I', bank, at)
+        if not word:
+            break
+        if word < at+4 or word > len(bank)-176:
+            raise ValueError("Invalid personal MOT directory")
+        directory.append(word)
+    else:
+        raise ValueError("Unterminated personal MOT directory")
+    start = 4*(len(directory)+1)
+    if not 0 <= slot < len(directory) or min(directory) < start:
+        raise ValueError("Invalid personal MOT slot")
     table = directory[slot]
-    previous = max((p+176 for p in directory[:-1] if p < table), default=4020)
+    previous = max((p+176 for p in directory if p < table), default=start)
     tracks = struct.unpack_from('<44I', bank, table)
     boundaries = sorted(set(tracks))
     if len(boundaries) != 44 or boundaries[0] < previous or boundaries[-1]+4 > table:

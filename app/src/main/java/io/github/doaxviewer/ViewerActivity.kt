@@ -62,10 +62,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var source: Button
     private lateinit var save: Button
     private lateinit var picker: Spinner
-    private lateinit var posePicker: Button
+    private lateinit var titlePicker: Button
+    private var activeCharacterLabels: List<String> = emptyList()
     private var fighterEdition = ""
-    private var fightingClips = emptyList<Motion>()
     private var fightingOutfits = emptyList<Outfit>()
+    private var fighterKey = "kasumi"
+    private var fightingCharacters = emptyList<String>()
     private var fightingOutfit = 0
     private lateinit var outfitPicker: Button
     private var wardrobe = emptyList<Outfit>()
@@ -111,6 +113,29 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         AlertDialog.Builder(this).setTitle("設定").setItems(options.toTypedArray()) { _, index ->
             if (index == saved.size) openDisc() else load(saved[index].second, selectingDisc = true)
         }.setNegativeButton("閉じる", null).show()
+    }
+
+    private fun showTitlePicker() {
+        val active = fighterEdition.ifEmpty { "DOAX" }
+        val registered = knownTitles.filter { it == active || discPrefs.contains("title.$it") }
+        AlertDialog.Builder(this).setTitle("タイトルを選ぶ").setSingleChoiceItems(
+            registered.toTypedArray(), registered.indexOf(active)) { dialog, index ->
+            dialog.dismiss()
+            val next = registered[index]
+            if (next != active) discPrefs.getString("title.$next", null)?.let {
+                load(Uri.parse(it), selectingDisc = true)
+            }
+        }.setNegativeButton("閉じる", null).show()
+    }
+
+    private fun bindCharacters(names: List<String>, index: Int) {
+        if (names != activeCharacterLabels) {
+            activeCharacterLabels = names
+            picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, names).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+        }
+        picker.setSelection(index)
     }
 
     private fun rememberDisc(uri: Uri): Boolean {
@@ -192,7 +217,15 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             gravity = android.view.Gravity.CENTER_VERTICAL
             isBaselineAligned = false
         }
-        selection.addView(picker, LinearLayout.LayoutParams(0, -2, 0.40f))
+        titlePicker = Button(this).apply {
+            contentDescription = "タイトルを選ぶ"
+            isSingleLine = true
+            visibility = View.GONE
+            setOnClickListener { showTitlePicker() }
+        }
+        styleButton(titlePicker)
+        selection.addView(titlePicker, LinearLayout.LayoutParams(0, -2, .30f))
+        selection.addView(picker, LinearLayout.LayoutParams(0, -2, .32f))
         outfitPicker = Button(this).apply {
             text = "衣装を選ぶ"
             isSingleLine = true
@@ -202,35 +235,20 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             setOnClickListener {
                 if (playing) freeze()
                 orbit.cancel()
-                chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${wardrobe.size}着）", "衣装名・番号で検索",
-                    "doax/${keys[selected]}/outfits", wardrobe, outfitId, Outfit::id) { outfit ->
-                    val next = outfit.id
-                    if (next != outfitId) {
-                        outfitId = next
-                        iso?.let { load(it, displayedSlot, displayedTick, keepView = true) }
+                val fighting = fighterEdition.isNotEmpty()
+                val outfits = if (fighting) fightingOutfits else wardrobe
+                val current = if (fighting) fightingOutfit else outfitId
+                chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${outfits.size}着）", "衣装名・番号で検索",
+                    "${favoriteKey()}/outfits", outfits, current, Outfit::id) { outfit ->
+                    if (outfit.id != current) iso?.let {
+                        if (!fighting) outfitId = outfit.id
+                        load(it, displayedSlot, displayedTick, keepView = true, fighterCostume = outfit.id, fighter = fighterKey)
                     }
                 }
             }
         }
         styleButton(outfitPicker)
-        selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
-        posePicker = Button(this).apply {
-            visibility = View.GONE
-            isAllCaps = false
-            setOnClickListener {
-                chooseFightingPose(this@ViewerActivity, fightingClips, displayedSlot, displayedTick,
-                    fightingOutfits, fightingOutfit, fighterEdition) { outfit, motion, frame ->
-                    val changed = outfit.id != fightingOutfit
-                    if (changed || motion.slot != displayedSlot || frame != displayedTick) {
-                        orbit.cancel()
-                        iso?.let { load(it, motion.slot, frame, keepView = true,
-                            poseSession = if (changed) null else playback, fighterCostume = outfit.id) }
-                    }
-                }
-            }
-        }
-        styleButton(posePicker)
-        selection.addView(posePicker, LinearLayout.LayoutParams(-1, -2))
+        selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, .42f))
         controls.addView(selection)
         this.controls = MotionControls(this, ::openMotionPicker, ::seekTo, ::togglePlayback, ::playOptions)
         controls.addView(this.controls)
@@ -316,7 +334,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (position != selected) {
+                if (playback == null || loadingDisc != null || position != picker.selectedItemPosition) return
+                if (fighterEdition.isNotEmpty()) {
+                    val next = fightingCharacters.getOrNull(position) ?: return
+                    if (next != fighterKey) iso?.let { load(it, fighter = next) }
+                } else if (activeCharacterLabels == labels && position != selected) {
                     selected = position
                     outfitId = -1
                     wardrobe = emptyList()
@@ -326,7 +348,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         if (initialDisc != null) {
             load(initialDisc, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0,
-                selectingDisc = true, fighterCostume = state?.getInt("fighterCostume") ?: 0)
+                selectingDisc = true, fighterCostume = state?.getInt("fighterCostume") ?: 0,
+                fighter = state?.getString("fighter") ?: "kasumi")
         } else if (state == null) {
             openDisc()
         }
@@ -439,8 +462,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun poseFilename(extension: String): String {
         val key = when (fighterEdition) {
-            "DOA2 Ultimate Disc 2" -> "doa2u-kasumi"
-            "DOA3 Japan 3.1" -> "doa3-kasumi"
+            "DOA2 Ultimate Disc 2" -> "doa2u-$fighterKey"
+            "DOA3 Japan 3.1" -> "doa3-$fighterKey"
             else -> keys[selected]
         }
         val outfit = if (fighterEdition.isEmpty()) outfitId else fightingOutfit
@@ -594,7 +617,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun updateSave() {
-        save.isEnabled = playback != null && !saving && (fighterEdition.isNotEmpty() || displayedSlot == controls.motion?.slot) &&
+        save.isEnabled = playback != null && !saving && displayedSlot == controls.motion?.slot &&
                 (playing || displayedTick == requestedTick)
     }
 
@@ -603,6 +626,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         controls.playing(false)
         revision++
         requestedTick = displayedTick
+        controls.showFrame(displayedTick)
     }
 
     private fun seekTo(tick: Int) {
@@ -613,10 +637,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         updateSave()
     }
 
+    private fun favoriteKey() = if (fighterEdition.isEmpty()) "doax/${keys[selected]}" else "$fighterEdition/$fighterKey"
+
     private fun openMotionPicker() {
         val current = controls.motion ?: return
         chooseFavorite(this, "モーションを選ぶ", "モーション番号で検索",
-            "doax/${keys[selected]}/motions", controls.motions, current.slot, Motion::slot) { next ->
+            "${favoriteKey()}/motions", controls.motions, current.slot, Motion::slot) { next ->
             if (next != controls.motion) {
                 controls.showClip(next)
                 seekTo(0)
@@ -659,7 +685,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun dispatchPose(motion: Motion? = controls.motion) {
         val session = playback ?: return
-        if (fighterEdition.isNotEmpty() || motion == null) return
+        if (motion == null) return
         val tick = requestedTick
         if (poseBusy || (motion.slot == displayedSlot && tick == displayedTick)) return
         poseBusy = true
@@ -720,13 +746,14 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
                      selectingDisc: Boolean = false, notice: String? = null, keepView: Boolean = false,
-                     poseSession: PyObject? = null, fighterCostume: Int = 0) {
+                     poseSession: PyObject? = null, fighterCostume: Int = 0, fighter: String = "kasumi") {
         val previousDisc = iso ?: discPrefs.getString("uri", null)?.let(Uri::parse)
         val previousSlot = displayedSlot
         val previousTick = displayedTick
         val previousCostume = fightingOutfit
-        val previousFighter = playback?.takeIf { keepView && poseSession == null &&
-            fighterEdition.isNotEmpty() && previousDisc == uri && fighterCostume != fightingOutfit }
+        val previousKey = fighterKey
+        val previousFighter = playback?.takeIf { poseSession == null && fighterEdition.isNotEmpty() && previousDisc == uri &&
+            (fighter != previousKey || fighterCostume != fightingOutfit) }
         loadingDisc = uri
         val version = ++generation
         val key = keys[selected]
@@ -740,7 +767,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         source.isEnabled = false
         picker.isEnabled = false
         outfitPicker.isEnabled = false
-        posePicker.isEnabled = false
+        titlePicker.isEnabled = false
         idlePanel.show()
         val requestedOutfit = outfitId
         controls.visibility = View.GONE
@@ -757,12 +784,13 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 val session = poseSession ?: run {
                     val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("ISOを開けません。")
                     descriptor.use { Python.getInstance().getModule("viewer_session")
-                        .callAttr("open_session", it.fd, key, requestedOutfit, fighterCostume) }
+                        .callAttr("open_session", it.fd, key, requestedOutfit, fighterCostume, fighter) }
                 }
                 val initial = JSONObject(session.callAttr("info").toString())
                 val slot = if (savedSlot >= 0) savedSlot else initial.getInt("slot")
                 val tick = if (savedSlot >= 0) savedTick else initial.getInt("tick")
-                val bytes = session.callAttr("preview", slot, tick).toJava(ByteArray::class.java)
+                val previewMethod = if (initial.has("edition")) "live_preview" else "preview"
+                val bytes = session.callAttr(previewMethod, slot, tick).toJava(ByteArray::class.java)
                 Loaded(session, JSONObject(session.callAttr("info").toString()),
                     PreviewStyles.prepare(bytes), slot, tick)
             }
@@ -822,38 +850,35 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     playback = loaded.session
                     idlePanel.schedule()
                     val fighting = fighterEdition.isNotEmpty()
-                    posePicker.visibility = if (fighting) View.VISIBLE else View.GONE
-                    picker.visibility = if (fighting) View.GONE else View.VISIBLE
-                    outfitPicker.visibility = picker.visibility
-                    if (fighting) {
-                        val outfits = loaded.info.getJSONArray("outfits")
-                        fightingOutfits = (0 until outfits.length()).map { i ->
-                            val row = outfits.getJSONArray(i)
-                            Outfit(row.getInt(0), row.getString(1))
-                        }
-                        fightingOutfit = loaded.info.getInt("outfit")
-                        val costume = fightingOutfits.first { it.id == fightingOutfit }
-                        val clips = loaded.info.getJSONArray("clips")
-                        fightingClips = (0 until clips.length()).map { i ->
-                            val row = clips.getJSONArray(i)
-                            Motion(row.getInt(0), row.getInt(1))
-                        }
-                        val title = if (fighterEdition == "DOA2 Ultimate Disc 2") "DOA2U · 全身" else "DOA3 · 全身"
-                        posePicker.text = "$title　かすみ・${costume.title}　%03d / F%d".format(loaded.slot, loaded.tick + 1)
-                        posePicker.contentDescription = (if (fightingOutfits.size > 1) "衣装と停止姿勢を選ぶ " else "停止姿勢を選ぶ ") + posePicker.text
-                        posePicker.isEnabled = true
-                    } else {
-                        val rows = loaded.info.getJSONArray("outfits")
-                        wardrobe = (0 until rows.length()).map { i ->
-                            val row = rows.getJSONArray(i)
-                            Outfit(row.getInt(0), row.getString(1))
-                        }
-                        outfitId = loaded.info.getInt("outfit")
-                        val outfit = wardrobe.first { it.id == outfitId }
-                        outfitPicker.text = "衣装 · ${outfit.title}"
-                        outfitPicker.isEnabled = true
-                        controls.bind(loaded.info, loaded.slot, loaded.tick)
+                    val rows = loaded.info.getJSONArray("outfits")
+                    val outfits = (0 until rows.length()).map { i ->
+                        val row = rows.getJSONArray(i)
+                        Outfit(row.getInt(0), row.getString(1))
                     }
+                    val current = loaded.info.getInt("outfit")
+                    if (fighting) {
+                        val roster = loaded.info.getJSONArray("characters")
+                        fightingCharacters = (0 until roster.length()).map { roster.getJSONArray(it).getString(0) }
+                        fighterKey = loaded.info.getString("character")
+                        bindCharacters((0 until roster.length()).map { roster.getJSONArray(it).getString(1) },
+                            fightingCharacters.indexOf(fighterKey))
+                        fightingOutfits = outfits
+                        fightingOutfit = current
+                    } else {
+                        bindCharacters(labels, selected)
+                        wardrobe = outfits
+                        outfitId = current
+                    }
+                    outfitPicker.text = "衣装 · ${outfits.first { it.id == current }.title}"
+                    outfitPicker.isEnabled = true
+                    titlePicker.text = when (fighterEdition) {
+                        "DOA2 Ultimate Disc 2" -> "DOA2U"
+                        "DOA3 Japan 3.1" -> "DOA3"
+                        else -> "DOAX"
+                    }
+                    titlePicker.visibility = View.VISIBLE
+                    titlePicker.isEnabled = true
+                    controls.bind(loaded.info, loaded.slot, loaded.tick)
                     refreshView()
                     updateSave()
                     iso = uri
@@ -868,11 +893,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     playback = null
                     if (previousFighter != null) {
                         load(uri, previousSlot, previousTick, keepView = true, poseSession = previousFighter,
-                            fighterCostume = previousCostume, notice = "衣装を開けなかったため、元の衣装を表示しています。")
+                            fighterCostume = previousCostume, fighter = previousKey, notice = "選択を開けなかったため、元のモデルを表示しています。")
                     } else if (selectingDisc && previousDisc != null && previousDisc != uri) {
                         forgetDisc(uri)
                         iso = null
-                        load(previousDisc, previousSlot, previousTick, selectingDisc = true, fighterCostume = previousCostume,
+                        load(previousDisc, previousSlot, previousTick, selectingDisc = true, fighterCostume = previousCostume, fighter = previousKey,
                             notice = "選んだISOを開けなかったため、元のISOを表示しています。")
                     } else {
                         if (selectingDisc || error is FileNotFoundException || error is SecurityException) {
@@ -894,6 +919,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         super.onSaveInstanceState(out)
         out.putInt("selected", selected)
         out.putInt("outfit", outfitId)
+        out.putString("fighter", if (loadingDisc == null || loadingDisc == iso) fighterKey else "kasumi")
         out.putInt("fighterCostume", if (loadingDisc == null || loadingDisc == iso) fightingOutfit else 0)
         out.putString("iso", (loadingDisc ?: iso)?.toString())
         out.putString("pending", pendingSave?.name)

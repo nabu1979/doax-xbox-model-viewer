@@ -7,7 +7,7 @@ from disc import Disc
 from playback import Playback
 
 
-def open_session(fd, character, outfit, fighting_outfit=0):
+def open_session(fd, character, outfit, fighting_outfit=0, fighter="kasumi"):
     disc = Disc(fd)
     if b'doa2.xbe' in disc.root:
         executable = b'doa2.xbe'
@@ -20,12 +20,12 @@ def open_session(fd, character, outfit, fighting_outfit=0):
     from inspect_title import EDITIONS
     if EDITIONS.get(disc.identity(executable)['sha256']) != edition:
         raise ValueError("この版の対戦タイトルにはまだ対応していません。")
-    return FightingPose(disc, executable, edition, fighting_outfit)
+    return FightingPose(disc, executable, edition, fighting_outfit, fighter)
 
 
 class FightingPose:
     """A selected, fully baked pose from the registered disc."""
-    def __init__(self, disc, executable, edition, fighting_outfit=0):
+    def __init__(self, disc, executable, edition, fighting_outfit=0, fighter="kasumi"):
         from doa2u_head import restore_member
         from doa3_motion import read_clip
         from fighting_costumes import wardrobe
@@ -34,6 +34,13 @@ class FightingPose:
 
         self.edition = edition
         self.ultimate = executable == b'doa2.xbe'
+        supported = {"kasumi": (5, "kas", "かすみ")}
+        if self.ultimate:
+            supported["zack"] = (0, "zac", "ザック")
+        self.select, prefix, _ = supported[fighter]
+        self.fighter = fighter
+        self.has_hair = fighter == "kasumi"
+        self.characters = [("kasumi", "かすみ")]
         self.outfit = 0
         self.stem = 'kas00'
         self.outfits = [(0, '初期衣装')]
@@ -52,16 +59,24 @@ class FightingPose:
             dvd = archive(b'doa2/datadvd.afs')
             hdd = archive(b'doa2/datahdd2.afs')
             archives = {'doa2/datadvd.afs':dvd, 'doa2/datahdd2.afs':hdd}
+            mot_archive = archive(b'doa2/datahdd.afs')
+            self.characters = [(key, label) for key, (_, stem, label) in supported.items()
+                               if any(e.name.lower() == stem+'00.xpr' and e.size >= 40
+                                      for source in archives.values() for e in source[1])
+                               and any(e.name.lower() == key+'.mot' and e.size >= 176 for e in mot_archive[1])]
             names = {path:{i:{'name':e.name} for i,e in enumerate(data[1])} for path,data in archives.items()}
-            actor, = wardrobe(self.rig, names, edition, only_select=5)
+            actor, = wardrobe(self.rig, names, edition, only_select=self.select)
             # kas00 has DVD/HDD namesakes. kas01 has exactly one pair on this disc.
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
-                if idx not in (0,1):
+                if idx not in ((0,1) if fighter == 'kasumi' else (0,)):
                     continue
-                candidates = [v for v in variant['filename_candidates']
-                              if idx != 0 or v['archive'] == 'doa2/datadvd.afs']
+                stem = f'{prefix}{idx:02d}'
+                eligible = ('doa2/datadvd.afs',) if fighter == 'kasumi' and idx == 0 else tuple(archives)
+                candidates = [dict(archive=path,xpr=i,cat=i+1) for path in eligible
+                              for i,e in enumerate(archives[path][1][:-1])
+                              if e.name.lower() == stem+'.xpr' and archives[path][1][i+1].name.lower() == stem+'.cat']
                 if len(candidates) != 1:
                     continue
                 v, = candidates
@@ -73,11 +88,12 @@ class FightingPose:
                 raise ValueError("この衣装はまだ表示できません。")
             chosen = choices[fighting_outfit]
             self.outfit = fighting_outfit
-            self.stem = f'kas{self.outfit:02d}'
+            self.stem = f'{prefix}{self.outfit:02d}'
             archive_data = archives[chosen['archive']]
             self.model = restore_member(read(archive_data, chosen['xpr'], self.stem+'.xpr'), companion=False)
             self.cat = restore_member(read(archive_data, chosen['cat'], self.stem+'.cat'), companion=True)
-            bank = read(archive(b'doa2/datahdd.afs'), 25, 'kasumi.mot')
+            bank_index, = (i for i,e in enumerate(mot_archive[1]) if e.name.lower() == fighter+'.mot')
+            bank = read(mot_archive, bank_index, fighter+'.mot')
         else:
             from doa3_object import KASUMI_BODY_COSTUMES
             from doa3_neck import normalize_companion
@@ -101,7 +117,7 @@ class FightingPose:
         self.skin = None
 
     def info(self):
-        return json.dumps(dict(edition=self.edition, clips=[(k,c.count) for k,c in self.clips.items()],
+        return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=[(k,c.count) for k,c in self.clips.items()],
                                slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits))
 
     def live_preview(self, slot, tick):
@@ -119,7 +135,7 @@ class FightingPose:
 
         clip = self.clips[slot]
         if self.ultimate:
-            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=True, stem=self.stem)
+            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
         else:
             pose = clip.sample(tick)
             hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False)

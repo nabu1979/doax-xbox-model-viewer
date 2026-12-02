@@ -152,9 +152,17 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
     return pack(doc)
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="kas00"):
+def draw_bone(rig, selector):
+    # The Disc 2 rigid drawing function translates extended slots before indexing matrices.
+    slot = rig.data[rig.pos(0x64c930+selector)] if selector >= 0x80 else selector
+    if slot >= 32:
+        raise ValueError("Invalid rigid bone selector")
+    return slot
+
+
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="kas00", select=5):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
-    table = exe.word(exe.pos(0x6978e0 + 5*4))
+    table = exe.word(exe.pos(0x6978e0 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
     doc = Document()
     del doc.json['skins']
@@ -169,7 +177,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="k
         if op == 1:
             node = add_object(doc, stem, obj, materials, reflected(mesh),
                               position_overrides=hair_positions if selector == 1 else None)
-            node['matrix'] = gl_matrix(worlds[selector])
+            node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
         else:
             at = exe.pos(0x64c8b0+16*selector)
             ops = palette_operations(exe.data[at:at+16])
@@ -187,11 +195,16 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="k
     return pack(doc)
 
 
-def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00"):
+def uses_split_wrists(companion):
+    pairs = joint_records(companion, skip_empty_slots=True)
+    return (4,28) in pairs or (10,29) in pairs
+
+
+def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", select=5):
     if not 0 <= tick < clip.count:
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
-    prepared = prepare(exe)
-    worlds = pose_matrices(prepared, clip.sample(tick))
+    prepared = prepare(exe, select)
+    worlds = pose_matrices(prepared, clip.sample(tick), split_wrists=uses_split_wrists(companion))
     positions = None
     if hair:
         actor = KasumiHair(model, companion, ultimate=True)
@@ -200,7 +213,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00"):
             actor.step((chest,head), emit_vertices=False)
         heads = actor.step(worlds[:2])
         positions = {v: mirror(point) for v,point in heads[actor.head].items()}
-    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, stem=stem)
+    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, stem=stem, select=select)
 
 
 def export(iso, output, *, bust=False, torso=False, body=False, motion=None, tick=0, hair=False):

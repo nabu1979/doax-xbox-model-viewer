@@ -65,8 +65,8 @@ class Limb:
     squared_difference: float
 
 
-def prepare(rig):
-    table = rig.word(rig.pos(0x6978e0+4*5))
+def prepare(rig, select=5):
+    table = rig.word(rig.pos(0x6978e0+4*select))
     offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(24)]
     limbs = []
     for i in range(4):
@@ -129,7 +129,7 @@ def place_limb(limb, offsets, pose, bones):
     bones[limb.end] = orient(tip,[motion_angle(v) for v in pose[limb.rotation:limb.rotation+3]])
 
 
-def pose_matrices(prepared, pose):
+def pose_matrices(prepared, pose, *, split_wrists=True):
     offsets, limbs = prepared
     bones = [identity() for _ in range(32)]
     bones[2], bones[0], bones[1] = torso(pose,offsets)
@@ -149,5 +149,5 @@ def pose_matrices(prepared, pose):
         bones[wrist] = aligned.copy()
         bones[wrist][12:15] = bones[hand][12:15]
         bones[forearm] = blend(bones[forearm],aligned,.5)
-        bones[inner] = blend(bones[forearm],aligned,.5)
+        bones[inner] = blend(bones[forearm],aligned,.5) if split_wrists else bones[forearm].copy()
     return bones

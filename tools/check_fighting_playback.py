@@ -75,6 +75,6 @@ if __name__ == '__main__':
     parser.add_argument('--tick',default=17,type=int,help='Zero-based')
     args = parser.parse_args()
     with args.iso.open('rb') as f:
-        session = open_session(f.fileno(),args.character,-1,args.costume)
+        session = open_session(f.fileno(),args.character,-1,args.costume,args.character)
     live = Glb(session.live_preview(0,0))
     print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes())))

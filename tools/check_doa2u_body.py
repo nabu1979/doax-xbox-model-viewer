@@ -4,10 +4,10 @@ import math
 from pathlib import Path
 import struct
 
-from check_fighting_hair import Replay, kasumi_assets
+from check_fighting_hair import Replay
 from check_reference import Glb
 from disc import Disc
-from doa2u_head import posed_body_glb, primary_draws
+from doa2u_head import posed_body_glb, primary_draws, uses_split_wrists
 from doa2u_pose import pose_matrices, prepare
 from doa3_motion import read_clip
 from doa3_neck import joint_records
@@ -24,11 +24,12 @@ class NativeActor:
     actor, pose, track_buffer = 0x1e00000, 0x1e01000, 0x1f00000
     joints, samples, targets, vertices = 0x1800000, 0x1801000, 0x1810000, 0x1820000
 
-    def __init__(self, rig, model, cat):
+    def __init__(self, rig, model, cat, select=5):
+        self.select_id = select
         self.rig, self.model, self.cat = rig, model, cat
-        self.native = n = Replay(True, rig, model, cat)
+        self.native = n = Replay(True, rig, model, cat, register_hair=select == 5)
         self.records = joint_records(cat, skip_empty_slots=True)
-        offsets = rig.word(rig.pos(0x6978e0 + 4*5))
+        offsets = rig.word(rig.pos(0x6978e0 + 4*select))
         n.write(self.actor+0x34, offsets)
         n.write(self.actor+0x7cc, self.pose)
         # Native CAT registration sets this flag when the descriptor tagged -1 is >=2.
@@ -42,7 +43,7 @@ class NativeActor:
             n.cpu.mem_write(0x854f50+32*i+12, bytes([child,parent]))
         n.cpu.reg_write(UC_X86_REG_EDX,0)
         n.call(0x63360)
-        assert n.read(0x855b6c)&255 == 3
+        assert n.read(0x855b6c)&255 == (3 if uses_split_wrists(cat) else 0)
         n.call(0x283730)  # Initialize the game's angle table and matrix stack.
         n.call(0x2841a0)
         n.write(self.actor+0x1c, 0x3f800000)
@@ -99,14 +100,16 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
-    offsets, _ = prepare(rig)
+    offsets, _ = prepare(rig, native.select_id)
     def rigid(v,n,matrix):
         return mirror(xyz(matrix,v,True)), mirror(xyz(matrix,n))
     for op,sel,obj in primary_draws(cat):
         mesh = read_mesh(model,obj)
         if op == 1:
             points = list(mesh.positions)
-            if sel == 1:
+            if sel >= 128:
+                sel = native.native.cpu.mem_read(0x64c930 + sel, 1)[0]
+            if sel == 1 and head is not None:
                 for i,v in zip(sorted(native.native.targets[1]),head,strict=True):
                     points[i] = v
             expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,mesh.normals,strict=True)]
@@ -120,7 +123,9 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
         rows = native.joint_vertices(obj,samples,targets,relative)
         expected[obj] = [rigid(row[:3],row[3:],worlds[a]) for row in rows]
     nodes = [node for node in actual.doc['nodes'] if 'mesh' in node]
-    assert len(expected) == len(nodes) == 31
+    assert len(expected) == len(nodes)
+    if native.select_id == 5:
+        assert len(nodes) == 31
     pos_error = normal_error = 0.
     for node in nodes:
         obj = int(node['name'].removeprefix(stem+'_obj_'))
@@ -136,49 +141,48 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
     return pos_error, normal_error
 
 
-def check(iso, slot, tick=None, candidate=None, costume=0):
-    _, ultimate, rig, model, cat, _ = kasumi_assets(iso)
-    if not ultimate:
+def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
+    from viewer_session import open_session
+    with iso.open('rb') as f:
+        session = open_session(f.fileno(), character, -1, costume, character)
+    if not session.ultimate:
         raise ValueError('Expected DOA2 Ultimate Disc 2')
-    if costume == 1:
-        from viewer_session import open_session
-        with iso.open('rb') as f:
-            session = open_session(f.fileno(), 'kasumi', -1, costume)
-        model, cat = bytes(session.model), bytes(session.cat)
-    stem = f'kas{costume:02d}'
+    rig, model, cat, stem = session.rig, bytes(session.model), bytes(session.cat), session.stem
     _, _, archives = catalog_from_iso(iso)
-    item = archives['doa2/datahdd.afs'][25]
-    assert item['name'].lower() == 'kasumi.mot'
+    item, = (entry for entry in archives['doa2/datahdd.afs'].values() if entry['name'].lower()==character+'.mot')
     with iso.open('rb') as f:
         bank = Disc(f.fileno()).read(item['offset'],item['size'])
     clip = read_clip(bank,slot,ultimate=True)
     if tick is not None and not 0 <= tick < clip.count:
         raise ValueError('Tick outside clip')
-    prepared = prepare(rig)
-    native = NativeActor(rig,model,cat)
+    prepared = prepare(rig,session.select)
+    native = NativeActor(rig,model,cat,session.select)
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
+    used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
+    head = None
     native.select(bank,slot)
     matrix_error = center_error = 0.
     for frame in range(clip.count if tick is None else tick+1):
         worlds = native.frame(frame)
-        actual = pose_matrices(prepared,clip.sample(frame))
+        actual = pose_matrices(prepared,clip.sample(frame), split_wrists=uses_split_wrists(cat))
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
-        if tick is not None:
+        if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds[:2])[1]
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
-        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=True,stem=stem)
+        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select)
         errors = compare_meshes(native,worlds,head,blob,stem)
-        print('31 meshes, max world position / transformed normal distance', errors)
+        print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
+    parser.add_argument('--character', default='kasumi')
     parser.add_argument('--costume', type=int, choices=(0,1), default=0)
     parser.add_argument('--motion', type=int, required=True)
     parser.add_argument('--tick', type=int, help='Also compare all mesh vertices at this zero-based frame')
@@ -186,4 +190,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.compare_glb and args.tick is None:
         parser.error('--compare-glb requires --tick')
-    check(args.iso,args.motion,args.tick,args.compare_glb,args.costume)
+    check(args.iso,args.motion,args.tick,args.compare_glb,args.costume,args.character)

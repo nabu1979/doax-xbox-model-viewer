@@ -1,7 +1,7 @@
 """Display the two fighting games using compact glTF skins and the original MOT clocks."""
 import struct
 
-from doa2u_head import primary_draws
+from doa2u_head import draw_bone, primary_draws, uses_split_wrists
 from doa2u_pose import prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
@@ -43,13 +43,14 @@ class FightingSkin:
         self.frames = {}
         self.hair_slot = None
         self.hair_tick = -1
-        self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate)
+        self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
         rig = session.rig
         if session.ultimate:
-            self.prepared = prepare(rig)
+            self.prepared = prepare(rig, session.select)
+            self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
         else:
-            table = rig.word(rig.pos(0x2dc578 + 5*4))
+            table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
 
     def bone(self, *key):
@@ -82,9 +83,10 @@ class FightingSkin:
                 influences = [ids + (0,)*(4-len(ids))] * count
                 weights = mesh.weights
             else:
+                bone = draw_bone(rig, bone) if session.ultimate else bone
                 influences = [(self.bone('world', bone), 0, 0, 0)] * count
                 weights = [UNIT] * count
-                if bone == 1:
+                if bone == 1 and self.hair:
                     # Both games move only XYZ of these head vertices. Keep each authored
                     # normal in head space even while the hair point moves independently.
                     for strand in self.hair.strands:
@@ -154,13 +156,14 @@ class FightingSkin:
             raise ValueError("Frame outside motion")
         if (slot,tick) not in self.frames:
             if self.hair_slot != slot or tick <= self.hair_tick:
-                self.hair.links = [None]*len(self.hair.strands)
+                if self.hair:
+                    self.hair.links = [None]*len(self.hair.strands)
                 self.hair_slot, self.hair_tick = slot, -1
-            for i in range(self.hair_tick+1, tick+1):
+            for i in (range(self.hair_tick+1, tick+1) if self.hair else (tick,)):
                 pose = clip.sample(i)
-                worlds = (ultimate_pose(self.prepared, pose) if self.session.ultimate else
+                worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate else
                           doa3_pose(self.session.rig, self.offsets, pose))
-                points = self.hair.step(worlds[:2])[self.hair.head]
+                points = self.hair.step(worlds[:2])[self.hair.head] if self.hair else {}
                 self.frames[slot,i] = self.packet(worlds, points)
                 self.hair_tick = i
         return self.frames[slot,tick]
