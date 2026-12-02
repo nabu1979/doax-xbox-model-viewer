@@ -1,4 +1,4 @@
-"""Read DOA3 kas00 CAT joint records and bake their vertices in bone A space."""
+"""Read DOA3 CAT joint records and bake their vertices in bone A space."""
 import math
 import struct
 
@@ -7,7 +7,24 @@ from model_skeleton import identity, multiply
 from model_format import Mesh
 
 
-def joint_records(companion, *, skip_empty_slots=False):
+def normalize_companion(companion):
+    """Resolve the four DOA3 CAT section offsets as the Japanese 3.1 loader does."""
+    if len(companion) < 20:
+        raise ValueError("Truncated DOA3 CAT")
+    tag, *stored = struct.unpack_from('<5I', companion)
+    key = 0 if stored[0] == 20 else tag >> 5
+    offsets = []
+    for word in stored:
+        offsets.append(word ^ key)
+        key = 5 * key // 7
+    if offsets[0] != 20 or offsets != sorted(offsets) or offsets[-1] >= len(companion):
+        raise ValueError("Invalid DOA3 CAT section offsets")
+    if tag == 1 and stored == offsets:
+        return companion
+    return struct.pack('<5I', 1, *offsets) + companion[20:]
+
+
+def joint_records(companion, *, skip_empty_slots=False, seam_sources=None):
     if len(companion) < 20:
         raise ValueError("Truncated CAT")
     base, = struct.unpack_from('<I', companion, 16)
@@ -29,11 +46,68 @@ def joint_records(companion, *, skip_empty_slots=False):
             raise ValueError("Invalid joint record span")
         targets, frame, obj, bone_a, bone_b, flags = struct.unpack_from('<2I4B', section, start)
         pair = bone_a, bone_b
-        if (pair in records or flags != 1 or frame < start+12
+        allowed = (1,) if seam_sources is None else (1, 0x11, 0x21, 0x31)
+        if (pair in records or flags not in allowed or frame < start+12
                 or frame+160 > targets or targets+4 > end):
             raise ValueError("Unsupported CAT joint record")
-        records[pair] = obj, section[frame:targets], section[targets:end]
+        streams = []
+        for side, flag in enumerate((0x10, 0x20)):
+            if flags & flag:
+                field = start + 12 + side * 4
+                if field + 4 > frame:
+                    raise ValueError("Missing seam stream offset")
+                pointer, = struct.unpack_from('<I', section, field)
+                if pointer:
+                    if not targets < pointer <= end - 8 or pointer % 4:
+                        raise ValueError("Invalid seam stream offset")
+                    streams.append((pointer, side))
+        streams.sort()
+        target_end = streams[0][0] if streams else end
+        for index, (pointer, side) in enumerate(streams):
+            stop = streams[index + 1][0] if index + 1 < len(streams) else end
+            source_object, = struct.unpack_from('<I', section, pointer)
+            seam_sources.setdefault(pair, []).append((side, source_object, section[pointer + 4:stop]))
+        records[pair] = obj, section[frame:targets], section[targets:target_end]
     return records
+
+
+def copy_joint_seams(mesh, sources, rigid, relative):
+    """DOA3 copies neighboring rigid vertices into the joint before its interior bend."""
+    positions, normals = list(mesh.positions), list(mesh.normals)
+    for side, ordinal, stream in sources:
+        neighbor = rigid[ordinal]
+        words = iter(v for v, in struct.iter_unpack('<I', stream))
+        end = 0xffffffff
+        for source in words:
+            if source == end:
+                if any(word != end for word in words):
+                    raise ValueError("Trailing seam data")
+                break
+            index, flag = divmod(source, 32)
+            if flag > 1 or index >= len(neighbor.positions):
+                raise ValueError("Invalid seam source vertex")
+            point, normal = neighbor.positions[index], neighbor.normals[index]
+            if side == 1:
+                x, y, z = point
+                px, py, pz = xyz(relative, (x, y, -z), True)
+                point = (px, py, -pz)
+                x, y, z = normal
+                nx, ny, nz = xyz(relative, (x, y, -z))
+                normal = (nx, ny, -nz)
+            for dest in words:
+                if dest == end:
+                    break
+                j, remainder = divmod(dest, 32)
+                if remainder or j >= len(positions):
+                    raise ValueError("Invalid seam destination vertex")
+                positions[j] = point
+                if not flag:
+                    normals[j] = normal
+            else:
+                raise ValueError("Incomplete seam destination list")
+        else:
+            raise ValueError("Missing seam terminator")
+    return Mesh(tuple(positions), tuple(normals), mesh.uvs, mesh.weights, mesh.subsets)
 
 
 def neck_record(companion):

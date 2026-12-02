@@ -1,4 +1,4 @@
-"""Export a DOA3 disc costume object or assemble the neutral or posed body of Kasumi kas00."""
+"""Export a DOA3 disc costume object or assemble the neutral or posed body of a verified Kasumi costume."""
 import argparse
 from pathlib import Path
 import math
@@ -11,9 +11,13 @@ from disc import Disc
 from fighting_hair import sample_hair
 from rig import Rig
 from doa3_motion import opening_motion, pose_matrices, read_clip
-from doa3_neck import neck_record, neutral_neck, joint_records, bind_matrices, bend_joint
+from doa3_neck import (neck_record, neutral_neck, joint_records, bind_matrices, bend_joint,
+                       copy_joint_seams, normalize_companion)
 from joints import inverse_affine
 from model_skeleton import multiply
+
+
+KASUMI_BODY_COSTUMES = {0, 1}
 
 
 def strip_faces(strip, positions, normals):
@@ -222,7 +226,8 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
 
 def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None):
     parts = rigid_objects(companion)
-    records = joint_records(companion)
+    seam_sources = {}
+    records = joint_records(companion, seam_sources=seam_sources)
     table = exe.word(exe.pos(0x2dc578 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(len(parts))]
     if not all(math.isfinite(v) for offset in offsets for v in offset):
@@ -232,8 +237,10 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     del doc.json['skins']
     materials = {}
     nodes = {}
+    rigid = {}
     for slot, ordinal in enumerate(parts):
         mesh = read_object(model, ordinal, base_color_only=True)
+        rigid[ordinal] = mesh
         node = add_object(doc, stem, ordinal, materials, mesh,
                           position_overrides=hair_positions if slot == 1 else None)
         # Native row-vector matrices flatten in the same order as glTF's
@@ -242,7 +249,10 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         nodes[slot] = node
     for (a, b), (ordinal, values, targets) in records.items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
-        mesh = bend_joint(read_object(model, ordinal, base_color_only=True), values, targets, relative)
+        mesh = read_object(model, ordinal, base_color_only=True)
+        if (a, b) in seam_sources:
+            mesh = copy_joint_seams(mesh, seam_sources[a, b], rigid, relative)
+        mesh = bend_joint(mesh, values, targets, relative)
         add_object(doc, stem, ordinal, materials, mesh)
         nodes[a].setdefault('children', []).append(doc.json['nodes'][0]['children'].pop())
     add_materials(doc, stem, model, materials)
@@ -282,10 +292,11 @@ def export(path, select, row, column, ordinal, destination, *, head=False, bust=
         model = disc.read(xpr['offset'], xpr['size'])
         posed = motion is not None or action is not None
         if head or bust or body or posed:
-            if (select, variant['stem']) != (5, 'kas00'):
-                raise ValueError("The verified assembly requires Kasumi kas00")
+            allowed = KASUMI_BODY_COSTUMES if body or posed else {0}
+            if select != 5 or variant['costume'] not in allowed:
+                raise ValueError("This costume is not supported by the selected assembly")
             cat = members[variant['cat']]
-            companion = disc.read(cat['offset'], cat['size'])
+            companion = normalize_companion(disc.read(cat['offset'], cat['size']))
             exe = Rig(disc.read(*disc.root[b'default.xbe']))
             if body or posed:
                 pose = hair_positions = None

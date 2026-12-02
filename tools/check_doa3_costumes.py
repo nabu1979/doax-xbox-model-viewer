@@ -5,12 +5,13 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from disc import Disc
+from doa3_neck import normalize_companion
 from rig import Rig
 from unicorn import Uc, UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
 
-def check(path):
+def check(path, *, companions=False):
     edition, catalog, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError("Expected DOA3 Japan 3.1")
@@ -38,8 +39,13 @@ def check(path):
 
     cpu.hook_add(UC_HOOK_CODE, capture, begin=read_entry, end=read_entry)
     # Replace only archive I/O, XPR decoding and CAT initialization.
-    for address in (read_entry, 0x86f90, 0x49560):
+    for address in (read_entry, 0x86f90):
         cpu.mem_write(address, b'\xc3')
+    cpu.mem_write(0x860fd, b'\x90' * 5)  # Run the raw CAT loader separately if requested.
+    if companions:
+        # Section consumers are outside this header check.
+        for address in (0x49640, 0x45710):
+            cpu.mem_write(address, b'\xc3')
 
     def call(address, arg):
         cpu.mem_write(stack, struct.pack('<2I', stop, arg))
@@ -58,6 +64,23 @@ def check(path):
         call(0x86060, 0)
         if costume != variant['costume'] or observed != [variant['xpr'], variant['cat']]:
             raise ValueError(f"Menu or asset mismatch for {variant}: {costume}, {observed}")
+        if companions:
+            entry = members[variant['cat']]
+            with path.open('rb') as source:
+                source.seek(entry['offset'])
+                companion = source.read(entry['size'])
+            expected = struct.unpack_from('<4I', normalize_companion(companion), 4)
+            base = 0x800000
+            if len(companion) > 0x100000:
+                raise ValueError("Unexpected CAT size")
+            cpu.mem_write(base, companion)
+            cpu.mem_write(0x5a0cf8, struct.pack('<I', base))
+            cpu.reg_write(UC_X86_REG_EAX, 0)
+            call(0x49560, 0)
+            offsets = [struct.unpack('<I', cpu.mem_read(p, 4))[0] - base
+                       for p in (0x5a0d08, 0x5a0cfc, 0x5a0d00, 0x5a0d04)]
+            if tuple(offsets) != expected:
+                raise ValueError(f"CAT sections differ for {variant['stem']}")
         print(variant['row'], variant['column'], costume, *(members[i]['name'] for i in observed))
     print(f"Matched {len(actor['variants'])} disc slots")
 
@@ -65,4 +88,6 @@ def check(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    check(parser.parse_args().iso)
+    parser.add_argument('--companions', action='store_true', help='Check all 60 section offsets in the actual CAT members')
+    args = parser.parse_args()
+    check(args.iso, companions=args.companions)

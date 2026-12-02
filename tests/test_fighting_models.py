@@ -33,6 +33,28 @@ def two_strip_model(parity=False):
 
 
 class FightingModelsTest(unittest.TestCase):
+    def test_joint_seam_position_only_and_transformed_normal(self):
+        from doa3_neck import copy_joint_seams
+        from model_format import Mesh
+        from model_pose import translation
+
+        original = Mesh(((0., 0., 0.),) * 2, ((0., 1., 0.),) * 2, (), (), ())
+        source = Mesh(((1., 2., 3.),), ((1., 0., 0.),), (), (), ())
+        end = 0xffffffff
+        stream = struct.pack('<8I', 1, 0, end, 0, 32, end, end, end)
+        seam = copy_joint_seams(original, [(1, 7, stream)], {7: source}, translation((3., 0., 2.)))
+        self.assertEqual(seam.positions, ((4., 2., 1.),) * 2)
+        self.assertEqual(seam.normals, ((0., 1., 0.), (1., 0., 0.)))
+        self.assertEqual(original.positions[0], (0., 0., 0.))
+
+    def test_companion_with_encoded_section_offsets(self):
+        from doa3_neck import normalize_companion
+
+        plain = struct.pack('<5I', 1, 20, 44, 72, 100) + bytes(128)
+        self.assertIs(normalize_companion(plain), plain)
+        encoded = struct.pack('<5I', 32 * 70 + 1, 20 ^ 70, 44 ^ 50, 72 ^ 35, 100 ^ 25)
+        self.assertEqual(normalize_companion(encoded + plain[20:]), plain)
+
     def test_second_strip_skips_two_join_indices_and_preserves_normal_direction(self):
         model, _, _ = two_strip_model()
         mesh = read_object(model, 0)

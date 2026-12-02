@@ -55,17 +55,22 @@ class FightingPose:
             self.cat = restore_member(read(dvd, index+1, 'kas00.cat'), companion=True)
             bank = read(archive(b'doa2/datahdd.afs'), 25, 'kasumi.mot')
         else:
+            from doa3_object import KASUMI_BODY_COSTUMES
+            from doa3_neck import normalize_companion
             dvd = archive(b'loadfile.afs')
             members = {i: {'name': item.name} for i, item in enumerate(dvd[1])}
             actor, = wardrobe(self.rig, {'loadfile.afs': members}, edition, only_select=5)
             choices = {v['costume']: v for v in actor['variants']}
-            if fighting_outfit not in choices or fighting_outfit != 0:
+            self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
+                           if i in KASUMI_BODY_COSTUMES and dvd[1][v['xpr']].size >= 40
+                           and dvd[1][v['cat']].size >= 20]
+            if fighting_outfit not in dict(self.outfits):
                 raise ValueError("この衣装はまだ表示できません。")
             chosen = choices[fighting_outfit]
             self.outfit = chosen['costume']
             self.stem = chosen['stem'].lower()
             self.model = read(dvd, chosen['xpr'], self.stem + '.xpr')
-            self.cat = read(dvd, chosen['cat'], self.stem + '.cat')
+            self.cat = normalize_companion(read(dvd, chosen['cat'], self.stem + '.cat'))
             bank = read(dvd, 311, 'kasumi.mot')
         self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
         self.frozen = self.frame_key = None
