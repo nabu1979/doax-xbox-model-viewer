@@ -5,9 +5,9 @@ import android.view.View
 import android.widget.*
 import org.json.JSONObject
 
-class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (Int) -> Unit,
+class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -> Unit,
                      val toggle: () -> Unit, options: () -> Unit) : LinearLayout(context) {
-    private val picker = Spinner(context)
+    private val picker = Button(context)
     private val play = ImageButton(context)
     private val bar = SeekBar(context)
     private val counter = TextView(context)
@@ -22,7 +22,8 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
             isBaselineAligned = false
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        picker.minimumHeight = dp(CONTROL_HEIGHT_DP)
+        styleButton(picker)
+        picker.setOnClickListener { openPicker() }
         picker.contentDescription = "モーション選択"
         top.addView(picker, LayoutParams(0, -2, 1f))
         playing(false)
@@ -45,14 +46,6 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         bottom.addView(bar, LayoutParams(0, -2, 1f))
         bottom.addView(counter)
         addView(bottom)
-        picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (position != picker.selectedItemPosition) return
-                val next = motions.getOrNull(position) ?: return
-                if (motion != next) { activate(next); select(next) }
-            }
-        }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(v: SeekBar) {}
             override fun onStopTrackingTouch(v: SeekBar) {}
@@ -71,22 +64,18 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         }
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])
-        picker.adapter = ArrayAdapter(context, android.R.layout.simple_spinner_item, motions).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        picker.setSelection(index, false)
         showFrame(tick)
         visibility = VISIBLE
     }
 
     private fun activate(next: Motion) {
         motion = next
+        picker.text = next.toString()
         bar.max = next.frames - 1
     }
     fun showClip(next: Motion) {
         if (motion == next) return
         activate(next)
-        picker.setSelection(motions.indexOf(next), false)
     }
 
     fun playing(value: Boolean) {

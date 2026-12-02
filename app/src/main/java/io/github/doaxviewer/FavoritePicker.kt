@@ -1,0 +1,101 @@
+package io.github.doaxviewer
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.*
+
+internal fun <T> chooseFavorite(
+    activity: Activity, title: String, hint: String, preferenceKey: String,
+    items: List<T>, current: Int, idOf: (T) -> Int, select: (T) -> Unit
+) {
+    val prefs = activity.getSharedPreferences("favorites", Context.MODE_PRIVATE)
+    val favorites = prefs.getStringSet(preferenceKey, emptySet()).orEmpty().toMutableSet()
+    val layout = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), 0, dp(16), 0)
+    }
+    val query = EditText(activity).apply { this.hint = hint; setSingleLine() }
+    val only = CheckBox(activity).apply { text = "お気に入りのみ" }
+    val empty = TextView(activity).apply {
+        gravity = Gravity.CENTER
+        setPadding(0, dp(12), 0, dp(12))
+    }
+    val list = ListView(activity)
+    layout.addView(query)
+    layout.addView(only)
+    layout.addView(empty)
+    layout.addView(list)
+    list.emptyView = empty
+    val dialog = AlertDialog.Builder(activity).setTitle(title)
+        .setView(layout).setNegativeButton("閉じる", null).create()
+
+    val adapter = object : BaseAdapter() {
+        var matches = items
+        fun update() {
+            val term = query.text.toString().trim()
+            matches = items.filter {
+                (!only.isChecked || idOf(it).toString() in favorites) &&
+                        it.toString().contains(term, ignoreCase = true)
+            }
+            empty.text = if (only.isChecked && favorites.isEmpty()) "お気に入りはまだありません"
+                         else "該当する項目がありません"
+            notifyDataSetChanged()
+        }
+
+        override fun getCount() = matches.size
+        override fun getItem(position: Int) = matches[position]
+        override fun getItemId(position: Int) = idOf(getItem(position)).toLong()
+        override fun hasStableIds() = true
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView as? LinearLayout ?: LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(RadioButton(activity), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(ToggleButton(activity).apply {
+                    textOn = "★"
+                    textOff = "☆"
+                    textSize = 22f
+                    setPadding(0, 0, 0, 0)
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }
+            val item = getItem(position)
+            val id = idOf(item)
+            val key = id.toString()
+            val label = item.toString()
+            (row.getChildAt(0) as RadioButton).apply {
+                text = label
+                isChecked = id == current
+                minHeight = dp(48)
+                setOnClickListener { dialog.dismiss(); select(item) }
+            }
+            (row.getChildAt(1) as ToggleButton).apply {
+                isChecked = key in favorites
+                text = if (isChecked) textOn else textOff
+                contentDescription = "$label のお気に入り"
+                setOnClickListener {
+                    if (isChecked) favorites.add(key) else favorites.remove(key)
+                    prefs.edit().putStringSet(preferenceKey, favorites.toSet()).apply()
+                    update()
+                }
+            }
+            return row
+        }
+    }
+    list.adapter = adapter
+    only.setOnCheckedChangeListener { _, _ -> adapter.update() }
+    query.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = adapter.update()
+        override fun afterTextChanged(s: Editable?) {}
+    })
+    adapter.update()
+    items.indexOfFirst { idOf(it) == current }.takeIf { it >= 0 }?.let(list::setSelection)
+    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+    dialog.show()
+}

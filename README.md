@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**[0.4.4-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1sCL5MudU87o99vVJhmtOlzAz0iI27SSy/view)**　衣装とモーションの選択画面で、各行の☆を押すとお気に入りに登録できます。★を押すと解除します。「お気に入りのみ」と検索を併用できます。登録はキャラクターごとに端末内に保存します。
+
 **[0.4.3-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1-Sy22JKCW9q99SsQFtkHGtOgxSa3rLMr/view?usp=drivesdk)**　自動回転はモデルを上から見て時計回りです。[背景3種と床4状態の比較画像](https://drive.google.com/file/d/1B1b7YdUrIkXPwe35SW12DNrlDctzH_BE/view?usp=drivesdk)
 
 [0.4.1-preview（arm64）を試す](https://drive.google.com/file/d/119MPawjYTif1HvVgQaYFqYPfvZUmvMsf/view)　この開発版はDOAXの肌色とワイヤーフレーム表示を修正し、再生設定を追加しています。[ヒトミの修正前後の比較画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)

@@ -177,7 +177,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             isAllCaps = false
             setOnClickListener {
                 if (playing) freeze()
-                chooseOutfit(this@ViewerActivity, wardrobe, outfitId) { next ->
+                chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${wardrobe.size}着）", "衣装名・番号で検索",
+                    "doax/${keys[selected]}/outfits", wardrobe, outfitId, Outfit::id) { outfit ->
+                    val next = outfit.id
                     if (next != outfitId) {
                         outfitId = next
                         iso?.let { load(it, displayedSlot, displayedTick) }
@@ -188,7 +190,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         styleButton(outfitPicker)
         selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
         controls.addView(selection)
-        this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback, ::playOptions)
+        this.controls = MotionControls(this, ::openMotionPicker, ::seekTo, ::togglePlayback, ::playOptions)
         controls.addView(this.controls)
         val buttons = LinearLayout(this)
         source = Button(this).apply {
@@ -509,6 +511,17 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         requestedTick = tick
         dispatchPose()
         updateSave()
+    }
+
+    private fun openMotionPicker() {
+        val current = controls.motion ?: return
+        chooseFavorite(this, "モーションを選ぶ", "モーション番号で検索",
+            "doax/${keys[selected]}/motions", controls.motions, current.slot, Motion::slot) { next ->
+            if (next != controls.motion) {
+                controls.showClip(next)
+                seekTo(0)
+            }
+        }
     }
 
     private fun playOptions() {
