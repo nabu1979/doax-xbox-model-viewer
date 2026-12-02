@@ -1,12 +1,13 @@
-"""Read the DOA3 kas00 CAT neck joint and bake a neutral head-to-torso transform."""
+"""Read DOA3 kas00 CAT joint records and bake their vertices in bone A space."""
 import math
 import struct
 
-from joints import blended, frames, xyz
+from joints import blended, frames, xyz, inverse_affine
+from model_skeleton import identity, multiply
 from model_format import Mesh
 
 
-def neck_record(companion):
+def joint_records(companion):
     if len(companion) < 20:
         raise ValueError("Truncated CAT")
     base, = struct.unpack_from('<I', companion, 16)
@@ -19,26 +20,34 @@ def neck_record(companion):
     offsets = [value for value, in struct.iter_unpack('<I', section[:first])]
     if offsets.pop() != 0:
         raise ValueError("Missing joint directory terminator")
-    result = None
+    records = {}
     for start, end in zip(offsets, offsets[1:] + [len(section)]):
         if not first <= start <= end-12:
             raise ValueError("Invalid joint record span")
         targets, frame, obj, bone_a, bone_b, flags = struct.unpack_from('<2I4B', section, start)
-        if (bone_a, bone_b) == (1, 0):
-            if (result is not None or flags != 1 or frame < start+12
-                    or frame+160 > targets or targets+4 > end):
-                raise ValueError("Unsupported neck joint record")
-            result = obj, section[frame:targets], section[targets:end]
-    if result is None:
-        raise ValueError("Missing head-to-torso joint")
-    return result
+        pair = bone_a, bone_b
+        if (pair in records or flags != 1 or frame < start+12
+                or frame+160 > targets or targets+4 > end):
+            raise ValueError("Unsupported CAT joint record")
+        records[pair] = obj, section[frame:targets], section[targets:end]
+    return records
+
+
+def neck_record(companion):
+    try:
+        return joint_records(companion)[1, 0]
+    except KeyError as error:
+        raise ValueError("Missing head-to-torso joint") from error
 
 
 def neutral_neck(mesh, frame_data, targets, head_translation):
-    # Source samples use native Xbox coordinates. The result is local to the
-    # head and must share its glTF Z reflection with the two rigid meshes.
     x, y, mirrored_z = head_translation
     relative = [1,0,0,0, 0,1,0,0, 0,0,1,0, -x,-y,mirrored_z,1]
+    return bend_joint(mesh, frame_data, targets, relative)
+
+
+def bend_joint(mesh, frame_data, targets, relative):
+    # Samples are in native coordinates. Convert back to glTF after bending.
     axes = frames(relative, struct.unpack_from('<40f', frame_data))
     positions, normals = list(mesh.positions), list(mesh.normals)
     touched = set()
@@ -76,3 +85,43 @@ def neutral_neck(mesh, frame_data, targets, head_translation):
     if sample != len(frame_data) or cursor != len(targets) or not touched:
         raise ValueError("Unconsumed neck joint data")
     return Mesh(tuple(positions), tuple(normals), mesh.uvs, mesh.weights, mesh.subsets)
+
+def bind_matrices(offsets, records):
+    """Align each joint's authored A/B axes in the neutral, arms-out pose."""
+    # CAT gives the parent for each of its twelve joints. The hands attach
+    # directly to the forearms and both eyes attach directly to the head.
+    parents = {child: parent for child, parent in records}
+    parents.update({5:4, 11:10, 15:1, 16:1})
+    order = (0, 1, 6, 7, 3, 12, 13, 9, 8, 4, 5, 14, 10, 11, 15, 16)
+    if len(offsets) != 17 or len(records) != 12 or set(parents) != set(order):
+        raise ValueError("Unsupported body hierarchy")
+    worlds = {2: identity()}
+    for slot in order:
+        parent = parents[slot]
+        if parent not in worlds:
+            raise ValueError("Invalid parent in body hierarchy")
+        matrix = identity()
+        if (slot, parent) in records:
+            data = records[slot, parent][1]
+            axes = []
+            for side in (0, 16):
+                basis = identity()
+                for axis in range(3):
+                    vector = struct.unpack_from('<3f', data, 32*axis+side)
+                    # The measured kas00 bind bases are signed quarter turns.
+                    rounded = [round(value) for value in vector]
+                    if any(abs(a-b) > 1e-5 for a,b in zip(vector, rounded)):
+                        raise ValueError("Unsupported joint bind basis")
+                    basis[4*axis:4*axis+3] = rounded
+                rows = [basis[i:i+3] for i in (0,4,8)]
+                if any(sum(v*v for v in row) != 1 for row in rows) or any(
+                    sum(abs(row[i]) for row in rows) != 1 for i in range(3)
+                ):
+                    raise ValueError("Invalid joint bind basis")
+                axes.append(basis)
+            matrix = multiply(multiply(inverse_affine(axes[0]), axes[1]), worlds[parent])
+        # XBE rest offsets are expressed in the neutral body axes; limb
+        # geometry has its own CAT orientation in those axes.
+        matrix[12:15] = [p+d for p,d in zip(worlds[parent][12:15], offsets[slot])]
+        worlds[slot] = matrix
+    return worlds

@@ -744,7 +744,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         if (time - lastRender >= 30_000_000L) {
             if (viewer.asset != null && viewer.progress < 1f) refreshView()
             if (rotating) {
-                rotation = (rotation + minOf(time - lastRender, 100_000_000L) * 0.000000012f) % 360f
+                // Negative yaw turns the model clockwise when viewed from above.
+                rotation = (rotation - minOf(time - lastRender, 100_000_000L) * 0.000000012f) % 360f
                 positionModel()
                 refreshView()
             }

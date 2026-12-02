@@ -1,4 +1,4 @@
-"""Export a DOA3 disc costume object or the neutral head and bust of Kasumi kas00."""
+"""Export a DOA3 disc costume object or assemble the neutral body of Kasumi kas00."""
 import argparse
 from pathlib import Path
 import math
@@ -9,7 +9,9 @@ from exporter import Document, add_materials, emit_mesh, pack
 from model_format import Mesh
 from disc import Disc
 from rig import Rig
-from doa3_neck import neck_record, neutral_neck
+from doa3_neck import neck_record, neutral_neck, joint_records, bind_matrices, bend_joint
+from joints import inverse_affine
+from model_skeleton import multiply
 
 
 def strip_faces(strip, positions, normals):
@@ -92,11 +94,15 @@ def read_object(model, ordinal, *, base_color_only=False):
         faces = []
         for j in range(first_draw, words, 4):
             size, start, triangles, mode = record[j:j+4]
-            if mode != 0 or not triangles or size != 32*(triangles+2) or start != next_index:
+            if mode not in (0, 2, 0x900, 0x901) or not triangles or size != 32*(triangles+2) or start != next_index:
                 raise ValueError("Unsupported strip or index span")
             if j != first_draw:
                 # Subsequent records start at the pair of degenerate connector
                 # indices. The first real index is two words farther along.
+                if mode == 2:
+                    if start+1 >= count or indices[start] != indices[start+1]:
+                        raise ValueError("Invalid strip parity connector")
+                    start += 1
                 if start+2 >= count or indices[start-1] != indices[start] or indices[start+1] != indices[start+2]:
                     raise ValueError("Invalid strip connector")
                 start += 2
@@ -133,7 +139,7 @@ def object_glb(model, stem, ordinal):
     return pack(doc)
 
 
-def upper_objects(companion):
+def rigid_objects(companion):
     """Read the FE rigid-part list and the immediately following FD eye pair."""
     if len(companion) < 20:
         raise ValueError("Truncated DOA3 CAT header")
@@ -164,7 +170,12 @@ def upper_objects(companion):
             or any(v >= 0xe0 for v in (*script[1:16], *script[17:19]))
             or script[19] < 0xe0):
         raise ValueError("Unsupported rigid-part or eye group")
-    return script[1], script[2], script[17], script[18]
+    return tuple(script[1:16] + script[17:19])
+
+
+def upper_objects(companion):
+    parts = rigid_objects(companion)
+    return parts[0], parts[1], parts[15], parts[16]
 
 
 def upper_glb(model, stem, companion, exe, select, *, torso):
@@ -200,7 +211,35 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
     return pack(doc)
 
 
-def export(path, select, row, column, ordinal, destination, *, head=False, bust=False):
+def body_glb(model, stem, companion, exe, select):
+    parts = rigid_objects(companion)
+    records = joint_records(companion)
+    table = exe.word(exe.pos(0x2dc578 + select*4))
+    offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(len(parts))]
+    if not all(math.isfinite(v) for offset in offsets for v in offset):
+        raise ValueError("Invalid body rig offset")
+    worlds = bind_matrices(offsets, records)
+    doc = Document()
+    del doc.json['skins']
+    materials = {}
+    nodes = {}
+    for slot, ordinal in enumerate(parts):
+        mesh = read_object(model, ordinal, base_color_only=True)
+        node = add_object(doc, stem, ordinal, materials, mesh)
+        # Native row-vector matrices flatten in the same order as glTF's
+        # column-major transpose. Reflect both the local and world Z axes.
+        node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(worlds[slot])]
+        nodes[slot] = node
+    for (a, b), (ordinal, values, targets) in records.items():
+        relative = multiply(worlds[b], inverse_affine(worlds[a]))
+        mesh = bend_joint(read_object(model, ordinal, base_color_only=True), values, targets, relative)
+        add_object(doc, stem, ordinal, materials, mesh)
+        nodes[a].setdefault('children', []).append(doc.json['nodes'][0]['children'].pop())
+    add_materials(doc, stem, model, materials)
+    return pack(doc)
+
+
+def export(path, select, row, column, ordinal, destination, *, head=False, bust=False, body=False):
     edition, records, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError('The object layout requires DOA3 Japan 3.1')
@@ -213,13 +252,16 @@ def export(path, select, row, column, ordinal, destination, *, head=False, bust=
         disc = Disc(f.fileno())
         xpr = members[variant['xpr']]
         model = disc.read(xpr['offset'], xpr['size'])
-        if head or bust:
+        if head or bust or body:
             if (select, variant['stem']) != (5, 'kas00'):
-                raise ValueError("The verified head and eye layout requires Kasumi kas00")
+                raise ValueError("The verified assembly requires Kasumi kas00")
             cat = members[variant['cat']]
             companion = disc.read(cat['offset'], cat['size'])
             exe = Rig(disc.read(*disc.root[b'default.xbe']))
-            glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
+            if body:
+                glb = body_glb(model, variant['stem'], companion, exe, select)
+            else:
+                glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
         else:
             glb = object_glb(model, variant['stem'], ordinal)
     destination.write_bytes(glb)
@@ -236,5 +278,6 @@ if __name__ == '__main__':
     mode.add_argument('--object', type=int, default=5)
     mode.add_argument('--head', action='store_true', help="Assemble Kasumi's neutral head and eyes")
     mode.add_argument('--bust', action='store_true', help="Include the upper torso with base-color cloth")
+    mode.add_argument('--body', action='store_true', help="Assemble the neutral rigid body and CAT joints")
     args = parser.parse_args()
-    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust)
+    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust, body=args.body)

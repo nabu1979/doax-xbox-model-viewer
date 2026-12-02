@@ -17,8 +17,8 @@ android {
         applicationId 'io.github.doaxviewer'
         minSdk 24
         targetSdk 34
-        versionCode 8
-        versionName '0.4.2-preview'
+        versionCode 9
+        versionName '0.4.3-preview'
     }
 }
 chaquopy { defaultConfig { version = '3.11'; pyc { src = false } } }

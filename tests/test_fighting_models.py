@@ -8,11 +8,13 @@ from fighting_costumes import kasumi_pairs
 from doa3_object import read_object
 
 
-def two_strip_model():
+def two_strip_model(parity=False):
     obj = 44
     words = 41
     index_offset = obj + 96 + words * 4 + 8
     indices = (0, 1, 2, 2, 3, 3, 4, 5)
+    if parity:
+        indices = indices[:3] + (2,) + indices[3:]
     header = index_offset + 2 * len(indices)
     model = bytearray(header + 6 * 32)
     struct.pack_into("<4sII", model, 0, b"XPR0", len(model), header)
@@ -22,8 +24,8 @@ def two_strip_model():
     mat = obj + 96
     struct.pack_into("<II", model, mat, 0x80000000, words)
     struct.pack_into("<I", model, mat+26*4, 1)
-    struct.pack_into("<10I", model, mat+31*4, 2, 0, 96, 0, 1, 0, 96, 3, 1, 0)
-    struct.pack_into("<II8H", model, index_offset-8, 0, 0x12345678, *indices)
+    struct.pack_into("<10I", model, mat+31*4, 2, 0, 96, 0, 1, 0, 96, 3, 1, 2 if parity else 0)
+    struct.pack_into(f"<II{len(indices)}H", model, index_offset-8, 0, 0x12345678, *indices)
     coords = [(0,0), (1,0), (0,1), (2,0), (2,1), (3,0)]
     for i, (x,y) in enumerate(coords):
         struct.pack_into("<8f", model, header+i*32, x,y,0, 0,0,1, x,y)
@@ -35,6 +37,13 @@ class FightingModelsTest(unittest.TestCase):
         model, _, _ = two_strip_model()
         mesh = read_object(model, 0)
         self.assertEqual(mesh.subsets, ((0, (0, 1, 2, 4, 3, 5)),))
+
+    def test_parity_connector_consumes_one_extra_repeated_index(self):
+        model, index_offset, _ = two_strip_model(parity=True)
+        self.assertEqual(read_object(model, 0).subsets, ((0, (0, 1, 2, 4, 3, 5)),))
+        struct.pack_into('<H', model, index_offset+6, 1)
+        with self.assertRaisesRegex(ValueError, "parity connector"):
+            read_object(model, 0)
 
     def test_invalid_join_or_unhandled_material_fails(self):
         model, offset, _ = two_strip_model()
@@ -81,3 +90,19 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(result.normals[0], (0.,0.,-1.))
         with self.assertRaisesRegex(ValueError, "vertex target"):
             neutral_neck(m, values, struct.pack('<5I',16,1,0xffffffff,0xffffffff,0), (0,0,0))
+
+    def test_limb_uses_cat_orientation_and_body_axis_offsets(self):
+        from doa3_neck import bind_matrices
+        pairs = ((1,0),(0,2),(3,7),(8,0),(4,8),(7,6),(6,2),
+                 (9,13),(14,0),(10,14),(13,12),(12,2))
+        axes = [0.] * 40
+        for i in range(3):
+            axes[8*i+i] = axes[8*i+4+i] = 1.
+        rows = {pair:(0,struct.pack('<40f', *axes),b'') for pair in pairs}
+        axes[4:7], axes[20:23] = (0,0,-1), (1,0,0)
+        rows[8,0] = 0, struct.pack('<40f', *axes), b''
+        offsets = [(0,0,0)] * 17
+        offsets[8], offsets[4] = (1,2,0), (3,0,0)
+        worlds = bind_matrices(offsets, rows)
+        self.assertEqual(worlds[4][12:15], [4.,2.,0.])
+        self.assertEqual(worlds[4][8:11], [1.,0.,0.])
