@@ -49,7 +49,7 @@ def neutral_neck(mesh, frame_data, targets, head_translation):
     return bend_joint(mesh, frame_data, targets, relative)
 
 
-def bend_joint(mesh, frame_data, targets, relative):
+def bend_joint(mesh, frame_data, targets, relative, *, allow_overwrite=False):
     # Samples are in native coordinates. Convert back to glTF after bending.
     axes = frames(relative, struct.unpack_from('<40f', frame_data))
     positions, normals = list(mesh.positions), list(mesh.normals)
@@ -80,7 +80,7 @@ def bend_joint(mesh, frame_data, targets, relative):
                 raise ValueError("Invalid joint vertex data")
             while offset != 0xffffffff:
                 index, remainder = divmod(offset, 32)
-                if remainder or index >= len(positions) or index in touched:
+                if remainder or index >= len(positions) or (index in touched and not allow_overwrite):
                     raise ValueError("Invalid neck vertex target")
                 touched.add(index)
                 positions[index], normals[index] = (px, py, -pz), (nx, ny, -nz)

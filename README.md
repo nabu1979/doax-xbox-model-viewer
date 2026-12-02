@@ -57,6 +57,7 @@ python tools/check_wardrobe.py /path/to/game.iso
 
 ## 研究記録
 
+- [DOAXの胸と水着の二次変形を元のXBEと照合](docs/research/2026-12-02-doax-chest.md)
 - [Androidの肌色・照明・色変換の比較](docs/research/2026-12-02-display-color.md)
 - [ゲーム内の動作単位とMOTスロットの調査](docs/research/2026-12-02-action-banks.md)
 - [DOA2 Ultimateのかすみの胸像と、首の継ぎ目の35フレーム検証](docs/research/2026-12-02-doa2u-kasumi-bust.md)

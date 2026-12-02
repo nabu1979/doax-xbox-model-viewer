@@ -91,6 +91,22 @@ class KasumiAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "vertex target"):
             neutral_neck(m, values, struct.pack('<5I',16,1,0xffffffff,0xffffffff,0), (0,0,0))
 
+    def test_disc2_joint_repeats_write_in_stream_order(self):
+        from doa3_neck import bend_joint
+        from model_format import Mesh
+        from model_pose import identity
+        axes = [0.] * 40
+        for i in range(3):
+            axes[8*i+i] = axes[8*i+4+i] = 1.
+        frames = struct.pack('<56f', *axes, 1,2,3,1, 0,0,1,0, 4,5,6,1, 0,1,0,0)
+        targets = struct.pack('<7I', 16, 0, 0xffffffff, 0, 0xffffffff, 0xffffffff, 0)
+        mesh = Mesh(((0,0,0),), ((0,0,1),), (), (), ())
+        with self.assertRaisesRegex(ValueError, "vertex target"):
+            bend_joint(mesh, frames, targets, identity())
+        result = bend_joint(mesh, frames, targets, identity(), allow_overwrite=True)
+        self.assertEqual(result.positions[0], (4.,5.,-6.))
+        self.assertEqual(result.normals[0], (0.,1.,0.))
+
     def test_limb_uses_cat_orientation_and_body_axis_offsets(self):
         from doa3_neck import bind_matrices
         pairs = ((1,0),(0,2),(3,7),(8,0),(4,8),(7,6),(6,2),

@@ -18,7 +18,7 @@ class Geometry:
     indices: tuple
 
 
-def read_bust(path):
+def read_bust(path, *, torso=False):
     model = Glb(path.read_bytes())
     meshes = {}
 
@@ -39,7 +39,8 @@ def read_bust(path):
 
     for node in model.doc['scenes'][model.doc['scene']]['nodes']:
         visit(node, identity())
-    if set(meshes) != {1, 2, 3, 11, 30}:
+    expected = {1, 2, 3, 11, 30} | ({4, 44} if torso else set())
+    if set(meshes) != expected:
         raise ValueError("Expected a kas00 bust with head, eyes, chest and neck")
     return meshes
 
@@ -86,14 +87,41 @@ def bind_seams(neutral):
     return sorted(links)
 
 
-def check_pose(neutral, links, pose):
+def bind_waist(neutral):
+    edges, groups = boundary(neutral[44])
+    # All waist boundary vertices land on torso or pelvis vertices. Four
+    # original edges have no matching open edge, so track their endpoints too.
+    covered, matched, links = set(), set(), set()
+    for part, expected in ((11, 28), (4, 42)):
+        neighbors, _ = boundary(neutral[part])
+        points = neutral[part].vertices
+        near = {key: [j for j, v in enumerate(points) if math.dist(key, v) < 1e-5]
+                for key in groups}
+        adjacent = set()
+        for edge in edges:
+            if all(near[key] for key in edge):
+                covered.add(edge)
+                coords = [tuple(round(v, 6) for v in points[near[key][0]]) for key in edge]
+                if tuple(sorted(coords)) in neighbors:
+                    adjacent.add(edge)
+                for key in edge:
+                    links.update((i, part, j) for i, j in product(groups[key], near[key]))
+        if len(adjacent) != expected:
+            raise ValueError(f"OBJ {part}: expected {expected} adjacent waist edges, found {len(adjacent)}")
+        matched.update(adjacent)
+    if len(edges) != 74 or covered != edges or len(matched) != 70 or len(links) != 88:
+        raise ValueError("Unexpected kas00 waist boundary")
+    return sorted(links)
+
+
+def check_pose(neutral, links, pose, *, joint=30):
     for obj in neutral:
         if (len(neutral[obj].vertices) != len(pose[obj].vertices)
                 or neutral[obj].indices != pose[obj].indices):
             raise ValueError(f"OBJ {obj}: topology changed")
-    distances = [math.dist(pose[30].vertices[i], pose[part].vertices[j]) for i, part, j in links]
+    distances = [math.dist(pose[joint].vertices[i], pose[part].vertices[j]) for i, part, j in links]
     if not all(d < 1e-5 for d in distances):
-        raise ValueError("Neck seam exceeds 1e-5 model units")
+        raise ValueError(f"OBJ {joint} seam exceeds 1e-5 model units")
     return max(distances)
 
 
@@ -101,9 +129,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('neutral', type=Path)
     parser.add_argument('poses', nargs='*', type=Path)
+    parser.add_argument('--torso', action='store_true', help='Check the waist along with the neck')
     args = parser.parse_args()
-    neutral = read_bust(args.neutral)
+    neutral = read_bust(args.neutral, torso=args.torso)
     links = bind_seams(neutral)
+    waist_links = bind_waist(neutral) if args.torso else []
     for path in [args.neutral, *args.poses]:
-        error = check_pose(neutral, links, read_bust(path))
+        pose = read_bust(path, torso=args.torso)
+        error = check_pose(neutral, links, pose)
+        if args.torso:
+            waist = check_pose(neutral, waist_links, pose, joint=44)
+            print(f'{path.name}  waist 70 shared edges, 4 edges measured at their endpoints, max distance {waist:.9g}')
         print(f'{path.name}  head 24 edges  chest 28 edges  max distance {error:.9g}')
