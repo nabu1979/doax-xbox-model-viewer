@@ -10,9 +10,9 @@ from fighting_head_strands import copy_vertices, head_strands
 from doa2u_head import head_glb
 from doa3_object import body_glb
 from joints import inverse_affine
-from model_skeleton import joint
+from fighting_hair import KasumiHair, upper_offsets, upper_pose
 from playback import mirror
-from model_pose import euler, identity, multiply
+from model_pose import identity
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
 from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_ECX
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
@@ -207,25 +207,20 @@ def main(iso):
             print(edition, 'OBJ', oid, label, 'changed', affected, '/', len(changes), 'max', max(changes))
 
 
-def upper_offsets(ultimate, rig):
-    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
-    return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
-
-
-def upper_pose(ultimate, offsets, pose):
-    if ultimate:
-        # The Disc 2 torso export anchors the pelvis. Lift the test actor off the stage.
-        pelvis = identity()
-        pelvis[13] = 1.
-        chest_local, head_local = euler(pose[6:9]), euler(pose[9:12])
-        chest_local[12:15], head_local[12:15] = offsets
-        chest = multiply(chest_local, pelvis)
-        head = multiply(head_local, chest)
-    else:
-        pelvis = joint(identity(), pose[:3], pose[3:6])
-        chest = joint(pelvis, offsets[0], pose[6:9])
-        head = joint(chest, offsets[1], pose[9:12])
-    return chest, head
+def compare_frame(replay, actor, native, actual):
+    vertex_error = state_error = 0.
+    for oid, rows in native.items():
+        assert actual[oid].keys() == replay.targets[oid]
+        for vertex, expected in zip(sorted(replay.targets[oid]), rows, strict=True):
+            vertex_error = max(vertex_error, math.dist(actual[oid][vertex], expected))
+    for chain, links in enumerate(actor.links):
+        raw = replay.cpu.mem_read(replay.states+0x1000*chain, 64*len(links))
+        for i, states in enumerate(links):
+            for j, xyz in enumerate(states):
+                expected = struct.unpack_from('<3f', raw, 64*i+16*j)
+                state_error = max(state_error, math.dist(xyz, expected))
+    assert max(vertex_error, state_error) < 1e-5, (vertex_error, state_error)
+    return vertex_error, state_error
 
 
 def motion_frame(iso, motion, tick, output):
@@ -237,17 +232,22 @@ def motion_frame(iso, motion, tick, output):
     native = Replay(ultimate, rig, model, cat)
     control = Replay(ultimate, rig, model, cat, chest_contacts=False)
     offsets = upper_offsets(ultimate, rig)
-    max_difference = 0.
+    actor = KasumiHair(model, cat, ultimate=ultimate)
+    max_difference = vertex_error = state_error = 0.
     for frame in range(tick+1):
         pose = clip.sample(frame)
         chest, head = upper_pose(ultimate, offsets, pose)
-        primary = native.frame(frame, (chest, head))[native.head]
+        positions = native.frame(frame, (chest, head))
+        errors = compare_frame(native, actor, positions, actor.step((chest, head)))
+        vertex_error, state_error = max(vertex_error, errors[0]), max(state_error, errors[1])
+        primary = positions[native.head]
         other = control.frame(frame, (chest, head))[control.head]
         delta = [math.dist(a, b) for a,b in zip(primary, other, strict=True)]
         max_difference = max(max_difference, max(delta))
     print(edition, 'motion', motion, 'tick', tick, 'of', clip.count,
           'different hair vertices at selected tick', sum(d > 1e-5 for d in delta),
-          '/', len(delta), 'max at tick', max(delta), 'max through tick', max_difference)
+          '/', len(delta), 'max at tick', max(delta), 'max through tick', max_difference,
+          'portable max vertex/state error', vertex_error, state_error)
     if output is not None:
         positions = {vertex: mirror(xyz) for vertex, xyz in zip(sorted(native.targets[native.head]), primary, strict=True)}
         if ultimate:

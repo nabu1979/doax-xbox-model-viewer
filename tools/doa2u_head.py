@@ -7,6 +7,7 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from disc import Disc
+from fighting_hair import sample_hair
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
 from doa3_object import add_object
@@ -144,9 +145,11 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
     return pack(doc)
 
 
-def export(iso, output, *, bust=False, torso=False, motion=None, tick=0):
+def export(iso, output, *, bust=False, torso=False, motion=None, tick=0, hair=False):
     if motion is not None and not (bust or torso):
         raise ValueError("A motion requires a bust or torso")
+    if hair and motion is None:
+        raise ValueError("Hair sampling requires a motion")
     if tick != 0 and motion is None:
         raise ValueError("A tick requires a motion")
     edition, records, archives = catalog_from_iso(iso)
@@ -170,6 +173,8 @@ def export(iso, output, *, bust=False, torso=False, motion=None, tick=0):
             if entry['name'].lower() != 'kas00.' + ext:
                 raise ValueError("Unexpected costume member")
             pair.append(disc.read(entry['offset'], entry['size']))
+        exe = Rig(disc.read(*disc.root[b'doa2.xbe']))
+        hair_positions = None
         angles = chest_angles = (0., 0., 0.)
         if motion is not None:
             item = archives['doa2/datahdd.afs'].get(25)
@@ -178,8 +183,11 @@ def export(iso, output, *, bust=False, torso=False, motion=None, tick=0):
             clip = read_clip(disc.read(item['offset'], item['size']), motion)
             pose = clip.sample(tick)
             chest_angles, angles = pose[6:9], pose[9:12]
-        exe = Rig(disc.read(*disc.root[b'doa2.xbe']))
-        output.write_bytes(head_glb(*pair, exe, bust=bust, torso=torso, angles=angles, chest_angles=chest_angles))
+            if hair:
+                pair = (restore_member(pair[0], companion=False), restore_member(pair[1], companion=True))
+                hair_positions = sample_hair(*pair, exe, clip, tick, ultimate=True)
+        output.write_bytes(head_glb(*pair, exe, bust=bust, torso=torso, angles=angles,
+                                    chest_angles=chest_angles, hair_positions=hair_positions))
 
 
 if __name__ == '__main__':
@@ -191,9 +199,12 @@ if __name__ == '__main__':
     scope.add_argument('--bust', action='store_true', help='Include the chest and CAT neck joint')
     parser.add_argument('--motion', type=int, help='Apply local rotations of a personal MOT slot')
     parser.add_argument('--tick', type=int, help='Zero-based frame in the motion')
+    parser.add_argument('--hair', action='store_true', help='Bake the head strands at the selected motion frame')
     args = parser.parse_args()
+    if args.hair and args.motion is None:
+        parser.error('--hair requires --motion')
     if args.motion is not None and not (args.bust or args.torso):
         parser.error('--motion requires --bust or --torso')
     if args.tick is not None and args.motion is None:
         parser.error('--tick requires --motion')
-    export(args.iso, args.output, bust=args.bust, torso=args.torso, motion=args.motion, tick=args.tick or 0)
+    export(args.iso, args.output, bust=args.bust, torso=args.torso, motion=args.motion, tick=args.tick or 0, hair=args.hair)

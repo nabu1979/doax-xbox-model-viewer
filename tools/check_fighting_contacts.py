@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 from check_fighting_hair import Replay, kasumi_assets, upper_offsets, upper_pose
-from fighting_head_strands import project_contact
+from fighting_hair import project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
 

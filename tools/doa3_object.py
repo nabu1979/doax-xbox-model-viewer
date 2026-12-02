@@ -8,6 +8,7 @@ from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
 from model_format import Mesh
 from disc import Disc
+from fighting_hair import sample_hair
 from rig import Rig
 from doa3_motion import opening_motion, pose_matrices, read_clip
 from doa3_neck import neck_record, neutral_neck, joint_records, bind_matrices, bend_joint
@@ -248,7 +249,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     return pack(doc)
 
 
-def sample_body_pose(disc, members, motion, action, tick):
+def body_clip(disc, members, motion, action, tick):
     def actor_file(index, expected):
         entry = members.get(index)
         if not entry or entry['name'].lower() != expected:
@@ -261,10 +262,12 @@ def sample_body_pose(disc, members, motion, action, tick):
     if action is not None:
         motion, start = opening_motion(actor_file(310, 'kasumi.bin'), action)
     clip = read_clip(actor_file(311, 'kasumi.mot'), motion)
-    return clip.sample(start + tick)
+    return clip, start + tick
 
 
-def export(path, select, row, column, ordinal, destination, *, head=False, bust=False, body=False, motion=None, action=None, tick=0):
+def export(path, select, row, column, ordinal, destination, *, head=False, bust=False, body=False, motion=None, action=None, tick=0, hair=False):
+    if hair and motion is None and action is None:
+        raise ValueError("Hair sampling requires a motion or action")
     edition, records, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError('The object layout requires DOA3 Japan 3.1')
@@ -285,8 +288,13 @@ def export(path, select, row, column, ordinal, destination, *, head=False, bust=
             companion = disc.read(cat['offset'], cat['size'])
             exe = Rig(disc.read(*disc.root[b'default.xbe']))
             if body or posed:
-                pose = sample_body_pose(disc, members, motion, action, tick) if posed else None
-                glb = body_glb(model, variant['stem'], companion, exe, select, pose)
+                pose = hair_positions = None
+                if posed:
+                    clip, frame = body_clip(disc, members, motion, action, tick)
+                    pose = clip.sample(frame)
+                    if hair:
+                        hair_positions = sample_hair(model, companion, exe, clip, frame, ultimate=False)
+                glb = body_glb(model, variant['stem'], companion, exe, select, pose, hair_positions=hair_positions)
             else:
                 glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
         else:
@@ -309,7 +317,10 @@ if __name__ == '__main__':
     mode.add_argument('--motion', type=int, help="Pose the body using a Kasumi MOT slot")
     mode.add_argument('--action', type=int, help="Pose the opening clip of a Kasumi action")
     parser.add_argument('--tick', type=int, help="Ticks since the selected motion or action opening")
+    parser.add_argument('--hair', action='store_true', help='Bake the head strands at the selected motion or action frame')
     args = parser.parse_args()
+    if args.hair and args.motion is None and args.action is None:
+        parser.error('--hair requires --motion or --action')
     if args.tick is not None and args.motion is None and args.action is None:
         parser.error('--tick requires --motion or --action')
-    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust, body=args.body, motion=args.motion, action=args.action, tick=args.tick or 0)
+    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust, body=args.body, motion=args.motion, action=args.action, tick=args.tick or 0, hair=args.hair)

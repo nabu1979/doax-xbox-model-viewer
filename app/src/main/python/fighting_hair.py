@@ -1,0 +1,346 @@
+"""Local vertex update for Kasumi kas00 hair on a flat, still stage in DOA2U and DOA3."""
+from dataclasses import dataclass
+from itertools import groupby
+import math
+import struct
+
+from joints import inverse_affine
+from model_pose import euler, identity, multiply
+from model_skeleton import f32, joint
+from secondary import add, sub, scale, transform
+
+
+def ultimate_length(delta):
+    # Disc 2's 0x282ef0 refines the reciprocal square root before multiplying by the sum.
+    x, y, z = (f32(component*component) for component in delta)
+    squared = f32(f32(z+y)+x)
+    return f32(squared*ultimate_inverse_length(squared))
+
+
+def ultimate_inverse_length(squared):
+    if squared == 0.:
+        return 0.
+    inv = f32(1/f32(math.sqrt(squared)))
+    estimate = f32(squared*inv)
+    estimate = f32(estimate*inv)
+    estimate = f32(estimate*inv)
+    improved = f32(f32(inv*1.5)-f32(estimate*.5))
+    return improved
+
+
+def project_contact(kind, args, point, *, ultimate):
+    """Project a kas00 hair endpoint in bone space. Return the native contact flag too."""
+    if kind == 1:
+        if any(not args[2*i] < v < args[2*i+1] for i,v in enumerate(point)):
+            return point, False
+        radius = f32((args[5]-args[4])*.5)
+        # The game tests the high end first. One chest volume has overlapping end caps.
+        center = []
+        for value, low, high in zip(point[:2], args[:4:2], args[1:4:2]):
+            hi, lo = high-radius, low+radius
+            if ultimate:
+                hi, lo = f32(hi), f32(lo)
+            center.append(hi if value > hi else max(value, lo))
+        center_z = args[4]+radius
+        center.append(f32(center_z) if ultimate else center_z)
+    elif kind == 2:
+        if args[0] != 1.:
+            raise ValueError('Only the kas00 Y-axis capsules are verified')
+        center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
+        radius = args[3]
+    elif kind == 4 and ultimate:
+        radii = args[3:6]
+        local = [f32(f32(v-c)/r) for v,c,r in zip(point, args[:3], radii)]
+        distance = ultimate_length(local)
+        if distance >= 1.:
+            return point, False
+        scale = f32(f32(1.-distance)/distance) if distance else 1.
+        return tuple(f32(v+f32(f32(d*scale)*r)) for v,d,r in zip(point,local,radii)), True
+    else:
+        raise ValueError('Unsupported fighting-game hair contact')
+    delta = [v-c for v,c in zip(point,center)]
+    if ultimate:
+        delta = [f32(v) for v in delta]
+        distance = ultimate_length(delta)
+        if distance >= radius:
+            return point, False
+        scale = f32(f32(radius-distance)/distance) if distance else 1.
+        return tuple(f32(v+f32(d*scale)) for v,d in zip(point,delta)), True
+    # The DOA3 x87 handlers keep Z in ST and spill X, Y and the length to float32.
+    delta[0], delta[1] = f32(delta[0]), f32(delta[1])
+    distance = f32(math.hypot(*delta))
+    if distance >= radius:
+        return point, False
+    if distance == 0.:
+        return point, True
+    scale = (radius-distance)/distance
+    return tuple(v+d*scale for v,d in zip(point,delta)), True
+
+
+def strand_vertices(data, points, copies, links, vertex_count):
+    rings = []
+    for _ in range(links):
+        ring = {}
+        while True:
+            point = struct.unpack_from('<3f', data, points)
+            points += 16
+            if point[0] == 999.:
+                break
+            if not all(map(math.isfinite, point)):
+                raise ValueError('Non-finite hair coordinate')
+            while True:
+                dest, = struct.unpack_from('<I', data, copies)
+                copies += 4
+                if dest == 0xffffffff:
+                    break
+                vertex, remainder = divmod(dest & ~1, 32)
+                if remainder or vertex >= vertex_count:
+                    raise ValueError('Hair vertex outside its rigid stream')
+                ring[vertex] = point
+                if not dest & 1:
+                    break
+        rings.append(ring)
+    return rings
+
+
+@dataclass
+class Strand:
+    length: float
+    gravity: float
+    follow: float
+    damping: float
+    root: tuple
+    bias: tuple
+    decay: float
+    bend: float
+    limit: float
+    contacts: list
+    copies: dict
+
+
+def read_head_strands(model, cat, ultimate):
+    start, end = struct.unpack_from('<2I', cat, 8)
+    if not 0 < start < end <= len(cat):
+        raise ValueError('Invalid secondary section')
+    data = memoryview(cat)[start:end]
+    head = 1 if ultimate else 5
+    for offset in range(0, len(data), 8):
+        kind, p = struct.unpack_from('<2I', data, offset)
+        if kind == 255:
+            return
+        if kind != 1 or data[p+1] != 1:
+            continue
+        count = data[p]
+        if not 1 <= count <= 16 or data[p+2:p+4] != bytes((0, 1)):
+            raise ValueError('Unsupported head chain')
+        contact, = struct.unpack_from('<I', data, p+72)
+        shapes = []
+        while data[contact+1] != 255:
+            bone, typ, *args = struct.unpack_from('<BBxx6f', data, contact)
+            if bone not in (0, 1) or typ not in ((1,2,4) if ultimate else (1,2)):
+                raise ValueError('Unsupported head-chain contact')
+            shapes.append((bone, typ, args))
+            contact += 28
+        # Consecutive contacts on the same bone share one local-space point.
+        groups = [(bone, list(rows)) for bone, rows in groupby(shapes, lambda v:v[0])]
+        sibling, = struct.unpack_from('<I', data, p+96)
+        copies = {}
+        for block, oid in ((p+76, head), (sibling, 0)):
+            resource, positions, destinations = struct.unpack_from('<3I', data, block)
+            if struct.unpack_from('<2H', data, resource) != (0xfffe, oid):
+                raise ValueError('Unexpected hair mesh selector')
+            obj, = struct.unpack_from('<I', model, 40+4*oid)
+            if model[obj:obj+8] != b'OBJ\0\0\0\0\0':
+                raise ValueError('Expected a rigid hair mesh')
+            size, stream = struct.unpack_from('<2I', model, obj+(32 if ultimate else 16))
+            if size > 65536 or stream+32*size > len(model):
+                raise ValueError('Invalid hair vertex stream')
+            copies[oid] = strand_vertices(data, positions, destinations, count, size)
+        a = struct.unpack_from('<16f', data, p+4)
+        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, copies)
+    raise ValueError('Missing end of secondary directory')
+
+
+def vec32(xyz):
+    return tuple(map(f32, xyz))
+
+
+def bone_transform(matrix, xyz, point, ultimate):
+    if not ultimate:
+        return vec32(transform(matrix, xyz, point))
+    # Disc 2 groups the SSE additions differently for points and directions.
+    x, y, z = xyz
+    result = []
+    for i in range(3):
+        a, b, c = f32(x*matrix[i]), f32(y*matrix[4+i]), f32(z*matrix[8+i])
+        value = f32(a+b) + f32(c+matrix[12+i]) if point else a + f32(b+c)
+        result.append(f32(value))
+    return tuple(result)
+
+
+def normalized(v, length, ultimate):
+    if ultimate:
+        x, y, z = (f32(d*d) for d in v)
+        squared = f32(f32(x+y)+z)
+        factor = length*ultimate_inverse_length(squared)
+    else:
+        size = math.hypot(*v)
+        factor = length/size if size else 0.
+    return vec32(scale(v, factor))
+
+
+def constrain(strand, anchor, direction, worlds, inverses, ultimate):
+    end = vec32(add(anchor, direction))
+    for i, (bone, shapes) in enumerate(strand.contacts):
+        local = bone_transform(inverses[bone], end, True, ultimate)
+        changed = False
+        for _, typ, args in shapes:
+            local, hit = project_contact(typ, args, local, ultimate=ultimate)
+            local = vec32(local)
+            changed |= hit
+        if changed or i == len(strand.contacts)-1:
+            end = bone_transform(worlds[bone], local, True, ultimate)
+    length = strand.length
+    if strand.contacts:
+        direction = vec32(sub(end, anchor))
+        if not ultimate:
+            direction = normalized(direction, length, False)
+    x, y, z = direction
+    if ultimate:
+        y = max(-length, min(length, y))
+    floor = f32(.003)
+    if anchor[1]+y < floor:
+        y = min(f32(floor-anchor[1]), length)
+        span = max(0., length*length-y*y)
+        x, _, z = normalized((x if x or z else 1., 0., z), f32(math.sqrt(span)), ultimate)
+    return x, y, z
+
+
+def next_links(strand, last, worlds, inverses, ultimate):
+    anchor = bone_transform(worlds[1], strand.root, True, ultimate)
+    bias = bone_transform(worlds[1], strand.bias, False, ultimate)
+    gravity = strand.gravity*.5
+    updated = []
+    for i in range(len(strand.copies[0])):
+        next_bias = vec32(scale(bias, strand.decay))
+        if not last:
+            shift = (0., 0., 0.)
+            vy = -gravity/(1.-strand.damping) if 0. <= strand.damping < 1. else -gravity
+            velocity = (0., f32(vy), 0.)
+            initial = vec32(add(bias, velocity))
+            prior = updated[-1][1] if i else bias
+            candidate = vec32(add(initial, vec32(scale(sub(prior, initial), strand.bend))))
+        else:
+            old_anchor, old_dir, old_velocity, old_shift = last[i]
+            shift = vec32(sub(old_anchor, anchor))
+            velocity = vec32(scale(vec32(sub(vec32(add(old_velocity, shift)), old_shift)), strand.damping))
+            velocity = (velocity[0], f32(velocity[1]-gravity), velocity[2])
+            prior = updated[-1][1] if i else next_bias
+            if ultimate:
+                accel = vec32(add(velocity, vec32(scale(shift, strand.follow))))
+                accel = vec32(add(bias, accel))
+                bend = vec32(scale(vec32(sub(prior, old_dir)), strand.bend))
+                accel = vec32(add(accel, bend))
+                # Here the SSE instruction sequence accumulates X, then Y, then Z.
+                size = ultimate_length(accel[::-1])
+                if size > strand.limit:
+                    accel = vec32(scale(accel, f32(strand.limit/size)))
+            else:
+                # The x87 update keeps X's follow product and Y's partial sum in registers.
+                sx, sy, sz = scale(shift, strand.follow)
+                bx, by, bz = sub(prior, old_dir)
+                x = f32(bias[0]+(sx+velocity[0]))
+                y = bias[1]+(f32(sy)+velocity[1])
+                z = bias[2]+f32(f32(sz)+velocity[2])
+                accel = vec32((x+f32(bx*strand.bend), y+by*strand.bend, z+f32(f32(bz)*strand.bend)))
+                size = math.hypot(*accel)
+                if size > strand.limit:
+                    x, y, z = scale(accel, strand.limit/size)
+                    accel = (x, y, f32(z))
+            candidate = vec32(add(old_dir, accel))
+        direction = normalized(candidate, strand.length, ultimate)
+        direction = constrain(strand, anchor, direction, worlds, inverses, ultimate)
+        updated.append((anchor, direction, velocity, shift))
+        anchor = vec32(add(anchor, direction))
+        bias = next_bias
+    return updated
+
+
+def vertex_frames(root, links, inverse, ultimate):
+    directions = [bone_transform(inverse, state[1], False, ultimate) for state in links]
+    origin = root
+    for i, direction in enumerate(directions):
+        origin = vec32(add(origin, direction))
+        tangent = vec32(add(direction, directions[i+1])) if i+1 < len(links) else direction
+        if ultimate:
+            y = normalized(tangent, -1., True)
+            z = normalized((0., -y[2], y[1]), 1., True)
+            x = (f32(f32(y[1]*z[2])-f32(y[2]*z[1])), f32(-y[0]*z[2]), f32(y[0]*z[1]))
+        else:
+            # DOA3 truncates two atan2 angles to 16-bit turns before rotating each ring.
+            tx, ty, tz = tangent
+            units, radians = f32(65536/math.tau), f32(math.tau/65536)
+            pitch = (32768-int(-units*math.atan2(tz, ty)))*radians
+            roll = int(units*math.atan2(tx, math.hypot(ty, tz)))*radians
+            sx, cx, sz, cz = map(f32, (math.sin(pitch), math.cos(pitch), math.sin(roll), math.cos(roll)))
+            x, y, z = (cz, f32(sz*cx), f32(sz*sx)), (-sz, f32(cz*cx), f32(cz*sx)), (0., -sx, cx)
+        yield (*x, 0., *y, 0., *z, 0., *origin, 1.)
+
+
+class KasumiHair:
+    """One independent history per actor and clip; the first step initializes all chains."""
+    def __init__(self, model, cat, *, ultimate):
+        self.ultimate = ultimate
+        self.head = 1 if ultimate else 5
+        self.strands = list(read_head_strands(model, cat, ultimate))
+        if len(self.strands) != (13 if ultimate else 16):
+            raise ValueError('Expected the verified Kasumi kas00 head chains')
+        self.links = [None]*len(self.strands)
+
+    def step(self, worlds, *, emit_vertices=True):
+        inverses = [vec32(inverse_affine(m)) for m in worlds]
+        worlds = [vec32(m) for m in worlds]
+        self.links = [next_links(s, prev, worlds, inverses, self.ultimate)
+                      for s,prev in zip(self.strands, self.links)]
+        if not emit_vertices:
+            return
+        positions = {self.head: {}, 0: {}}
+        for strand, links in zip(self.strands, self.links):
+            for i, matrix in enumerate(vertex_frames(strand.root, links, inverses[1], self.ultimate)):
+                for oid, rings in strand.copies.items():
+                    for vertex, point in rings[i].items():
+                        positions[oid][vertex] = bone_transform(matrix, point, True, self.ultimate)
+        return positions
+
+
+def upper_offsets(ultimate, rig):
+    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
+    return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
+
+
+def upper_pose(ultimate, offsets, pose):
+    if ultimate:
+        # The Disc 2 torso export anchors the pelvis. Lift the test actor off the stage.
+        pelvis = identity()
+        pelvis[13] = 1.
+        chest_local, head_local = euler(pose[6:9]), euler(pose[9:12])
+        chest_local[12:15], head_local[12:15] = offsets
+        chest = multiply(chest_local, pelvis)
+        head = multiply(head_local, chest)
+    else:
+        pelvis = joint(identity(), pose[:3], pose[3:6])
+        chest = joint(pelvis, offsets[0], pose[6:9])
+        head = joint(chest, offsets[1], pose[9:12])
+    return chest, head
+
+
+def sample_hair(model, cat, rig, clip, tick, *, ultimate):
+    """Return the posed primary head vertices in glTF space after replay from frame zero."""
+    if not 0 <= tick < clip.count:
+        raise ValueError(f'Frame must be in 0..{clip.count-1}')
+    actor = KasumiHair(model, cat, ultimate=ultimate)
+    offsets = upper_offsets(ultimate, rig)
+    for frame in range(tick+1):
+        worlds = upper_pose(ultimate, offsets, clip.sample(frame))
+        positions = actor.step(worlds, emit_vertices=frame == tick)
+    return {vertex: (x, y, -z) for vertex, (x,y,z) in positions[actor.head].items()}
