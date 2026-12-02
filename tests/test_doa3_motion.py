@@ -24,6 +24,12 @@ def action_bank(first, second):
 
 
 class FightingMotionTest(unittest.TestCase):
+    def test_disc2_rounds_interpolation_before_converting_a_rotation_to_integer_units(self):
+        from doa2u_pose import motion_angle
+        track = key(23741, 7, 1) + key(23832)
+        self.assertEqual(motion_angle(scalar_track(track, ultimate=True)[0].sample(4)), 24816)
+        self.assertEqual(motion_angle(scalar_track(track)[0].sample(4)), 24817)
+
     def test_all_four_interpolations_with_signed_values(self):
         # Move from -1 to +1 in four ticks. Compare with the midpoint of
         # each polynomial, including a signed 24-bit tangent at either end.

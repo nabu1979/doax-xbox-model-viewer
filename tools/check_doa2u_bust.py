@@ -18,7 +18,7 @@ class Geometry:
     indices: tuple
 
 
-def read_bust(path, *, torso=False):
+def read_geometry(path):
     model = Glb(path.read_bytes())
     meshes = {}
 
@@ -39,6 +39,11 @@ def read_bust(path, *, torso=False):
 
     for node in model.doc['scenes'][model.doc['scene']]['nodes']:
         visit(node, identity())
+    return meshes
+
+
+def read_bust(path, *, torso=False):
+    meshes = read_geometry(path)
     expected = {1, 2, 3, 11, 30} | ({4, 44} if torso else set())
     if set(meshes) != expected:
         raise ValueError("Expected a kas00 bust with head, eyes, chest and neck")

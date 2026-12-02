@@ -10,6 +10,16 @@ from check_doa2u_bust import Geometry, check_pose
 
 
 class UltimateHeadTest(unittest.TestCase):
+    def test_full_body_seam_check_detects_an_open_joint_with_unchanged_topology(self):
+        from check_doa2u_body_seams import check
+        edge = Geometry([(0., 0., 0.), (1., 0., 0.)], ())
+        guard = {21: edge, 23: edge}
+        links = {(21, 23): [(0, 0), (1, 1)]}
+        self.assertEqual(check(guard, links, guard), 0.)
+        moved = Geometry([(0., .001, 0.), edge.vertices[1]], ())
+        with self.assertRaisesRegex(ValueError, "OBJ 21 and 23"):
+            check(guard, links, {21: edge, 23: moved})
+
     def test_resource_word_order_and_partial_tail(self):
         seed = 5489
         # The first two outputs of the standard single-seed MT19937 vector.
