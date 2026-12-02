@@ -65,3 +65,7 @@ python tools/doa3_object.py DOA3.iso kasumi-head.glb --select 5 --row 0 --column
 ```sh
 python tools/check_doa3_costumes.py DOA3.iso
 ```
+
+DOA2 Ultimate Disc 2でも、かすみを両プレイヤー側に指定して原作の `0x11e570` を実行した。20行×4列の80枠を両側で調べた計160回すべてでIDが一致し、重複を除くと77種類だった。この検査は選択表を照合するもので、DVDとHDDで名前が重複する資産の読み込み先は検証していない。[Disc 2の照合](../../tools/check_doa2u_costumes.py)
+
+機内モードのAndroidエミュレーターでは、衣装選択のキャンセルと読み込み失敗からの復帰も検査した。登録済みのDOA3検証用ISOを使い、テスト側で選択肢に欠損衣装を1着追加した。表示を試みた後、元の衣装、モーション、停止フレーム、回転・パン・ズーム後のカメラ位置が保たれ、GLB保存を再度選べた。
