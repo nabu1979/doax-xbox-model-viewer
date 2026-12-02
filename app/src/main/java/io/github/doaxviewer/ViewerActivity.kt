@@ -15,6 +15,9 @@ import android.widget.*
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.google.android.filament.ColorGrading
+import com.google.android.filament.Colors
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
@@ -37,6 +40,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var camera: Manipulator
     private lateinit var initialCamera: Bookmark
     private lateinit var panel: LinearLayout
+    private lateinit var grading: ColorGrading
     private lateinit var floor: StudioFloor
     private val baseTransform = FloatArray(16)
     private val orbitTransform = FloatArray(16)
@@ -116,7 +120,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var saving = false
     private var revision = 0
     private var clock = 0L
-    private var clockTick = 0
+    private lateinit var timeline: MotionTimeline
+    private val playPrefs by lazy { getSharedPreferences("playback", MODE_PRIVATE) }
+    private var atEnd = false
     private var renderFrames = 0
     private var lastRender = 0L
 
@@ -177,7 +183,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         styleButton(outfitPicker)
         selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
         controls.addView(selection)
-        this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback)
+        this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback, ::playOptions)
         controls.addView(this.controls)
         val buttons = LinearLayout(this)
         source = Button(this).apply {
@@ -220,7 +226,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         viewer = ModelViewer(surface, manipulator = camera)
         viewer.view.setShadowType(ShadowType.VSM)
         viewer.cameraFocalLength = 33.5f
-        viewer.view.isPostProcessingEnabled = false
+        // gltfio decodes baseColor textures to linear light. Encode the lit result for the SDR display.
+        grading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(viewer.engine)
+        viewer.view.colorGrading = grading
+        viewer.view.isPostProcessingEnabled = true
         floor = StudioFloor(this, viewer.engine, viewer.scene)
         floor.setGrid(grid)
         applyBackground()
@@ -282,7 +291,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         window.decorView.systemUiVisibility = if (backdrop == Backdrop.LIGHT) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
         viewer.renderer.clearOptions = Renderer.ClearOptions().apply {
             clear = true
-            clearColor = floatArrayOf(Color.red(color)/255f, Color.green(color)/255f, Color.blue(color)/255f, 1f)
+            val srgb = floatArrayOf(Color.red(color)/255f, Color.green(color)/255f, Color.blue(color)/255f)
+            val linear = Colors.toLinear(Colors.Conversion.ACCURATE, srgb)
+            clearColor = floatArrayOf(linear[0], linear[1], linear[2], 1f)
         }
         applyFinish()
     }
@@ -300,8 +311,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             rm.setCastShadows(instance, !wire)
             rm.setReceiveShadows(instance, false)
             if (wire) {
-                val ink = if (backdrop == Backdrop.DARK) 0.9f else 0.035f
-                rm.getMaterialInstanceAt(instance, 0).setParameter("baseColorFactor", ink, ink, ink, 1f)
+                rm.getMaterialInstanceAt(instance, 0).setParameter("baseColorFactor", 1f, 1f, 1f, 1f)
             } else {
                 for (primitive in 0 until rm.getPrimitiveCount(instance)) {
                     val material = rm.getMaterialInstanceAt(instance, primitive)
@@ -479,9 +489,31 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun seekTo(tick: Int) {
         freeze()
+        atEnd = false
         requestedTick = tick
         dispatchPose()
         updateSave()
+    }
+
+    private fun playOptions() {
+        val keys = listOf("loop", "continuous", "slow")
+        val checked = keys.map { playPrefs.getBoolean(it, it == "loop") }.toBooleanArray()
+        AlertDialog.Builder(this).setTitle("再生設定")
+            .setMultiChoiceItems(arrayOf("ループ再生", "連続再生", "スロー再生（0.5倍）"), checked) { _, index, value ->
+                playPrefs.edit().putBoolean(keys[index], value).apply()
+                atEnd = false
+                if (playing) startClock(false)
+            }.setPositiveButton("閉じる", null).show()
+    }
+
+    private fun startClock(restart: Boolean) {
+        val continuous = playPrefs.getBoolean("continuous", false)
+        val current = if (restart && continuous) controls.motions.first() else controls.motion!!
+        timeline = MotionTimeline(controls.motions, current, if (restart) 0 else displayedTick,
+            continuous, playPrefs.getBoolean("loop", true), playPrefs.getBoolean("slow", false))
+        revision++
+        clock = System.nanoTime()
+        atEnd = false
     }
 
     private fun togglePlayback() {
@@ -490,16 +522,15 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         } else {
             if (displayedSlot != controls.motion?.slot || displayedTick != requestedTick) return
             playing = true
-            clockTick = displayedTick
-            clock = System.nanoTime()
+            startClock(atEnd)
             controls.playing(true)
         }
         updateSave()
     }
 
-    private fun dispatchPose() {
+    private fun dispatchPose(motion: Motion? = controls.motion) {
         val session = playback ?: return
-        val motion = controls.motion ?: return
+        if (motion == null) return
         val tick = requestedTick
         if (poseBusy || (motion.slot == displayedSlot && tick == displayedTick)) return
         poseBusy = true
@@ -516,6 +547,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     placeBones(bytes)
                     displayedSlot = motion.slot
                     displayedTick = tick
+                    controls.showClip(motion)
                     controls.showFrame(tick)
                     refreshView()
                 }.onFailure {
@@ -618,6 +650,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     displayedSlot = loaded.slot
                     displayedTick = loaded.tick
                     requestedTick = loaded.tick
+                    atEnd = false
                     playback = loaded.session
                     val rows = loaded.info.getJSONArray("outfits")
                     wardrobe = (0 until rows.length()).map { i ->
@@ -677,10 +710,18 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onPause() { if (playing) freeze(); Choreographer.getInstance().removeFrameCallback(this); super.onPause() }
     override fun doFrame(time: Long) {
         if (playing) {
-            val count = controls.motion!!.frames
-            requestedTick = ((clockTick + (time-clock).coerceAtLeast(0L)*60/1_000_000_000) % count).toInt()
+            val next = timeline.position(time - clock)
+            requestedTick = next.tick
+            if (next.ended && displayedSlot == next.motion.slot && displayedTick == next.tick) {
+                freeze()
+                atEnd = true
+                updateSave()
+            } else {
+                dispatchPose(next.motion)
+            }
+        } else if (requestedTick >= 0) {
+            dispatchPose()
         }
-        if (requestedTick >= 0) dispatchPose()
         if (viewer.asset != null && time - lastRender >= 30_000_000L) {
             if (viewer.progress < 1f) refreshView()
             if (rotating) {
@@ -700,7 +741,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         ++generation
         worker.shutdown()
         if (isFinishing) { pendingSave?.delete(); pendingImage?.delete() }
-        if (surface.isAttachedToWindow) floor.close()
+        if (surface.isAttachedToWindow) {
+            floor.close()
+            viewer.view.colorGrading = null
+            viewer.engine.destroyColorGrading(grading)
+        }
         super.onDestroy()
     }
 }

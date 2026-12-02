@@ -15,7 +15,9 @@ class Disc:
             self.length = os.lseek(fd, 0, os.SEEK_END)
         except OSError as error:
             raise ValueError("端末内に保存した、範囲読み取り可能なISOを選んでください。") from error
-        self.root = self._root_files()
+        self.base, self.directory = self._partition()
+        self._root = self._directory(*self.directory)
+        self.root = {name: (offset, size) for name, offset, size, folder in self._root if not folder}
 
     def read(self, offset, size):
         if offset < 0 or size < 0 or offset + size > self.length or size > 32 << 20:
@@ -28,7 +30,7 @@ class Disc:
             data.extend(part)
         return bytes(data)
 
-    def _root_files(self):
+    def _partition(self):
         for base in (0, 0x18300000, 0x0FD90000, 0x02080000):
             offset = base + 32 * SECTOR
             if offset + SECTOR <= self.length:
@@ -38,25 +40,64 @@ class Disc:
         else:
             raise ValueError("Xboxのゲームパーティションが見つかりません。")
         sector, length = struct.unpack_from("<II", header, 20)
+        return base, (base + sector * SECTOR, length)
+
+    def _directory(self, offset, length):
         if not 14 <= length <= 2 << 20:
-            raise ValueError("ISOのルートディレクトリ長が不正です。")
-        directory = self.read(base + sector * SECTOR, length)
-        result, seen, pending = {}, set(), [0]
+            raise ValueError("ISOのディレクトリ長が不正です。")
+        directory = self.read(offset, length)
+        result, seen, names, pending = [], set(), set(), [0]
         while pending:
             p = pending.pop()
             if p in seen or p + 14 > length:
                 raise ValueError("ISOのディレクトリ索引が不正です。")
             seen.add(p)
             left, right, sector, size, flags, n = struct.unpack_from("<HHIIBB", directory, p)
-            if not n or p + 14 + n > length:
+            name = directory[p+14:p+14+n].lower()
+            if not n or len(name) != n or name in (b".", b"..") or any(c in name for c in (b"/", b"\\", b"\0")):
                 raise ValueError("ISOのファイル名が不正です。")
-            if not flags & 16:
-                name = directory[p+14:p+14+n].lower()
-                if name in result:
-                    raise ValueError("ISOにファイル名の重複があります。")
-                result[name] = base + sector * SECTOR, size
+            if name in names:
+                raise ValueError("ISOにファイル名の重複があります。")
+            names.add(name)
+            start = self.base + sector * SECTOR
+            if start + size > self.length:
+                raise ValueError("ISO内のファイル範囲が不正です。")
+            result.append((name, start, size, bool(flags & 16)))
             pending.extend(k*4 for k in (left, right) if k)
         return result
+
+    def files(self):
+        """Yield paths and extents while reading directory indexes only."""
+        pending = [(b"", self._root)]
+        seen = {self.directory[0]}
+        while pending:
+            prefix, entries = pending.pop()
+            for name, offset, size, folder in entries:
+                path = prefix + name
+                if not folder:
+                    yield path, offset, size
+                elif size:
+                    if offset in seen or len(seen) >= 65536 or len(path) > 4096:
+                        raise ValueError("ISOのサブディレクトリ索引が不正です。")
+                    seen.add(offset)
+                    pending.append((path+b"/", self._directory(offset, size)))
+
+    def identity(self):
+        """Read the XBE certificate and digest without executing the game."""
+        blob = self.read(*self.root.get(b"default.xbe", (0, 0)))
+        if len(blob) < 0x11c or blob[:4] != b"XBEH":
+            raise ValueError("default.xbe が不正です。")
+        base, headers = struct.unpack_from("<II", blob, 0x104)
+        cert = struct.unpack_from("<I", blob, 0x118)[0] - base
+        if not 0x11c <= cert <= min(headers, len(blob)) - 0xb0:
+            raise ValueError("XBE証明書が範囲外です。")
+        cert_size, _, title_id = struct.unpack_from("<3I", blob, cert)
+        if not 0xb0 <= cert_size <= min(headers, len(blob)) - cert:
+            raise ValueError("XBE証明書のサイズが不正です。")
+        title = blob[cert+12:cert+92].decode("utf-16-le").split(chr(0), 1)[0]
+        region, _, disc, version = struct.unpack_from("<4I", blob, cert+0xa0)
+        return dict(title=title, title_id=f"{title_id:08X}", region=region, disc=disc,
+                    version=version, sha256=hashlib.sha256(blob).hexdigest())
 
     def executable(self):
         blob = self.read(*self.root.get(b"default.xbe", (0, 0)))

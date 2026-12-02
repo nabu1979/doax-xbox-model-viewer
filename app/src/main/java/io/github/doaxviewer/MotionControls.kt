@@ -5,17 +5,14 @@ import android.view.View
 import android.widget.*
 import org.json.JSONObject
 
-data class Motion(val slot: Int, val frames: Int) {
-    override fun toString() = "モーション %03d".format(slot)
-}
-
 class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (Int) -> Unit,
-                     val toggle: () -> Unit) : LinearLayout(context) {
+                     val toggle: () -> Unit, options: () -> Unit) : LinearLayout(context) {
     private val picker = Spinner(context)
     private val play = ImageButton(context)
     private val bar = SeekBar(context)
     private val counter = TextView(context)
-    private var motions = emptyList<Motion>()
+    var motions = emptyList<Motion>()
+        private set
     var motion: Motion? = null
         private set
 
@@ -32,6 +29,14 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         play.setPadding(dp(8), dp(4), dp(8), dp(4))
         play.setOnClickListener { toggle() }
         top.addView(play, LayoutParams(dp(48), dp(CONTROL_HEIGHT_DP)))
+        top.addView(ImageButton(context).apply {
+            contentDescription = "再生設定"
+            setImageResource(android.R.drawable.ic_menu_preferences)
+            setColorFilter(android.graphics.Color.WHITE)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            fill(0xff32393c.toInt())
+            setOnClickListener { options() }
+        }, LayoutParams(dp(44), dp(CONTROL_HEIGHT_DP)).apply { leftMargin = dp(4) })
         addView(top)
         val bottom = LinearLayout(context)
         bottom.gravity = android.view.Gravity.CENTER_VERTICAL
@@ -43,6 +48,7 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position != picker.selectedItemPosition) return
                 val next = motions.getOrNull(position) ?: return
                 if (motion != next) { activate(next); select(next) }
             }
@@ -77,6 +83,12 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         motion = next
         bar.max = next.frames - 1
     }
+    fun showClip(next: Motion) {
+        if (motion == next) return
+        activate(next)
+        picker.setSelection(motions.indexOf(next), false)
+    }
+
     fun playing(value: Boolean) {
         play.setImageResource(if (value) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
         play.contentDescription = if (value) "一時停止" else "再生"
