@@ -29,10 +29,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var source: Button
     private lateinit var save: Button
     private lateinit var picker: Spinner
+    private lateinit var outfitPicker: Button
+    private var wardrobe = emptyList<Outfit>()
+    private var outfitId = -1
     private lateinit var status: TextView
     private val keys = listOf("hitomi", "ayane", "kasumi", "tina", "helena", "leifang", "lisa", "christie")
-    private val labels = listOf("ヒトミ · Aries", "あやね · Nymph", "かすみ · Cyclamen", "ティナ · Sirius",
-        "エレナ · Panache", "レイファン · Robin", "リサ · Brigit", "クリスティ · Lapis lazuli")
+    private val labels = listOf("ヒトミ", "あやね", "かすみ", "ティナ", "エレナ", "レイファン", "リサ", "クリスティ")
     private var iso: Uri? = null
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
@@ -59,6 +61,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         super.onCreate(state)
         Utils.init()
         selected = state?.getInt("selected") ?: 0
+        outfitId = state?.getInt("outfit", -1) ?: -1
         iso = state?.getString("iso")?.let(Uri::parse)
         pendingSave = state?.getString("pending")?.let { File(cacheDir, it) }
         val layout = LinearLayout(this).apply {
@@ -69,10 +72,30 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(6),dp(16),dp(8)) }
         picker = Spinner(this).apply {
             adapter = ArrayAdapter(this@ViewerActivity, android.R.layout.simple_spinner_dropdown_item, labels)
-            contentDescription = "キャラクターと衣装"
+            contentDescription = "キャラクター"
             setSelection(selected)
         }
-        controls.addView(picker)
+        val selection = LinearLayout(this).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+        }
+        selection.addView(picker, LinearLayout.LayoutParams(0, -2, 0.40f))
+        outfitPicker = Button(this).apply {
+            text = "衣装を選ぶ"
+            isEnabled = false
+            isAllCaps = false
+            setOnClickListener {
+                if (playing) freeze()
+                chooseOutfit(this@ViewerActivity, wardrobe, outfitId) { next ->
+                    if (next != outfitId) {
+                        outfitId = next
+                        iso?.let { load(it, displayedSlot, displayedTick) }
+                    }
+                }
+            }
+        }
+        selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
+        controls.addView(selection)
         this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback)
         controls.addView(this.controls)
         val buttons = LinearLayout(this)
@@ -108,7 +131,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (position != selected) { selected = position; iso?.let { load(it) } }
+                if (position != selected) {
+                    selected = position
+                    outfitId = -1
+                    wardrobe = emptyList()
+                    iso?.let { load(it) }
+                }
             }
         }
         iso?.let { load(it, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0) }
@@ -129,6 +157,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val slot = displayedSlot
         val tick = displayedTick
         val key = keys[selected]
+        val savedOutfit = outfitId
         val version = generation
         saving = true
         save.isEnabled = false
@@ -148,7 +177,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "model/gltf-binary"
-                        putExtra(Intent.EXTRA_TITLE, "%s-m%03d-f%04d.glb".format(key, slot, tick+1))
+                        putExtra(Intent.EXTRA_TITLE, "%s-w%03d-m%03d-f%04d.glb".format(key, savedOutfit, slot, tick+1))
                     }, 2)
                 }.onFailure {
                     file?.delete()
@@ -303,6 +332,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         save.isEnabled = false
         source.isEnabled = false
         picker.isEnabled = false
+        outfitPicker.isEnabled = false
+        val requestedOutfit = outfitId
         controls.visibility = View.GONE
         viewer.destroyModel()
         status.text = labels[selected] + " をISOから変換中…"
@@ -313,7 +344,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 }
                 val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: error("ISOを開けません。")
                 val session = descriptor.use {
-                    Python.getInstance().getModule("playback").callAttr("Playback", it.fd, key)
+                    Python.getInstance().getModule("playback").callAttr("Playback", it.fd, key, requestedOutfit)
                 }
                 val initial = JSONObject(session.callAttr("info").toString())
                 val slot = if (savedSlot >= 0) savedSlot else initial.getInt("slot")
@@ -351,12 +382,23 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     displayedTick = loaded.tick
                     requestedTick = loaded.tick
                     playback = loaded.session
+                    val rows = loaded.info.getJSONArray("outfits")
+                    wardrobe = (0 until rows.length()).map { i ->
+                        val row = rows.getJSONArray(i)
+                        Outfit(row.getInt(0), row.getString(1))
+                    }
+                    outfitId = loaded.info.getInt("outfit")
+                    val outfit = wardrobe.first { it.id == outfitId }
+                    outfitPicker.text = "衣装 · ${outfit.title}"
+                    outfitPicker.isEnabled = true
                     controls.bind(loaded.info, loaded.slot, loaded.tick)
                     refreshView()
                     updateSave()
                     status.text = "ドラッグで回転 · ピンチでズーム"
                 }.onFailure {
                     viewer.destroyModel()
+                    outfitPicker.isEnabled = wardrobe.isNotEmpty()
+                    outfitPicker.text = "衣装を選ぶ"
                     status.text = it.localizedMessage ?: "読み込みに失敗しました。"
                 }
             }
@@ -366,6 +408,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putInt("selected", selected)
+        out.putInt("outfit", outfitId)
         out.putString("iso", iso?.toString())
         out.putString("pending", pendingSave?.name)
         out.putInt("slot", if (playback != null) displayedSlot else -1)

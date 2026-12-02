@@ -9,6 +9,7 @@ from disc import Disc
 from joints import bend
 import model_format as mf
 from rig import Rig
+from wardrobe import suits
 import texture_rip as tr
 
 class Document:
@@ -61,6 +62,23 @@ def apply(matrix_list, weights, xyz, point):
     return (result[0], result[1], -result[2])
 
 
+def draw_palette(rig, model, draw, mesh):
+    obj = struct.unpack_from('<I', model, 40+draw["object"]*4)[0]
+    count = 1+struct.unpack_from('<I', model, obj+4)[0]
+    p = rig.pos(0x33f988+16*draw["palette"])
+    record = rig.data[p:p+16]
+    used = min(count, record[0], record.count(0xff, 1))
+    ops = mf.palette_operations(record, used)
+    weights = mesh.weights
+    if used < count:
+        # Two costume layouts have a fourth weight but only three complete
+        # matrices. Accept the unused tail only at float32 rounding precision.
+        if any(sum(w[used:]) > 1e-6 for w in weights):
+            raise ValueError("Missing matrix for a nonzero vertex weight")
+        weights = [tuple(v/sum(w[:used]) for v in w[:used]) + (0.,)*(4-used) for w in weights]
+    return ops, weights
+
+
 def add_part(doc, label, model, draws, rig, offsets, world):
     mats = {}
     for draw in draws:
@@ -70,11 +88,7 @@ def add_part(doc, label, model, draws, rig, offsets, world):
             ops = [(draw["bone"], [])]
             weights = [(1.,)]*len(mesh.positions)
         else:
-            obj = struct.unpack_from('<I',model,40+oid*4)[0]
-            count = 1+struct.unpack_from('<I',model,obj+4)[0]
-            p = rig.pos(0x33f988+16*draw["palette"])
-            ops = mf.palette_operations(rig.data[p:p+16], count)
-            weights = mesh.weights
+            ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
         pos = [apply(matrices,w,v,True) for v,w in zip(mesh.positions,weights)]
         normals = [apply(matrices,w,v,False) for v,w in zip(mesh.normals,weights)]
@@ -104,22 +118,43 @@ def emit_mesh(doc, label, oid, mesh, attrs, mats, skin=None):
 
 def add_materials(doc, label, model, mats):
     j = doc.json
-    for i,(_,tex,pix,pal,error) in enumerate(tr.texture_payloads(model,True)):
-        if i not in mats:
-            continue
-        if error:
-            raise ValueError(error)
-        rgba = tr.decode(tex,pix,pal)
+    payloads = list(tr.texture_payloads(model,True))
+    decoded = {}
+    def pixels(index):
+        if index not in decoded:
+            _,tex,pix,pal,error = payloads[index]
+            if error:
+                raise ValueError(error)
+            decoded[index] = tex,tr.decode(tex,pix,pal)
+        return decoded[index]
+
+    # Keep image order identical to the existing one-stage exports.
+    for key in sorted(mats, key=lambda k: k if isinstance(k,tuple) else (k,-1)):
+        i = key[0] if isinstance(key,tuple) else key
+        tex,rgba = pixels(i)
+        if isinstance(key,tuple):
+            # A view-dependent environment lookup has no direct glTF equivalent.
+            # Bake its average alpha-weighted reflection into the textured color.
+            _, env = pixels(key[1])
+            alpha = env[3::4]
+            denominator = 255*len(alpha)
+            retained = denominator-sum(alpha)
+            merged = bytearray(rgba)
+            for channel in range(3):
+                light = sum(a*v for a,v in zip(alpha,env[channel::4]))
+                lut = bytes(round((v*retained+light)/denominator) for v in range(256))
+                merged[channel::4] = rgba[channel::4].translate(lut)
+            rgba = bytes(merged)
         png = tr.png(tex.width,tex.height,rgba)
         doc.binary.extend(bytes(-len(doc.binary)%4))
         view = len(j['bufferViews'])
         j['bufferViews'].append(dict(buffer=0,byteOffset=len(doc.binary),byteLength=len(png)))
         doc.binary.extend(png)
         index = len(j['images'])
-        name = f'{label}_{i}'
+        name = f'{label}_{i}' if key == i else f'{label}_{i}_env{key[1]}'
         j['images'].append(dict(name=name,bufferView=view,mimeType='image/png'))
         j['textures'].append(dict(source=index))
-        j['materials'][mats[i]] = dict(name=name,doubleSided=True,
+        j['materials'][mats[key]] = dict(name=name,doubleSided=True,
             alphaMode='BLEND' if min(rgba[3::4])<255 else 'OPAQUE',
             pbrMetallicRoughness=dict(baseColorTexture=dict(index=index),metallicFactor=0,roughnessFactor=1))
 
@@ -151,13 +186,28 @@ def pack(doc):
             struct.pack('<I4s',len(binary),b'BIN\0')+binary)
 
 
-def read_character(fd, key):
+def read_character(fd, key, outfit_id=-1):
     disc = Disc(fd)
     exe = disc.executable()
     c = roster()[key]
+    catalog = suits(exe, c["cid"])
+    if outfit_id < 0:
+        outfit_id = next(i for i, row in catalog.items() if row['model'] == c['suit'])
+    if outfit_id not in catalog:
+        raise ValueError("このキャラクターに登録されていない衣装です。")
+    outfit = catalog[outfit_id]
+    expected = list(c["files"])
+    if outfit['model'] != c['suit']:
+        import characters
+        manifest = json.loads(pkgutil.get_data("characters", "outfit_hashes.json"))
+        for position, ordinal in ((2, outfit['model']), (3, outfit['cat'])):
+            size, digest = manifest[str(ordinal)]
+            expected[position] = dict(bytes=size, sha256=digest, name=f"datahdd.afs #{ordinal}")
     archives = [b'datadvd.afs']*2 + [b'datahdd.afs']*2 + [b'datadvd.afs']
-    ordinals = [c["body"],c["body"]+1,c["suit"],c["suit"]+1,c["motion"]]
-    assets = [disc.member(ar,n,expected) for ar,n,expected in zip(archives,ordinals,c["files"])]
+    ordinals = [c["body"],c["body"]+1,outfit["model"],outfit["cat"],c["motion"]]
+    assets = [disc.member(ar,n,entry) for ar,n,entry in zip(archives,ordinals,expected)]
+    c = dict(c, suit=outfit["model"], title=outfit["title"], outfit_id=outfit_id,
+             outfits=[(i,row['title']) for i,row in catalog.items()])
     return exe, c, assets
 
 

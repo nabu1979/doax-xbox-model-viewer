@@ -4,7 +4,7 @@ import struct
 from pathlib import Path
 
 import model_format as mf
-from exporter import Document, add_materials, convert, emit_mesh, pack, read_character
+from exporter import Document, add_materials, convert, draw_palette, emit_mesh, pack, read_character
 from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
@@ -78,8 +78,8 @@ def joint_meshes(cat):
 
 
 class Playback:
-    def __init__(self, fd, key):
-        self.exe, self.char, self.assets = read_character(fd, key)
+    def __init__(self, fd, key, outfit_id=-1):
+        self.exe, self.char, self.assets = read_character(fd, key, outfit_id)
         self.rig = Rig(self.exe)
         self.prepared = self.rig.prepare(self.char)
         self.catalog = clip_catalog(self.assets[-1])
@@ -88,7 +88,7 @@ class Playback:
         self.fit = None
 
     def info(self):
-        return json.dumps(dict(clips=list(self.catalog.items()), slot=self.char['slot'],
+        return json.dumps(dict(outfits=self.char["outfits"], outfit=self.char["outfit_id"], clips=list(self.catalog.items()), slot=self.char['slot'],
                                tick=self.char['tick'], fit=self.fit, joints=len(self.recipes)))
 
     def recipe(self, key):
@@ -129,13 +129,9 @@ class Playback:
             ids = [(rigid,0,0,0)]*len(mesh.positions)
             weights = [(1.,0.,0.,0.)]*len(ids)
         else:
-            obj = struct.unpack_from('<I', model, 40+oid*4)[0]
-            n = 1+struct.unpack_from('<I', model, obj+4)[0]
-            p = self.rig.pos(0x33f988+16*draw['palette'])
-            ops = mf.palette_operations(self.exe[p:p+16], n)
+            ops, weights = draw_palette(self.rig,model,draw,mesh)
             indices = [self.recipe(('palette',bone,tuple(map(tuple,translations)))) for bone,translations in ops]
             ids = [tuple(indices+[0]*(4-len(indices)))]*len(mesh.positions)
-            weights = mesh.weights
         pos, normals = list(mesh.positions), list(mesh.normals)
         if joint:
             for vertex, (p, n, step) in joint.items():

@@ -27,58 +27,102 @@ def read_mesh(data, index):
     weights, blocks = unpack(data, offset + 4, 'II')
     if weights > 3 or blocks != 4:
         raise ValueError('Unsupported vertex layout')
-    vertices, vertex_data, indices, index_data = unpack(data, offset + 32, '4I')
-    stride = 32 + 4 * weights
-    if not vertices or vertices * stride > len(data) - vertex_data:
-        raise ValueError('Invalid vertex span')
-    all_indices = unpack(data, index_data, f'{indices}H')
-    if any(i >= vertices for i in all_indices):
-        raise ValueError('Vertex index outside buffer')
-    positions, normals, uvs, influences = [], [], [], []
-    for i in range(vertices):
-        values = unpack(data, vertex_data + i * stride, f'{8 + weights}f')
-        if not all(math.isfinite(v) for v in values):
-            raise ValueError('Nonfinite vertex')
-        w = values[3:3 + weights]
-        remainder = 1 - sum(w)
-        # glTF cannot encode negative influences. Never silently repair them.
-        if any(v < 0 or v > 1 for v in w) or remainder < 0:
-            raise ValueError('Weights cannot be represented by glTF without repair')
-        positions.append(values[:3])
-        normals.append(values[3 + weights:6 + weights])
-        uvs.append(values[-2:])
-        influences.append((*w, remainder, *(0.0 for _ in range(3 - weights))))
-    subsets = []
+    # The declaration selects one of four vertex/index pairs in this object.
+    # 0x20028 supplies two UV sets; portable base color uses UV0.
+    positions, normals, uvs, influences, subsets = [], [], [], [], []
+    streams = {}
     cursor = offset + 32 + blocks * 32
     while True:
         tag = unpack(data, cursor, 'I')[0]
         if tag == 0:
             break
         size = unpack(data, cursor + 4, 'I')[0]
-        if size != 144 or tag & 7 not in (0, 1, 3, 4, 5):
-            raise ValueError('Unsupported material command')
         stages = unpack(data, cursor + 100, 'I')[0]
-        if stages != 1:
-            raise ValueError('Only one-stage material commands are supported')
+        if (size, stages) not in ((144, 1), (176, 3)) or tag & 7 not in (0, 1, 3, 4, 5):
+            raise ValueError('Unsupported material command')
         texture = unpack(data, cursor + 112, 'I')[0]
-        declaration, start, triangles, topology = unpack(data, cursor + 128, '4I')
-        if declaration != 32 or topology not in (0, 2):
+        if texture >= textures:
+            raise ValueError('Invalid base color texture')
+        material = texture
+        if stages == 3:
+            reflection, special = (unpack(data, cursor+i, 'I')[0] for i in (128,144))
+            if reflection >= textures or special != 0x888:
+                raise ValueError('Unsupported layered material')
+            material = (texture, reflection)
+        declaration, start, triangles, topology = unpack(data, cursor + size - 16, '4I')
+        if declaration not in (32, 0x20028) or topology not in (0, 2):
             raise ValueError('Unsupported subset vertex declaration or topology')
-        if texture >= textures or start + triangles + 2 > indices:
-            raise ValueError('Invalid subset texture or index span')
-        strip = all_indices[start:start + triangles + 2]
+        if declaration not in streams:
+            stream = 0 if declaration == 32 else 1
+            vertices, vertex_data, indices, index_data = unpack(data, offset + 32 + 32*stream, '4I')
+            stride = (declaration & 0xffff) + 4 * weights
+            if not vertices or vertex_data + vertices * stride > len(data):
+                raise ValueError('Invalid vertex span')
+            all_indices = unpack(data, index_data, f'{indices}H')
+            if any(i >= vertices for i in all_indices):
+                raise ValueError('Vertex index outside buffer')
+            streams[declaration] = (len(positions), all_indices)
+            for i in range(vertices):
+                values = unpack(data, vertex_data+i*stride, f'{8+weights}f')
+                if not all(math.isfinite(v) for v in values):
+                    raise ValueError('Nonfinite vertex')
+                w = values[3:3+weights]
+                remainder = 1-sum(w)
+                # A small subset of original costume weights overshoots one.
+                # Project these onto nonnegative weights for glTF skinning.
+                if min((*w,remainder)) < -0.0055 or max((*w,remainder)) > 1.0055:
+                    raise ValueError('Invalid skin weights')
+                if min((*w,remainder)) < 0:
+                    positive = tuple(max(0.,v) for v in (*w,remainder))
+                    row = tuple(v/sum(positive) for v in positive)
+                else:
+                    row = (*w,remainder)
+                positions.append(values[:3])
+                normals.append(values[3+weights:6+weights])
+                uvs.append(values[-2:])
+                influences.append((*row, *(0.0 for _ in range(3-weights))))
+        base_vertex, all_indices = streams[declaration]
+        if start + triangles + 2 > len(all_indices):
+            raise ValueError('Invalid subset index span')
+        strip = all_indices[start:start+triangles+2]
         faces = []
-        for i in range(len(strip) - 2):
-            a, b, c = strip[i:i + 3]
+        for i in range(len(strip)-2):
+            a, b, c = strip[i:i+3]
             if i & 1:
                 a, b = b, a
-            if len({a, b, c}) == 3:
-                faces.extend((a, b, c))
+            if len({a,b,c}) == 3:
+                faces.extend((base_vertex+a,base_vertex+b,base_vertex+c))
         if faces:
-            subsets.append((texture, tuple(faces)))
+            subsets.append((material,tuple(faces)))
         cursor += size
     if not subsets:
         raise ValueError('Object has no triangles')
+    # Some costume meshes contain zero normals. Recover the local surface
+    # direction from incident triangles, including duplicated seam positions.
+    missing = [i for i,v in enumerate(normals) if math.hypot(*v) < 1e-8]
+    if missing:
+        needed = {positions[i] for i in missing}
+        sums = {p: [0.,0.,0.] for p in needed}
+        for _, indices in subsets:
+            for a,b,c in zip(indices[::3], indices[1::3], indices[2::3]):
+                targets = {positions[i] for i in (a,b,c)} & needed
+                if targets:
+                    u = [x-y for x,y in zip(positions[b],positions[a])]
+                    v = [x-y for x,y in zip(positions[c],positions[a])]
+                    area = [u[(k+1)%3]*v[(k+2)%3]-u[(k+2)%3]*v[(k+1)%3] for k in range(3)]
+                    for target in targets:
+                        for k in range(3):
+                            sums[target][k] += area[k]
+        valid = [i for i,n in enumerate(normals) if math.hypot(*n)>1e-8]
+        for i in missing:
+            nearest = min(valid,key=lambda j: math.dist(positions[i],positions[j]))
+            normal = sums[positions[i]]
+            length = math.hypot(*normal)
+            if length < 1e-12:
+                normals[i] = normals[nearest]
+            else:
+                sign = -1 if sum(x*y for x,y in zip(normal,normals[nearest])) < 0 else 1
+                normals[i] = tuple(sign*x/length for x in normal)
     return Mesh(tuple(positions), tuple(normals), tuple(uvs),
                 tuple(influences), tuple(subsets))
 
