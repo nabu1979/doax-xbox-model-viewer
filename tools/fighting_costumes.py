@@ -35,7 +35,7 @@ def kasumi_pairs(archives):
     return result
 
 
-def wardrobe(exe, archives, edition):
+def wardrobe(exe, archives, edition, *, only_select=None):
     if edition == "DOA3 Japan 3.1":
         selects = 25
         counts, groups, ids, widths = 0x29c660, 0x29c70c, 0x29c728, 0x29c790
@@ -46,7 +46,10 @@ def wardrobe(exe, archives, edition):
         raise ValueError("Unknown costume tables for this executable")
     candidates = kasumi_pairs(archives) if edition == "DOA2 Ultimate Disc 2" else {}
     catalog = []
-    for select in range(selects):
+    if only_select is not None and not 0 <= only_select < selects:
+        raise ValueError("Invalid fighter selection")
+    selected = range(selects) if only_select is None else (only_select,)
+    for select in selected:
         count = exe.data[exe.pos(counts+select)]
         group_count = exe.data[exe.pos(groups+select)]
         if not group_count:

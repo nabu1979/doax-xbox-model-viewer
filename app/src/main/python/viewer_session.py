@@ -1,14 +1,13 @@
 """Open the selected Android file descriptor; retain only the current actor's resources."""
 import json
 from pathlib import Path
-import struct
 
 from afs_extract import read_entries
 from disc import Disc
 from playback import Playback
 
 
-def open_session(fd, character, outfit):
+def open_session(fd, character, outfit, fighting_outfit=0):
     disc = Disc(fd)
     if b'doa2.xbe' in disc.root:
         executable = b'doa2.xbe'
@@ -21,19 +20,23 @@ def open_session(fd, character, outfit):
     from inspect_title import EDITIONS
     if EDITIONS.get(disc.identity(executable)['sha256']) != edition:
         raise ValueError("この版の対戦タイトルにはまだ対応していません。")
-    return FightingPose(disc, executable, edition)
+    return FightingPose(disc, executable, edition, fighting_outfit)
 
 
 class FightingPose:
-    """A selected, fully baked pose of Kasumi's kas00 costume."""
-    def __init__(self, disc, executable, edition):
+    """A selected, fully baked pose from the registered disc."""
+    def __init__(self, disc, executable, edition, fighting_outfit=0):
         from doa2u_head import restore_member
         from doa3_motion import read_clip
+        from fighting_costumes import wardrobe
         from inspect_title import ArchiveView
         from rig import Rig
 
         self.edition = edition
         self.ultimate = executable == b'doa2.xbe'
+        self.outfit = 0
+        self.stem = 'kas00'
+        self.outfits = [(0, '初期衣装')]
         self.rig = Rig(disc.read(*disc.root[executable]))
         paths = {name: (offset, size) for name, offset, size in disc.files()}
         def archive(path):
@@ -53,16 +56,23 @@ class FightingPose:
             bank = read(archive(b'doa2/datahdd.afs'), 25, 'kasumi.mot')
         else:
             dvd = archive(b'loadfile.afs')
-            cat, model = struct.unpack_from('<2H', self.rig.data, self.rig.pos(0x301640 + 10*5))
-            self.model = read(dvd, model, 'kas00.xpr')
-            self.cat = read(dvd, cat, 'kas00.cat')
+            members = {i: {'name': item.name} for i, item in enumerate(dvd[1])}
+            actor, = wardrobe(self.rig, {'loadfile.afs': members}, edition, only_select=5)
+            choices = {v['costume']: v for v in actor['variants']}
+            if fighting_outfit not in choices or fighting_outfit != 0:
+                raise ValueError("この衣装はまだ表示できません。")
+            chosen = choices[fighting_outfit]
+            self.outfit = chosen['costume']
+            self.stem = chosen['stem'].lower()
+            self.model = read(dvd, chosen['xpr'], self.stem + '.xpr')
+            self.cat = read(dvd, chosen['cat'], self.stem + '.cat')
             bank = read(dvd, 311, 'kasumi.mot')
         self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
         self.frozen = self.frame_key = None
 
     def info(self):
         return json.dumps(dict(edition=self.edition, clips=[(k,c.count) for k,c in self.clips.items()],
-                               slot=0, tick=0, joints=0))
+                               slot=0, tick=0, joints=0, outfit=self.outfit, outfits=self.outfits))
 
     def preview(self, slot, tick):
         from doa2u_head import posed_body_glb
@@ -75,7 +85,7 @@ class FightingPose:
         else:
             pose = clip.sample(tick)
             hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False)
-            blob = body_glb(self.model, 'kas00', self.cat, self.rig, 5, pose, hair_positions=hair)
+            blob = body_glb(self.model, self.stem, self.cat, self.rig, 5, pose, hair_positions=hair)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

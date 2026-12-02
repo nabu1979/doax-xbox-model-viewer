@@ -6,7 +6,9 @@ import android.view.View
 import android.widget.*
 
 internal fun chooseFightingPose(activity: Activity, clips: List<Motion>, slot: Int, tick: Int,
-                                apply: (Motion, Int) -> Unit) {
+                                outfits: List<Outfit>, currentOutfit: Int, edition: String,
+                                apply: (Outfit, Motion, Int) -> Unit) {
+    var outfit = outfits.first { it.id == currentOutfit }
     val select = Spinner(activity)
     select.contentDescription = "モーション選択"
     select.adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, clips)
@@ -38,9 +40,22 @@ internal fun chooseFightingPose(activity: Activity, clips: List<Motion>, slot: I
         orientation = LinearLayout.VERTICAL
         val pad = (20 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad/2, pad, pad/2)
+        if (outfits.size > 1) {
+            addView(Button(activity).apply {
+                fun showOutfit() { text = "衣装 · ${outfit.title}" }
+                showOutfit()
+                setOnClickListener {
+                    chooseFavorite(activity, "かすみの衣装（${outfits.size}着）", "衣装名・番号で検索",
+                        "$edition/kasumi/outfits", outfits, outfit.id, Outfit::id) { selected ->
+                        outfit = selected
+                        showOutfit()
+                    }
+                }
+            })
+        }
         addView(select); addView(counter); addView(bar)
     }
-    AlertDialog.Builder(activity).setTitle("停止姿勢を選ぶ").setView(box)
+    AlertDialog.Builder(activity).setTitle(if (outfits.size > 1) "衣装と停止姿勢を選ぶ" else "停止姿勢を選ぶ").setView(box)
         .setNegativeButton("キャンセル", null)
-        .setPositiveButton("表示") { _, _ -> apply(clips[select.selectedItemPosition], bar.progress) }.show()
+        .setPositiveButton("表示") { _, _ -> apply(outfit, clips[select.selectedItemPosition], bar.progress) }.show()
 }
