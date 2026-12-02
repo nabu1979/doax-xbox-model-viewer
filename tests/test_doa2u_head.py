@@ -5,6 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from doa2u_head import head_parts, restore_member
+from doa3_neck import joint_records
+from check_doa2u_bust import Geometry, check_pose
 
 
 class UltimateHeadTest(unittest.TestCase):
@@ -31,9 +33,35 @@ class UltimateHeadTest(unittest.TestCase):
             restore_member(data[:43], companion=True)
 
     def test_only_rigid_head_and_eyes_are_selected(self):
-        script = bytes((2,1,9, 1,17,2, 1,1,1, 1,21,3, 0))
+        script = bytes((2,1,9, 1,0,11, 1,17,2, 1,1,1, 1,21,3, 0))
         data = struct.pack('<8I', 32,20,32+len(script),0,0, 2,0xffffffff,12) + script
         self.assertEqual(head_parts(data), {1:1, 17:2, 21:3})
+        self.assertEqual(head_parts(data, bust=True), {0:11, 1:1, 17:2, 21:3})
         with self.assertRaisesRegex(ValueError, 'Unterminated'):
             head_parts(
                 struct.pack('<8I', 32,20,32+len(script)-1,0,0, 2,0xffffffff,12) + script[:-1])
+
+    def test_empty_joint_slots_are_specific_to_ultimate(self):
+        header = struct.pack('<5I', 32, 20, 20, 20, 20)
+        record = struct.pack('<2I4B', 184, 24, 30, 1, 0, 1) + bytes(164)
+        def companion(slot):
+            return header + struct.pack('<3I', 12, slot, 0) + record
+
+        with self.assertRaisesRegex(ValueError, 'record span'):
+            joint_records(companion(1))
+        result = joint_records(companion(1), skip_empty_slots=True)
+        self.assertEqual(set(result), {(1, 0)})
+        obj, frames, targets = result[1, 0]
+        self.assertEqual((obj, len(frames), len(targets)), (30, 160, 4))
+        with self.assertRaisesRegex(ValueError, 'record span'):
+            joint_records(companion(2), skip_empty_slots=True)
+
+    def test_seam_check_tracks_bound_vertices_even_when_a_duplicate_stays_put(self):
+        origin = (0., 0., 0.)
+        rigid = Geometry([origin], ())
+        neutral = {1: rigid, 30: Geometry([origin, origin], ())}
+        pose = {1: rigid, 30: Geometry([origin, (0.001, 0., 0.)], ())}
+        links = [(0, 1, 0), (1, 1, 0)]
+        self.assertEqual(check_pose(neutral, links, neutral), 0.)
+        with self.assertRaisesRegex(ValueError, 'seam exceeds'):
+            check_pose(neutral, links, pose)

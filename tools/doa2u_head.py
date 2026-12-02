@@ -1,4 +1,4 @@
-"""Export the neutral Kasumi kas00 head and eyes from DOA2 Ultimate Disc 2."""
+"""Export the Kasumi kas00 head or a posed bust from DOA2 Ultimate Disc 2."""
 import argparse
 import math
 from pathlib import Path
@@ -7,9 +7,13 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from disc import Disc
+from doa3_motion import read_clip
+from doa3_neck import bend_joint, joint_records
 from doa3_object import add_object
 from exporter import Document, add_materials, pack
 from model_format import Mesh, read_mesh
+from model_pose import euler, inverse_rigid
+from playback import gl_matrix, mirror
 from rig import Rig
 
 
@@ -52,7 +56,8 @@ def restore_member(data, *, companion):
     return out
 
 
-def head_parts(cat):
+def head_parts(cat, *, bust=False):
+    required = {0, 1, 17, 21} if bust else {1, 17, 21}
     if len(cat) < 32:
         raise ValueError("Truncated head companion")
     tag, base, end = struct.unpack_from('<3I', cat)
@@ -66,50 +71,72 @@ def head_parts(cat):
     while pos < end:
         op = cat[pos]
         if op == 0:
-            if set(selected) != {1, 17, 21}:
-                raise ValueError("Missing head or eye draw")
+            if set(selected) != required:
+                raise ValueError(f"Missing rigid draw for bones {sorted(required - set(selected))}")
             return selected
         if op not in (1, 2) or pos + 3 > end:
             raise ValueError("Unsupported primary draw instruction")
         selector, obj = cat[pos+1:pos+3]
-        if op == 1 and selector in (1, 17, 21):
+        if op == 1 and selector in required:
             if selector in selected:
-                raise ValueError("Repeated head or eye draw")
+                raise ValueError(f"Repeated rigid draw for bone {selector}")
             selected[selector] = obj
         pos += 3
     raise ValueError("Unterminated primary draw list")
 
 
-def head_glb(xpr, cat, exe):
+def head_glb(xpr, cat, exe, *, bust=False, angles=(0., 0., 0.)):
     model = restore_member(xpr, companion=False)
-    parts = head_parts(restore_member(cat, companion=True))
+    companion = restore_member(cat, companion=True)
+    parts = head_parts(companion, bust=bust)
     table = exe.word(exe.pos(0x6978e0 + 5 * 4))
     doc = Document()
     del doc.json['skins']
     materials = {}
     root = doc.json['nodes'][0]
 
-    def mirror(rows):
-        return tuple((x, y, -z) for x, y, z in rows)
+    def offset(bone):
+        xyz = struct.unpack_from('<3f', exe.data, exe.pos(table + bone * 16))
+        if not all(map(math.isfinite, xyz)):
+            raise ValueError("Invalid Kasumi rig offset")
+        return xyz
 
-    for bone in (1, 17, 21):
-        obj = parts[bone]
+    def geometry(obj):
         mesh = read_mesh(model, obj)
-        rigid = Mesh(mirror(mesh.positions), mirror(mesh.normals), mesh.uvs, (), mesh.subsets)
-        node = add_object(doc, 'kas00', obj, materials, rigid)
-        if bone == 1:
-            head = node
-        else:
-            x, y, z = struct.unpack_from('<3f', exe.data, exe.pos(table + bone * 16))
-            if not all(map(math.isfinite, (x, y, z))):
-                raise ValueError("Invalid Kasumi eye offset")
-            node['translation'] = [x, y, -z]
-            head.setdefault('children', []).append(root['children'].pop())
+        return Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
+                    mesh.uvs, (), mesh.subsets)
+
+    def add(obj, mesh, parent=None):
+        node = add_object(doc, 'kas00', obj, materials, mesh)
+        if parent is not None:
+            parent.setdefault('children', []).append(root['children'].pop())
+        return node
+
+    chest = add(parts[0], geometry(parts[0])) if bust else None
+    head = add(parts[1], geometry(parts[1]), chest)
+    for bone in (17, 21):
+        eye = add(parts[bone], geometry(parts[bone]), head)
+        eye['translation'] = mirror(offset(bone))
+
+    if bust:
+        head_to_chest = euler(angles)
+        head_to_chest[12:15] = offset(1)
+        head['matrix'] = gl_matrix(head_to_chest)
+        records = joint_records(companion, skip_empty_slots=True)
+        if (1, 0) not in records:
+            raise ValueError("Missing Kasumi head-to-chest joint")
+        obj, frames, targets = records[1, 0]
+        neck = bend_joint(geometry(obj), frames, targets, inverse_rigid(head_to_chest))
+        add(obj, neck, head)
     add_materials(doc, 'kas00', model, materials)
     return pack(doc)
 
 
-def export(iso, output):
+def export(iso, output, *, bust=False, motion=None, tick=0):
+    if motion is not None and not bust:
+        raise ValueError("A motion requires a bust")
+    if tick != 0 and motion is None:
+        raise ValueError("A tick requires a motion")
     edition, records, archives = catalog_from_iso(iso)
     if edition != 'DOA2 Ultimate Disc 2':
         raise ValueError("Expected DOA2 Ultimate Disc 2")
@@ -131,12 +158,27 @@ def export(iso, output):
             if entry['name'].lower() != 'kas00.' + ext:
                 raise ValueError("Unexpected costume member")
             pair.append(disc.read(entry['offset'], entry['size']))
-        output.write_bytes(head_glb(*pair, Rig(disc.read(*disc.root[b'doa2.xbe']))))
+        angles = (0., 0., 0.)
+        if motion is not None:
+            item = archives['doa2/datahdd.afs'].get(25)
+            if not item or item['name'].lower() != 'kasumi.mot':
+                raise ValueError("Missing Kasumi motion bank")
+            clip = read_clip(disc.read(item['offset'], item['size']), motion)
+            angles = clip.sample(tick)[9:12]
+        exe = Rig(disc.read(*disc.root[b'doa2.xbe']))
+        output.write_bytes(head_glb(*pair, exe, bust=bust, angles=angles))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--bust', action='store_true', help='Include the chest and CAT neck joint')
+    parser.add_argument('--motion', type=int, help='Apply the head rotation of a personal MOT slot')
+    parser.add_argument('--tick', type=int, help='Zero-based frame in the motion')
     args = parser.parse_args()
-    export(args.iso, args.output)
+    if args.motion is not None and not args.bust:
+        parser.error('--motion requires --bust')
+    if args.tick is not None and args.motion is None:
+        parser.error('--tick requires --motion')
+    export(args.iso, args.output, bust=args.bust, motion=args.motion, tick=args.tick or 0)

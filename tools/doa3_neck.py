@@ -7,7 +7,7 @@ from model_skeleton import identity, multiply
 from model_format import Mesh
 
 
-def joint_records(companion):
+def joint_records(companion, *, skip_empty_slots=False):
     if len(companion) < 20:
         raise ValueError("Truncated CAT")
     base, = struct.unpack_from('<I', companion, 16)
@@ -20,6 +20,9 @@ def joint_records(companion):
     offsets = [value for value, in struct.iter_unpack('<I', section[:first])]
     if offsets.pop() != 0:
         raise ValueError("Missing joint directory terminator")
+    if skip_empty_slots:
+        # DOA2 Ultimate uses the value 1 for unused joint directory slots.
+        offsets = [offset for offset in offsets if offset != 1]
     records = {}
     for start, end in zip(offsets, offsets[1:] + [len(section)]):
         if not first <= start <= end-12:
