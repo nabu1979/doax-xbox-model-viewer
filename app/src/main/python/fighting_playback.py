@@ -1,0 +1,192 @@
+"""Display the two fighting games using compact glTF skins and the original MOT clocks."""
+import struct
+
+from doa2u_head import primary_draws
+from doa2u_pose import prepare, pose_matrices as ultimate_pose
+from doa3_motion import pose_matrices as doa3_pose
+from doa3_neck import bend_vertices, joint_records, seam_vertices
+from doa3_object import read_object, rigid_objects
+from exporter import Document, add_materials, emit_mesh, pack
+from fighting_hair import KasumiHair
+from joints import blended, frames, inverse_affine, xyz
+from model_format import Mesh, palette_matrices, palette_operations, read_mesh
+from model_skeleton import identity, multiply
+from playback import gl_matrix, mirror
+
+UNIT = (1., 0., 0., 0.)
+
+
+def batches(subsets, influences, weights):
+    """Group triangles in draw order; each Filament skin can address at most 256 joints."""
+    palette, vertices, draws = {}, {}, []
+    for texture, indices in subsets:
+        for at in range(0, len(indices), 3):
+            face = indices[at:at+3]
+            bones = {j for v in face for j,w in zip(influences[v], weights[v]) if w}
+            if len(palette) + len(bones - palette.keys()) > 256:
+                yield palette, vertices, draws
+                palette, vertices, draws = {}, {}, []
+            for j in sorted(bones):
+                palette.setdefault(j, len(palette))
+            if not draws or draws[-1][0] != texture:
+                draws.append((texture, []))
+            draws[-1][1].extend(vertices.setdefault(v, len(vertices)) for v in face)
+    if draws:
+        yield palette, vertices, draws
+
+
+class FightingSkin:
+    def __init__(self, session):
+        self.session = session
+        self.bones = {}
+        self.joint_axes = {}
+        self.frames = {}
+        self.hair_slot = None
+        self.hair_tick = -1
+        self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate)
+        rig = session.rig
+        if session.ultimate:
+            self.prepared = prepare(rig)
+            self.offsets = self.prepared[0]
+        else:
+            table = rig.word(rig.pos(0x2dc578 + 5*4))
+            self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
+
+    def bone(self, *key):
+        return self.bones.setdefault(key, len(self.bones))
+
+    def geometry(self):
+        session = self.session
+        model, cat, rig = session.model, session.cat, session.rig
+        meshes = {}
+        seams = {}
+        joints = joint_records(cat, skip_empty_slots=session.ultimate, seam_sources=seams)
+        draws = primary_draws(cat) if session.ultimate else (
+            (1, bone, obj) for bone, obj in enumerate(rigid_objects(cat)))
+        for op, bone, obj in draws:
+            if session.ultimate:
+                mesh = read_mesh(model, obj)
+                mesh = Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
+                            mesh.uvs, mesh.weights, mesh.subsets)
+            else:
+                mesh = read_object(model, obj, base_color_only=True)
+            meshes[obj] = mesh
+            positions, normals = list(mesh.positions), list(mesh.normals)
+            count = len(positions)
+            if op == 2:
+                at = rig.pos(0x64c8b0 + 16*bone)
+                ops = palette_operations(rig.data[at:at+16])
+                if not mesh.weights or any(any(row[len(ops):]) for row in mesh.weights):
+                    raise ValueError("Incomplete DOA2U vertex palette")
+                ids = tuple(self.bone('palette', b, tuple(map(tuple, t))) for b,t in ops)
+                influences = [ids + (0,)*(4-len(ids))] * count
+                weights = mesh.weights
+            else:
+                influences = [(self.bone('world', bone), 0, 0, 0)] * count
+                weights = [UNIT] * count
+                if bone == 1:
+                    # Both games move only XYZ of these head vertices. Keep each authored
+                    # normal in head space even while the hair point moves independently.
+                    for strand in self.hair.strands:
+                        for ring in strand.copies[self.hair.head]:
+                            for vertex in ring:
+                                positions[vertex] = (0., 0., 0.)
+                                influences[vertex] = (self.bone('hair', vertex), 0, 0, 0)
+            yield obj, mesh, positions, normals, influences, weights
+
+        for (a,b), (obj, samples, targets) in joints.items():
+            if session.ultimate:
+                raw = read_mesh(model, obj)
+                mesh = Mesh(tuple(map(mirror, raw.positions)), tuple(map(mirror, raw.normals)),
+                            raw.uvs, (), raw.subsets)
+            else:
+                mesh = read_object(model, obj, base_color_only=True)
+            pos, norm = list(mesh.positions), list(mesh.normals)
+            ids = [(self.bone('world', a), 0, 0, 0)] * len(pos)
+            for v, side, p, n in seam_vertices(mesh, seams.get((a,b), ()), meshes):
+                source = b if side else a
+                if side and n is None:
+                    pos[v] = (0., 0., 0.)
+                    joint = self.bone('copy', a, b, mirror(p))
+                else:
+                    pos[v] = p
+                    joint = self.bone('world', source)
+                if n is not None:
+                    norm[v] = n
+                ids[v] = (joint, 0, 0, 0)
+            self.joint_axes[a,b] = struct.unpack_from('<40f', samples)
+            for v, step, p, n in bend_vertices(mesh, samples, targets, session.ultimate):
+                pos[v], norm[v] = mirror(p), mirror(n)
+                joint = self.bone('world', b) if step == 16 else self.bone('bend', a, b, step)
+                ids[v] = (joint, 0, 0, 0)
+            yield obj, mesh, pos, norm, ids, [UNIT]*len(pos)
+
+    def preview(self, slot, tick):
+        doc = Document()
+        palettes = []
+        materials = {}
+        for obj, mesh, pos, norm, ids, weights in self.geometry():
+            for palette, vertices, draws in batches(mesh.subsets, ids, weights):
+                attrs = dict(POSITION=doc.accessor([pos[v] for v in vertices], 'VEC3', target=34962, bounds=True),
+                             NORMAL=doc.accessor([norm[v] for v in vertices], 'VEC3', target=34962),
+                             TEXCOORD_0=doc.accessor([mesh.uvs[v] for v in vertices], 'VEC2', target=34962),
+                             JOINTS_0=doc.accessor([tuple(palette[j] if w else 0 for j,w in zip(ids[v],weights[v]))
+                                                   for v in vertices], 'VEC4', 5123, 34962),
+                             WEIGHTS_0=doc.accessor([weights[v] for v in vertices], 'VEC4', target=34962))
+                emit_mesh(doc, self.session.stem, obj, Mesh((), (), (), (), draws), attrs, materials, skin=len(palettes))
+                palettes.append(palette)
+        add_materials(doc, self.session.stem, self.session.model, materials)
+        matrix_nodes = []
+        nodes = doc.json['nodes']
+        packet = self.frame(slot,tick)
+        for j in range(len(self.bones)):
+            matrix_nodes.append(len(nodes))
+            nodes.append(dict(name=f'joint_{j}', matrix=struct.unpack_from('<16f', packet, j*64)))
+        nodes[0]['children'].extend(matrix_nodes)
+        for palette in palettes:
+            doc.json['skins'].append(dict(joints=[matrix_nodes[j] for j in palette], skeleton=0,
+                                         inverseBindMatrices=doc.accessor([identity()]*len(palette), 'MAT4')))
+        return pack(doc)
+
+    def frame(self, slot, tick):
+        clip = self.session.clips[slot]
+        if not 0 <= tick < clip.count:
+            raise ValueError("Frame outside motion")
+        if (slot,tick) not in self.frames:
+            if self.hair_slot != slot or tick <= self.hair_tick:
+                self.hair.links = [None]*len(self.hair.strands)
+                self.hair_slot, self.hair_tick = slot, -1
+            for i in range(self.hair_tick+1, tick+1):
+                pose = clip.sample(i)
+                worlds = (ultimate_pose(self.prepared, pose) if self.session.ultimate else
+                          doa3_pose(self.session.rig, self.offsets, pose))
+                points = self.hair.step(worlds[:2])[self.hair.head]
+                self.frames[slot,i] = self.packet(worlds, points)
+                self.hair_tick = i
+        return self.frames[slot,tick]
+
+    def packet(self, worlds, points):
+        axes = {}
+        out = bytearray(64*len(self.bones)+4)
+        for key, j in self.bones.items():
+            kind, a, *rest = key
+            if kind == 'world':
+                matrix = worlds[a]
+            elif kind == 'palette':
+                matrix, = palette_matrices([(a,rest[0])], self.offsets, worlds)
+            elif kind == 'bend':
+                b, step = rest
+                if (a,b) not in axes:
+                    relative = multiply(worlds[b], inverse_affine(worlds[a]))
+                    axes[a,b] = frames(relative, self.joint_axes[a,b])
+                matrix = multiply(blended(axes[a,b],step), worlds[a])
+            else:
+                if kind == 'hair':
+                    matrix = worlds[1].copy()
+                    matrix[12:15] = xyz(worlds[1], points[a], True)
+                else:
+                    b, p = rest
+                    matrix = worlds[a].copy()
+                    matrix[12:15] = xyz(worlds[b], p, True)
+            struct.pack_into('<16f', out, 64*j, *gl_matrix(matrix))
+        return bytes(out)

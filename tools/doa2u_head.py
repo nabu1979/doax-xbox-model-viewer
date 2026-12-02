@@ -152,7 +152,7 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
     return pack(doc)
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None):
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="kas00"):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + 5*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
@@ -167,7 +167,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None):
     for op, selector, obj in primary_draws(companion):
         mesh = read_mesh(model, obj)
         if op == 1:
-            node = add_object(doc, 'kas00', obj, materials, reflected(mesh),
+            node = add_object(doc, stem, obj, materials, reflected(mesh),
                               position_overrides=hair_positions if selector == 1 else None)
             node['matrix'] = gl_matrix(worlds[selector])
         else:
@@ -178,16 +178,16 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None):
                 raise ValueError("Incomplete DOA2U vertex palette")
             pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
             normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
-            add_object(doc, 'kas00', obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
+            add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
     for (a,b), (obj, samples, targets) in joint_records(companion, skip_empty_slots=True).items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
         mesh = bend_joint(reflected(read_mesh(model, obj)), samples, targets, relative, allow_overwrite=True)
-        add_object(doc, 'kas00', obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])
-    add_materials(doc, 'kas00', model, materials)
+        add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])
+    add_materials(doc, stem, model, materials)
     return pack(doc)
 
 
-def posed_body_glb(model, companion, exe, clip, tick, *, hair):
+def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00"):
     if not 0 <= tick < clip.count:
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
     prepared = prepare(exe)
@@ -200,7 +200,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair):
             actor.step((chest,head), emit_vertices=False)
         heads = actor.step(worlds[:2])
         positions = {v: mirror(point) for v,point in heads[actor.head].items()}
-    return full_body_glb(model, companion, exe, worlds, hair_positions=positions)
+    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, stem=stem)
 
 
 def export(iso, output, *, bust=False, torso=False, body=False, motion=None, tick=0, hair=False):

@@ -1,0 +1,80 @@
+"""Compare the live skin at a frame to a textured static GLB, in indexed triangle order."""
+import argparse
+from pathlib import Path
+
+import numpy as np
+from check_reference import Glb
+from viewer_session import open_session
+
+
+def values(glb, idx):
+    a = glb.doc['accessors'][idx]
+    return np.frombuffer(glb.view(a['bufferView']), dtype={5126:'<f4',5123:'<u2'}[a['componentType']]).reshape(a['count'], -1)
+
+
+def triangles(glb, matrices=None):
+    nodes = glb.doc['nodes']
+    worlds = {}
+    def visit(i, parent):
+        local = np.asarray(nodes[i].get('matrix', np.eye(4).ravel()), dtype=float).reshape(4,4)
+        worlds[i] = local @ parent
+        for child in nodes[i].get('children', []):
+            visit(child, worlds[i])
+    visit(0, np.eye(4))
+    for i, node in enumerate(nodes):
+        if 'mesh' not in node:
+            continue
+        for prim in glb.doc['meshes'][node['mesh']]['primitives']:
+            attr = prim['attributes']
+            p, n, uv = (values(glb,attr[k]) for k in ('POSITION','NORMAL','TEXCOORD_0'))
+            if matrices is None:
+                m = worlds[i][None]
+            else:
+                joint_nodes = glb.doc['skins'][node['skin']]['joints']
+                palette = np.array([int(nodes[j]['name'].removeprefix('joint_')) for j in joint_nodes])
+                ids = palette[values(glb,attr['JOINTS_0'])]
+                weights = values(glb,attr['WEIGHTS_0'])
+                m = (matrices[ids] * weights[:,:,None,None]).sum(axis=1)
+            pos = np.einsum('vi,vij->vj',p,m[:,:3,:3]) + m[:,3,:3]
+            normal = np.einsum('vi,vij->vj',n,m[:,:3,:3])
+            normal /= np.linalg.norm(normal, axis=1)[:,None]
+            idx = values(glb,prim['indices']).ravel()
+            yield node['name'], prim['material'], pos[idx], normal[idx], uv[idx]
+
+
+def compare(live, packet, reference):
+    matrices = np.frombuffer(packet[:-4], dtype='<f4').reshape(-1,4,4)
+    errors = [0., 0., 0.]
+    def grouped(glb, pose):
+        out = {}
+        for name,mat,*channels in triangles(glb,pose):
+            out.setdefault((name,mat),[]).append(channels)
+        return {key:[np.concatenate(arrays) for arrays in zip(*rows)] for key,rows in out.items()}
+    cpu, gpu = grouped(reference,None), grouped(live,matrices)
+    assert cpu.keys() == gpu.keys()
+    for key, channels in cpu.items():
+        for i,(a,b) in enumerate(zip(channels,gpu[key], strict=True)):
+            assert a.shape == b.shape
+            delta = float(np.linalg.norm(a-b,axis=1).max())
+            assert np.isfinite(delta), (key, i)
+            errors[i] = max(errors[i],delta)
+    assert all(np.isfinite(x) and x < 1e-5 for x in errors) and errors[2] == 0, errors
+    assert live.doc['materials'] == reference.doc['materials']
+    assert len(live.doc['images']) == len(reference.doc['images'])
+    assert all(live.bitmap(i) == reference.bitmap(i) for i in range(len(live.doc['images'])))
+    return sum(len(v[0])//3 for v in cpu.values()), errors
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('iso',type=Path)
+    parser.add_argument('glb',type=Path, help='Reference GLB or GLB saved by Android')
+    parser.add_argument('--character',default='kasumi')
+    parser.add_argument('--costume',default=0,type=int)
+    parser.add_argument('--motion',default=12,type=int)
+    parser.add_argument('--tick',default=17,type=int,help='Zero-based')
+    args = parser.parse_args()
+    with args.iso.open('rb') as f:
+        session = open_session(f.fileno(),args.character,-1,args.costume)
+    live = Glb(session.live_preview(0,0))
+    print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes())))

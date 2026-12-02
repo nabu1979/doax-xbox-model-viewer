@@ -95,7 +95,7 @@ class NativeActor:
         return struct.iter_unpack('<3f3f8x',n.cpu.mem_read(self.vertices,count*32))
 
 
-def compare_meshes(native, worlds, head, blob):
+def compare_meshes(native, worlds, head, blob, stem="kas00"):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
@@ -123,7 +123,7 @@ def compare_meshes(native, worlds, head, blob):
     assert len(expected) == len(nodes) == 31
     pos_error = normal_error = 0.
     for node in nodes:
-        obj = int(node['name'].removeprefix('kas00_obj_'))
+        obj = int(node['name'].removeprefix(stem+'_obj_'))
         matrix = node.get('matrix',identity())
         attrs = actual.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
         def vectors(name):
@@ -136,10 +136,16 @@ def compare_meshes(native, worlds, head, blob):
     return pos_error, normal_error
 
 
-def check(iso, slot, tick=None, candidate=None):
+def check(iso, slot, tick=None, candidate=None, costume=0):
     _, ultimate, rig, model, cat, _ = kasumi_assets(iso)
     if not ultimate:
         raise ValueError('Expected DOA2 Ultimate Disc 2')
+    if costume == 1:
+        from viewer_session import open_session
+        with iso.open('rb') as f:
+            session = open_session(f.fileno(), 'kasumi', -1, costume)
+        model, cat = bytes(session.model), bytes(session.cat)
+    stem = f'kas{costume:02d}'
     _, _, archives = catalog_from_iso(iso)
     item = archives['doa2/datahdd.afs'][25]
     assert item['name'].lower() == 'kasumi.mot'
@@ -164,8 +170,8 @@ def check(iso, slot, tick=None, candidate=None):
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
-        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=True)
-        errors = compare_meshes(native,worlds,head,blob)
+        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=True,stem=stem)
+        errors = compare_meshes(native,worlds,head,blob,stem)
         print('31 meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 
@@ -173,10 +179,11 @@ def check(iso, slot, tick=None, candidate=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
+    parser.add_argument('--costume', type=int, choices=(0,1), default=0)
     parser.add_argument('--motion', type=int, required=True)
     parser.add_argument('--tick', type=int, help='Also compare all mesh vertices at this zero-based frame')
     parser.add_argument('--compare-glb', type=Path, help='A full-body GLB saved on Android at that frame')
     args = parser.parse_args()
     if args.compare_glb and args.tick is None:
         parser.error('--compare-glb requires --tick')
-    check(args.iso,args.motion,args.tick,args.compare_glb)
+    check(args.iso,args.motion,args.tick,args.compare_glb,args.costume)

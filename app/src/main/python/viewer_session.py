@@ -50,9 +50,33 @@ class FightingPose:
             return disc.read(base + item.offset, item.size)
         if self.ultimate:
             dvd = archive(b'doa2/datadvd.afs')
-            index, = (i for i,e in enumerate(dvd[1]) if e.name.lower() == 'kas00.xpr')
-            self.model = restore_member(read(dvd, index, 'kas00.xpr'), companion=False)
-            self.cat = restore_member(read(dvd, index+1, 'kas00.cat'), companion=True)
+            hdd = archive(b'doa2/datahdd2.afs')
+            archives = {'doa2/datadvd.afs':dvd, 'doa2/datahdd2.afs':hdd}
+            names = {path:{i:{'name':e.name} for i,e in enumerate(data[1])} for path,data in archives.items()}
+            actor, = wardrobe(self.rig, names, edition, only_select=5)
+            # kas00 has DVD/HDD namesakes. kas01 has exactly one pair on this disc.
+            choices = {}
+            for variant in actor['variants']:
+                idx = variant['costume']
+                if idx not in (0,1):
+                    continue
+                candidates = [v for v in variant['filename_candidates']
+                              if idx != 0 or v['archive'] == 'doa2/datadvd.afs']
+                if len(candidates) != 1:
+                    continue
+                v, = candidates
+                entries = archives[v['archive']][1]
+                if entries[v['xpr']].size >= 40 and entries[v['cat']].size >= 20:
+                    choices[idx] = v
+            self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i in sorted(choices)]
+            if fighting_outfit not in choices:
+                raise ValueError("この衣装はまだ表示できません。")
+            chosen = choices[fighting_outfit]
+            self.outfit = fighting_outfit
+            self.stem = f'kas{self.outfit:02d}'
+            archive_data = archives[chosen['archive']]
+            self.model = restore_member(read(archive_data, chosen['xpr'], self.stem+'.xpr'), companion=False)
+            self.cat = restore_member(read(archive_data, chosen['cat'], self.stem+'.cat'), companion=True)
             bank = read(archive(b'doa2/datahdd.afs'), 25, 'kasumi.mot')
         else:
             from doa3_object import KASUMI_BODY_COSTUMES
@@ -74,10 +98,19 @@ class FightingPose:
             bank = read(dvd, 311, 'kasumi.mot')
         self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
         self.frozen = self.frame_key = None
+        self.skin = None
 
     def info(self):
         return json.dumps(dict(edition=self.edition, clips=[(k,c.count) for k,c in self.clips.items()],
-                               slot=0, tick=0, joints=0, outfit=self.outfit, outfits=self.outfits))
+                               slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits))
+
+    def live_preview(self, slot, tick):
+        from fighting_playback import FightingSkin
+        self.skin = FightingSkin(self)
+        return self.skin.preview(slot, tick)
+
+    def frame(self, slot, tick):
+        return self.skin.frame(slot, tick)
 
     def preview(self, slot, tick):
         from doa2u_head import posed_body_glb
@@ -86,7 +119,7 @@ class FightingPose:
 
         clip = self.clips[slot]
         if self.ultimate:
-            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=True)
+            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=True, stem=self.stem)
         else:
             pose = clip.sample(tick)
             hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False)
@@ -95,6 +128,8 @@ class FightingPose:
         return blob
 
     def save(self, slot, tick, filename, blink=0.):
+        if self.skin is not None and (slot, tick) != self.frame_key:
+            self.preview(slot, tick)
         if (slot, tick) != self.frame_key:
             raise ValueError("表示中のフレームを確定できません。")
         Path(filename).write_bytes(self.frozen)

@@ -71,9 +71,7 @@ def joint_records(companion, *, skip_empty_slots=False, seam_sources=None):
     return records
 
 
-def copy_joint_seams(mesh, sources, rigid, relative):
-    """DOA3 copies neighboring rigid vertices into the joint before its interior bend."""
-    positions, normals = list(mesh.positions), list(mesh.normals)
+def seam_vertices(mesh, sources, rigid):
     for side, ordinal, stream in sources:
         neighbor = rigid[ordinal]
         words = iter(v for v, in struct.iter_unpack('<I', stream))
@@ -86,27 +84,31 @@ def copy_joint_seams(mesh, sources, rigid, relative):
             index, flag = divmod(source, 32)
             if flag > 1 or index >= len(neighbor.positions):
                 raise ValueError("Invalid seam source vertex")
-            point, normal = neighbor.positions[index], neighbor.normals[index]
-            if side == 1:
-                x, y, z = point
-                px, py, pz = xyz(relative, (x, y, -z), True)
-                point = (px, py, -pz)
-                x, y, z = normal
-                nx, ny, nz = xyz(relative, (x, y, -z))
-                normal = (nx, ny, -nz)
             for dest in words:
                 if dest == end:
                     break
                 j, remainder = divmod(dest, 32)
-                if remainder or j >= len(positions):
+                if remainder or j >= len(mesh.positions):
                     raise ValueError("Invalid seam destination vertex")
-                positions[j] = point
-                if not flag:
-                    normals[j] = normal
+                yield j, side, neighbor.positions[index], None if flag else neighbor.normals[index]
             else:
                 raise ValueError("Incomplete seam destination list")
         else:
             raise ValueError("Missing seam terminator")
+
+def copy_joint_seams(mesh, sources, rigid, relative):
+    """DOA3 copies neighboring rigid vertices into the joint before its interior bend."""
+    positions, normals = list(mesh.positions), list(mesh.normals)
+    for j, side, point, normal in seam_vertices(mesh, sources, rigid):
+        if side:
+            x, y, z = xyz(relative, (point[0], point[1], -point[2]), True)
+            point = (x, y, -z)
+            if normal is not None:
+                x, y, z = xyz(relative, (normal[0], normal[1], -normal[2]))
+                normal = (x, y, -z)
+        positions[j] = point
+        if normal is not None:
+            normals[j] = normal
     return Mesh(tuple(positions), tuple(normals), mesh.uvs, mesh.weights, mesh.subsets)
 
 
@@ -123,10 +125,7 @@ def neutral_neck(mesh, frame_data, targets, head_translation):
     return bend_joint(mesh, frame_data, targets, relative)
 
 
-def bend_joint(mesh, frame_data, targets, relative, *, allow_overwrite=False):
-    # Samples are in native coordinates. Convert back to glTF after bending.
-    axes = frames(relative, struct.unpack_from('<40f', frame_data))
-    positions, normals = list(mesh.positions), list(mesh.normals)
+def bend_vertices(mesh, frame_data, targets, allow_overwrite):
     touched = set()
     sample = 160
     cursor = 0
@@ -142,25 +141,35 @@ def bend_joint(mesh, frame_data, targets, relative, *, allow_overwrite=False):
     while (step := read_word()) != 0:
         if step > 16:
             raise ValueError("Invalid joint interpolation step")
-        matrix = relative if step == 16 else blended(axes, step)
         while (offset := read_word()) != 0xffffffff:
             if sample+32 > len(frame_data):
                 raise ValueError("Truncated joint sample")
             data = struct.unpack_from('<8f', frame_data, sample)
             sample += 32
-            px, py, pz = xyz(matrix, data[:3], True)
-            nx, ny, nz = xyz(matrix, data[4:7])
-            if not all(map(math.isfinite, (px, py, pz))) or not math.isclose(math.hypot(nx, ny, nz), 1.0, abs_tol=0.01):
-                raise ValueError("Invalid joint vertex data")
             while offset != 0xffffffff:
                 index, remainder = divmod(offset, 32)
-                if remainder or index >= len(positions) or (index in touched and not allow_overwrite):
+                if remainder or index >= len(mesh.positions) or (index in touched and not allow_overwrite):
                     raise ValueError("Invalid neck vertex target")
                 touched.add(index)
-                positions[index], normals[index] = (px, py, -pz), (nx, ny, -nz)
+                yield index, step, data[:3], data[4:7]
                 offset = read_word()
     if sample != len(frame_data) or cursor != len(targets) or not touched:
         raise ValueError("Unconsumed neck joint data")
+
+
+def bend_joint(mesh, frame_data, targets, relative, *, allow_overwrite=False):
+    axes = frames(relative, struct.unpack_from('<40f', frame_data))
+    positions, normals = list(mesh.positions), list(mesh.normals)
+    transforms = {16: relative}
+    for index, step, point, normal in bend_vertices(mesh, frame_data, targets, allow_overwrite):
+        if step not in transforms:
+            transforms[step] = blended(axes, step)
+        matrix = transforms[step]
+        px, py, pz = xyz(matrix, point, True)
+        nx, ny, nz = xyz(matrix, normal)
+        if not all(map(math.isfinite, (px, py, pz))) or not math.isclose(math.hypot(nx, ny, nz), 1., abs_tol=.01):
+            raise ValueError("Invalid joint vertex data")
+        positions[index], normals[index] = (px, py, -pz), (nx, ny, -nz)
     return Mesh(tuple(positions), tuple(normals), mesh.uvs, mesh.weights, mesh.subsets)
 
 def bind_matrices(offsets, records):
