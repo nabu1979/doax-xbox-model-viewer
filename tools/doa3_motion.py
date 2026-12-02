@@ -157,11 +157,11 @@ def read_clip(bank, slot, *, ultimate=False):
     parsed = tuple(scalar_track(memoryview(bank)[start:ends[start]], ultimate=ultimate) for start in tracks)
     durations = {track[-1].start for track in parsed}
     if len(durations) != 1:
-        raise ValueError("Inconsistent Kasumi track durations")
+        raise ValueError("Inconsistent personal motion track durations")
     return Clip(1 + durations.pop(), parsed)
 
 
-def pose_matrices(exe, offsets, pose):
+def pose_matrices(exe, offsets, pose, *, wrists=False):
     """Fixed facing, flat ground, direct look. Reuse the two-bone IK for the static preview."""
     bones = [identity() for _ in range(17)]
     bones[2] = joint(identity(), pose[:3], pose[3:6])
@@ -194,4 +194,20 @@ def pose_matrices(exe, offsets, pose):
         solve_limb(tables, pose, state, i, bones)
     for i in (15,16):
         bones[i] = translate(bones[1], offsets[i])
+    if wrists:
+        # The retail follow-up at 0x9f385 twists the forearm in its local XY
+        # plane to follow the hand. The first arm writes slot 20, the next 19.
+        units, radians = struct.unpack_from('<2f', exe.data, exe.pos(0x250f18))
+        bones.extend(identity() for _ in range(4))
+        for i in range(2):
+            hand, _, forearm, _, reverse = struct.unpack_from('<5B', exe.data, exe.pos(0x2da7c4+5*i))
+            axis, basis = bones[hand][8:11], bones[forearm]
+            x, y = (sum(a*b for a,b in zip(axis, basis[j:j+3])) for j in (0,4))
+            angle = (int(math.atan2(y,x)*units) + reverse*0x8000)*radians
+            sine, cosine = f32(math.sin(angle)), f32(math.cos(angle))
+            result = list(basis)
+            for j in range(3):
+                result[j] = f32(cosine*basis[j] + sine*basis[j+4])
+                result[j+4] = f32(-sine*basis[j] + cosine*basis[j+4])
+            bones[20-i] = result
     return bones

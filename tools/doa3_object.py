@@ -152,7 +152,7 @@ def object_glb(model, stem, ordinal):
     return pack(doc)
 
 
-def rigid_objects(companion):
+def rigid_draws(companion):
     """Read the FE rigid-part list and the immediately following FD eye pair."""
     if len(companion) < 20:
         raise ValueError("Truncated DOA3 CAT header")
@@ -183,7 +183,16 @@ def rigid_objects(companion):
             or any(v >= 0xe0 for v in (*script[1:16], *script[17:19]))
             or script[19] < 0xe0):
         raise ValueError("Unsupported rigid-part or eye group")
-    return tuple(script[1:16] + script[17:19])
+    draws = list(enumerate(script[1:16] + script[17:19]))
+    if script[19] == 0xfb:
+        if len(script) < 23 or max(script[20:22]) >= 0xe0 or script[22] < 0xe0:
+            raise ValueError("Unsupported DOA3 forearm draw group")
+        draws.extend(zip((19,20), script[20:22]))
+    return draws
+
+
+def rigid_objects(companion):
+    return tuple(obj for _,obj in rigid_draws(companion)[:17])
 
 
 def upper_objects(companion):
@@ -225,20 +234,22 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
 
 
 def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None):
-    parts = rigid_objects(companion)
+    parts = rigid_draws(companion)
     seam_sources = {}
     records = joint_records(companion, seam_sources=seam_sources)
     table = exe.word(exe.pos(0x2dc578 + select*4))
-    offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(len(parts))]
+    offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(17)]
     if not all(math.isfinite(v) for offset in offsets for v in offset):
         raise ValueError("Invalid body rig offset")
-    worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose)
+    if len(parts) > 17 and pose is None:
+        raise ValueError("A motion sample is required for DOA3 wrist twists")
+    worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=len(parts)>17)
     doc = Document()
     del doc.json['skins']
     materials = {}
     nodes = {}
     rigid = {}
-    for slot, ordinal in enumerate(parts):
+    for slot, ordinal in parts:
         mesh = read_object(model, ordinal, base_color_only=True)
         rigid[ordinal] = mesh
         node = add_object(doc, stem, ordinal, materials, mesh,

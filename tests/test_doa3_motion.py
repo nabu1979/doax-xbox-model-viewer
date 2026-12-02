@@ -45,6 +45,17 @@ class FightingMotionTest(unittest.TestCase):
                 self.assertAlmostEqual(segment.sample(2), midpoint)
                 self.assertEqual((segment.sample(0), terminal.start, terminal.value), (-1, 4, 1))
 
+    def test_personal_banks_with_different_directory_lengths(self):
+        for slots in (1000, 1100):
+            with self.subTest(slots=slots):
+                first = (slots+1)*4
+                starts = [first+4*i for i in range(44)]
+                table = first+44*4
+                bank = struct.pack(f'<{slots+1}I', *([table]*slots), 0) + key(10000)*44 + struct.pack('<44I', *starts)
+                self.assertEqual(read_clip(bank, slots-1).sample(0), [1.]*44)
+                with self.assertRaises(ValueError):
+                    read_clip(bank, slots)
+
     def test_scalar_directory_aliases_stay_in_bounds(self):
         track = key(0, 2, 1) + key(10000)
         base = 4020

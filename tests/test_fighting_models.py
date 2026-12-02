@@ -33,6 +33,18 @@ def two_strip_model(parity=False):
 
 
 class FightingModelsTest(unittest.TestCase):
+    def test_split_palettes_preserve_triangles_and_materials(self):
+        from fighting_playback import batches
+        count = 258
+        weights = [(1.,0.,0.,0.)]*count
+        ids = [(i,999,0,0) for i in range(count)]
+        subsets = [(4, list(range(252))), (7, list(range(252,count)))]
+        packed = list(batches(subsets, ids, weights))
+        self.assertEqual([len(p) for p,_,_ in packed], [255,3])
+        self.assertEqual([(mat, [list(vertices)[i] for i in faces])
+                          for _,vertices,rows in packed for mat,faces in rows],
+                         [(4,list(range(252))), (7,[252,253,254]), (7,[255,256,257])])
+
     def test_joint_seam_position_only_and_transformed_normal(self):
         from doa3_neck import copy_joint_seams
         from model_format import Mesh

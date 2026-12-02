@@ -9,13 +9,13 @@ from doa3_motion import pose_matrices
 from joints import inverse_affine
 from viewer_session import open_session
 from unicorn import Uc, UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32
-from unicorn.x86_const import (UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_EDI,
+from unicorn.x86_const import (UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EDI,
                                UC_X86_REG_EIP, UC_X86_REG_ESP)
 
 
-def check(path, costume, slot, tick, glb):
+def check(path, costume, slot, tick, glb, character="kasumi"):
     with path.open('rb') as source:
-        session = open_session(source.fileno(), 'kasumi', -1, costume)
+        session = open_session(source.fileno(), character, -1, costume, character)
     if session.edition != 'DOA3 Japan 3.1':
         raise ValueError("Expected DOA3 Japan 3.1")
     model, cat, rig = session.model, session.cat, session.rig
@@ -68,15 +68,38 @@ def check(path, costume, slot, tick, glb):
 
     cpu.reg_write(UC_X86_REG_EDI, section)
     call(0x51f00, 0)
-    table = rig.word(rig.pos(0x2dc578 + 4 * 5))
+    table = rig.word(rig.pos(0x2dc578 + 4 * session.select))
     offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table + 16 * i)) for i in range(17)]
     for i, matrix in enumerate(pose_matrices(rig, offsets, session.clips[slot].sample(tick))):
         cpu.mem_write(worlds + 64 * i, struct.pack('<16f', *matrix))
         cpu.mem_write(inverses + 64 * i, struct.pack('<16f', *inverse_affine(matrix)))
+    output = Glb(glb.read_bytes())
+    from doa3_object import rigid_draws
+    wrists = rigid_draws(cat)[17:]
+    if wrists:
+        # Execute the original wrist solver with the same 17 input matrices.
+        # Feed its two results, not the viewer's results, to the joint routine.
+        bp = stack + 256
+        write(bp+12, worlds)
+        write(bp-12, 0)
+        cpu.reg_write(UC_X86_REG_ESP, stack)
+        cpu.reg_write(UC_X86_REG_EBP, bp)
+        cpu.emu_start(0x9f385, 0x9f532, count=10000)
+        if cpu.reg_read(UC_X86_REG_EIP) != 0x9f532:
+            raise ValueError("Retail wrist routine did not finish")
+        by_name = {node['name']: node for node in output.doc['nodes'] if 'mesh' in node}
+        for bone, obj in wrists:
+            native = struct.unpack('<16f', cpu.mem_read(worlds+64*bone, 64))
+            matrix = by_name[f'{session.stem}_obj_{obj}']['matrix']
+            error = max(abs(n - (-v if (i//4==2) != (i%4==2) else v))
+                        for i,(n,v) in enumerate(zip(native, matrix, strict=True)))
+            print(f'Wrist {bone} object {obj}, maximum retail matrix difference {error:.9g}')
+            if not math.isfinite(error) or error >= 1e-5:
+                raise ValueError("Wrist transform differs from retail")
+            cpu.mem_write(inverses + 64*bone, struct.pack('<16f', *inverse_affine(native)))
     cpu.reg_write(UC_X86_REG_EAX, 0)
     call(0x51ffb, worlds, inverses)
 
-    output = Glb(glb.read_bytes())
     meshes = {n['name']: output.doc['meshes'][n['mesh']] for n in output.doc['nodes'] if 'mesh' in n}
     max_position = max_normal = 0.0
     total = 0
@@ -104,8 +127,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
     parser.add_argument('glb', type=Path)
+    parser.add_argument('--character', default='kasumi')
     parser.add_argument('--costume', type=int, default=1)
     parser.add_argument('--motion', type=int, default=0)
     parser.add_argument('--tick', type=int, default=0)
     args = parser.parse_args()
-    check(args.iso, args.costume, args.motion, args.tick, args.glb)
+    check(args.iso, args.costume, args.motion, args.tick, args.glb, args.character)

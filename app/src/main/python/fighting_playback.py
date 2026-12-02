@@ -2,12 +2,12 @@
 import struct
 
 from doa2u_head import draw_bone, primary_draws, uses_split_wrists
-from doa2u_pose import prepare, pose_matrices as ultimate_pose
+from doa2u_pose import prepare, pose_matrices as ultimate_pose, torso
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import read_object, rigid_objects
+from doa3_object import read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
-from fighting_hair import KasumiHair
+from fighting_hair import KasumiHair, upper_pose
 from joints import blended, frames, inverse_affine, xyz
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_skeleton import identity, multiply
@@ -50,6 +50,7 @@ class FightingSkin:
             self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
         else:
+            self.draws = rigid_draws(session.cat)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
 
@@ -63,7 +64,7 @@ class FightingSkin:
         seams = {}
         joints = joint_records(cat, skip_empty_slots=session.ultimate, seam_sources=seams)
         draws = primary_draws(cat) if session.ultimate else (
-            (1, bone, obj) for bone, obj in enumerate(rigid_objects(cat)))
+            (1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:
             if session.ultimate:
                 mesh = read_mesh(model, obj)
@@ -155,17 +156,24 @@ class FightingSkin:
         if not 0 <= tick < clip.count:
             raise ValueError("Frame outside motion")
         if (slot,tick) not in self.frames:
-            if self.hair_slot != slot or tick <= self.hair_tick:
-                if self.hair:
+            pose = clip.sample(tick)
+            worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
+                      else doa3_pose(self.session.rig, self.offsets, pose, wrists=len(self.draws)>17))
+            points = {}
+            if self.hair:
+                if self.hair_slot != slot or tick <= self.hair_tick:
                     self.hair.links = [None]*len(self.hair.strands)
-                self.hair_slot, self.hair_tick = slot, -1
-            for i in (range(self.hair_tick+1, tick+1) if self.hair else (tick,)):
-                pose = clip.sample(i)
-                worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate else
-                          doa3_pose(self.session.rig, self.offsets, pose))
-                points = self.hair.step(worlds[:2])[self.hair.head] if self.hair else {}
-                self.frames[slot,i] = self.packet(worlds, points)
-                self.hair_tick = i
+                    self.hair_tick = -1
+                # Advance only strand state on skipped frames. Geometry, limbs
+                # and Filament matrices are needed only for the displayed frame.
+                for i in range(self.hair_tick+1, tick):
+                    motion = clip.sample(i)
+                    upper = (torso(motion, self.offsets)[1:] if self.session.ultimate
+                             else upper_pose(False, self.offsets[:2], motion))
+                    self.hair.step(upper, emit_vertices=False)
+                points = self.hair.step(worlds[:2])[self.hair.head]
+                self.hair_slot, self.hair_tick = slot, tick
+            self.frames[slot,tick] = self.packet(worlds, points)
         return self.frames[slot,tick]
 
     def packet(self, worlds, points):
