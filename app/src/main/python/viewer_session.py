@@ -36,7 +36,7 @@ class FightingPose:
         self.ultimate = executable == b'doa2.xbe'
         supported = {"kasumi": (5, "kas", "かすみ")}
         if self.ultimate:
-            supported["zack"] = (0, "zac", "ザック")
+            supported.update(ayane=(13, "aya", "あやね"), ryu=(4, "ryu", "リュウ・ハヤブサ"), zack=(0, "zac", "ザック"))
         else:
             supported["ayane"] = (13, "aya", "あやね")
         self.select, prefix, _ = supported[fighter]
