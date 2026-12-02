@@ -198,6 +198,19 @@ def main(iso):
         for tick in range(31):
             final = replay.frame(tick, controlled_pose(tick, moving))
         results[moving, chest] = final
+    # Lower the same actor until even its roots can start below a flat floor.
+    for height in (.15, .04, .0, -.03, -.15):
+        actor = KasumiHair(model, cat, ultimate=ultimate)
+        replay = Replay(ultimate, rig, model, cat)
+        errors = [0., 0.]
+        for tick in range(16):
+            worlds = controlled_pose(tick, True)
+            for matrix in worlds:
+                matrix[13] = height
+            native = replay.frame(tick, worlds)
+            portable = actor.step(worlds)
+            errors = list(map(max, errors, compare_frame(replay, actor, native, portable)))
+        print(edition, 'actor height', height, 'max vertex/state error', *errors)
     baseline = results[True, True]
     for oid in baseline:
         for label, control in (('stationary head', (False, True)), ('omit chest contacts', (True, False))):

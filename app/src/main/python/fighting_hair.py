@@ -209,10 +209,15 @@ def constrain(strand, anchor, direction, worlds, inverses, ultimate):
     if ultimate:
         y = max(-length, min(length, y))
     floor = f32(.003)
-    if anchor[1]+y < floor:
+    endpoint_y = f32(anchor[1]+y) if ultimate else anchor[1]+y
+    if endpoint_y < floor:
         y = min(f32(floor-anchor[1]), length)
-        span = max(0., length*length-y*y)
-        x, _, z = normalized((x if x or z else 1., 0., z), f32(math.sqrt(span)), ultimate)
+        if ultimate:
+            squared = abs(f32(f32(length*length)-f32(y*y)))
+            radius = f32(squared*ultimate_inverse_length(squared))
+        else:
+            radius = f32(math.sqrt(max(0., length*length-y*y)))
+        x, _, z = normalized((x if x or z else 1., 0., z), radius, ultimate)
     return x, y, z
 
 

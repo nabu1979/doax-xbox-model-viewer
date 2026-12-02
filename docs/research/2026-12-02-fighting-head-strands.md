@@ -95,3 +95,5 @@ python tools/doa3_object.py /path/to/doa3-jp.iso kasumi-body.glb --motion 12 --t
 ```
 
 [端末向けの連鎖・接触・頂点計算](../../app/src/main/python/fighting_hair.py)・[原作XBEとの毎フレームの照合](../../tools/check_fighting_hair.py)
+
+床との接触も別に確認した。胸と頭を高さ0.15・0.04・0・−0.03・−0.15に置き、頭を左右に動かす条件でそれぞれ16フレームを比較した。DOA2Uは床面上の水平方向の長さを求める際に、節長と垂直成分をそれぞれ単精度で二乗してから引き、逆平方根の補正を行う。この計算順に合わせると、両作品で全5条件とも節の状態と頂点の最大距離が0になった。
