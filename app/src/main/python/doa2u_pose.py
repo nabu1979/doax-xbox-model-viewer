@@ -1,4 +1,4 @@
-"""Kasumi's Disc 2 skeleton for a stationary actor on flat terrain, using her personal MOT."""
+"""Disc 2 skeleton for a stationary fighter on flat terrain, using the personal MOT."""
 from dataclasses import dataclass
 import math
 import struct
@@ -45,7 +45,7 @@ def move(matrix, xyz):
     result = matrix.copy()
     for i in range(3):
         x,y,z = (f32(xyz[j]*matrix[4*j+i]) for j in range(3))
-        result[12+i] = f32(f32(x+y)+f32(z+matrix[12+i]))
+        result[12+i] = f32(f32(f32(x+y)+z)+matrix[12+i])
     return result
 
 
@@ -65,6 +65,17 @@ class Limb:
     squared_difference: float
 
 
+def squared_length(vector):
+    x,y,z = (f32(v*v) for v in vector)
+    return f32(f32(z+y)+x)
+
+
+def limb_length(offset):
+    # Use the same refined reciprocal square root as the original IK setup.
+    squared = squared_length(offset)
+    return f32(squared*ultimate_inverse_length(squared))
+
+
 def prepare(rig, select=5):
     table = rig.word(rig.pos(0x6978e0+4*select))
     offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(24)]
@@ -75,7 +86,7 @@ def prepare(rig, select=5):
         target, rotation, pole = struct.unpack_from('<3B', rig.data, rig.pos(0x699c50+3*i))
         if max(end, upper, lower, parent) >= len(offsets) or max(target+3, rotation+3, pole+2) > 44:
             raise ValueError("Unsupported DOA2U limb descriptor")
-        a, b = (f32(math.hypot(*offsets[j])) for j in (lower, end))
+        a, b = limb_length(offsets[lower]), limb_length(offsets[end])
         if not (a > 0 and b > 0) or negate not in (0, 1):
             raise ValueError("Invalid DOA2U limb lengths or bend direction")
         limbs.append(Limb(end, upper, lower, parent, bool(negate), tuple(quarters),
@@ -107,8 +118,7 @@ def place_limb(limb, offsets, pose, bones):
     for i,j in ((1,2), (2,0), (0,1)):
         right.append(f32(f32(up[i]*forward[j]) - f32(up[j]*forward[i])))
     basis = [*right,0.,*up,0.,*forward,0.,*origin,1.]
-    x,y,z = (f32(v*v) for v in delta)
-    squared = f32(f32(z+y)+x)
+    squared = squared_length(delta)
     distance = f32(squared*ultimate_inverse_length(squared))
     if not distance:
         raise ValueError("Degenerate DOA2U limb target")

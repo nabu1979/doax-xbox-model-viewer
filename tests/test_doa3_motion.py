@@ -24,6 +24,16 @@ def action_bank(first, second):
 
 
 class FightingMotionTest(unittest.TestCase):
+    def test_disc2_limb_length_and_translation_round_like_retail(self):
+        from doa2u_pose import limb_length, move
+        from model_skeleton import identity
+        self.assertEqual(limb_length((0., 0., 0.43700000643730164)), 0.437000036239624)
+        basis = identity()
+        basis[0] = basis[4] = basis[8] = 1.
+        basis[12] = 1.
+        # Each SSE addition rounds before the next one; translation is last.
+        self.assertEqual(move(basis, (16777216., 1., -16777216.))[12], 1.)
+
     def test_disc2_rounds_interpolation_before_converting_a_rotation_to_integer_units(self):
         from doa2u_pose import motion_angle
         track = key(23741, 7, 1) + key(23832)
