@@ -1,0 +1,153 @@
+"""Kasumi's Disc 2 skeleton for a stationary actor on flat terrain, using her personal MOT."""
+from dataclasses import dataclass
+import math
+import struct
+
+from fighting_hair import ultimate_inverse_length, normalized
+from model_skeleton import HALF_PI, blend, f32, identity, multiply, swing
+from model_skeleton import sine_cosine as polynomial_sine_cosine
+
+ANGLE_UNITS = f32(65536 / math.tau)
+RADIANS_PER_UNIT = f32(math.tau / 65536)
+
+
+def motion_angle(radians):
+    return int(f32(f32(radians) * ANGLE_UNITS))
+
+
+def sine_cosine(units):
+    # The game fills four quadrants from a single quarter of x87 sin/cos values.
+    quadrant, index = divmod(units & 0xffff, 16384)
+    a = index * RADIANS_PER_UNIT
+    s, c = f32(math.sin(a)), f32(math.cos(a))
+    return ((s,c), (c,-s), (-s,-c), (-c,s))[quadrant]
+
+
+def rotate(matrix, axis, units, *, costume_axes=False):
+    # Costume quarter turns use the float polynomial, including for zero radians.
+    s,c = polynomial_sine_cosine(units*HALF_PI) if costume_axes else sine_cosine(units)
+    a, b = ((axis+1)%3)*4, ((axis+2)%3)*4
+    result = matrix.copy()
+    for i in range(3):
+        x,y = matrix[a+i], matrix[b+i]
+        result[a+i] = f32(f32(c*x) + f32(s*y))
+        result[b+i] = f32(f32(c*y) - f32(s*x))
+    return result
+
+
+def orient(matrix, angles, *, costume_axes=False):
+    for axis in (2,1,0):
+        matrix = rotate(matrix, axis, angles[axis], costume_axes=costume_axes)
+    return matrix
+
+
+def move(matrix, xyz):
+    result = matrix.copy()
+    for i in range(3):
+        x,y,z = (f32(xyz[j]*matrix[4*j+i]) for j in range(3))
+        result[12+i] = f32(f32(x+y)+f32(z+matrix[12+i]))
+    return result
+
+
+@dataclass(frozen=True)
+class Limb:
+    end: int
+    upper: int
+    lower: int
+    parent: int
+    negate_bend: bool
+    quarters: tuple
+    target: int
+    rotation: int
+    pole: int
+    proximal: float
+    distal: float
+    squared_difference: float
+
+
+def prepare(rig):
+    table = rig.word(rig.pos(0x6978e0+4*5))
+    offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(24)]
+    limbs = []
+    for i in range(4):
+        end, upper, lower, parent, negate, *quarters = struct.unpack_from(
+            '<5B6b', rig.data, rig.pos(0x699c20+11*i))
+        target, rotation, pole = struct.unpack_from('<3B', rig.data, rig.pos(0x699c50+3*i))
+        if max(end, upper, lower, parent) >= len(offsets) or max(target+3, rotation+3, pole+2) > 44:
+            raise ValueError("Unsupported DOA2U limb descriptor")
+        a, b = (f32(math.hypot(*offsets[j])) for j in (lower, end))
+        if not (a > 0 and b > 0) or negate not in (0, 1):
+            raise ValueError("Invalid DOA2U limb lengths or bend direction")
+        limbs.append(Limb(end, upper, lower, parent, bool(negate), tuple(quarters),
+                          target, rotation, pole, a, b, f32(a*a-b*b)))
+    return offsets, limbs
+
+
+def torso(pose, offsets):
+    pelvis = identity()
+    # The standalone actor stays in place horizontally. The root still follows MOT height.
+    pelvis[13] = f32(pose[1])
+    pelvis = orient(pelvis, [motion_angle(a) for a in pose[3:6]])
+    chest = orient(move(pelvis, offsets[0]), [motion_angle(a) for a in pose[6:9]])
+    head = orient(move(chest, offsets[1]), [motion_angle(a) for a in pose[9:12]])
+    return pelvis, chest, head
+
+
+def place_limb(limb, offsets, pose, bones):
+    origin = move(bones[limb.parent], offsets[limb.upper])[12:15]
+    delta = [f32(f32(v)-p) for v,p in zip(pose[limb.target:limb.target+3],origin)]
+    forward = normalized(delta, 1., True)
+    sx,cx = sine_cosine(motion_angle(pose[limb.pole]))
+    sy,cy = sine_cosine(motion_angle(pose[limb.pole+1]))
+    bend = [f32(cx*sy), -sx, f32(cx*cy)]
+    products = [f32(x*y) for x,y in zip(bend,forward)]
+    projection = f32(f32(products[2]+products[1])+products[0])
+    up = normalized([f32(x-f32(y*projection)) for x,y in zip(bend,forward)],1.,True)
+    right = []
+    for i,j in ((1,2), (2,0), (0,1)):
+        right.append(f32(f32(up[i]*forward[j]) - f32(up[j]*forward[i])))
+    basis = [*right,0.,*up,0.,*forward,0.,*origin,1.]
+    x,y,z = (f32(v*v) for v in delta)
+    squared = f32(f32(z+y)+x)
+    distance = f32(squared*ultimate_inverse_length(squared))
+    if not distance:
+        raise ValueError("Degenerate DOA2U limb target")
+
+    def angle(side, correction):
+        cosine = f32(f32(squared+correction) / f32(f32(2*distance)*side))
+        units = int(math.acos(min(1.,max(-1.,cosine)))*ANGLE_UNITS)
+        return -units if limb.negate_bend else units
+
+    alpha = angle(limb.proximal, limb.squared_difference)
+    beta = angle(limb.distal, -limb.squared_difference)
+    basis = rotate(basis,1,alpha)
+    bones[limb.upper] = orient(basis,limb.quarters[:3],costume_axes=True)
+    basis = rotate(move(basis,(0., 0., limb.proximal)),1,32768-alpha-beta)
+    bones[limb.lower] = orient(basis,limb.quarters[3:],costume_axes=True)
+    tip = identity()
+    tip[12:15] = move(basis,(0., 0., -limb.distal))[12:15]
+    bones[limb.end] = orient(tip,[motion_angle(v) for v in pose[limb.rotation:limb.rotation+3]])
+
+
+def pose_matrices(prepared, pose):
+    offsets, limbs = prepared
+    bones = [identity() for _ in range(32)]
+    bones[2], bones[0], bones[1] = torso(pose,offsets)
+    for i in (16,20):
+        bones[i] = move(bones[0], offsets[i])
+    for i in (17,21):
+        bones[i] = move(bones[1], offsets[i])
+
+    for limb in limbs:
+        place_limb(limb, offsets, pose, bones)
+
+    # The CAT uses both wrist frames. Preserve the initial alignment at the
+    # hand before the game interpolates the forearm and the secondary frame.
+    for forearm,hand,inner,wrist in ((4,5,24,28),(10,11,25,29)):
+        aligned = multiply(bones[hand], swing(bones[hand], bones[forearm]))
+        aligned[12:15] = bones[forearm][12:15]
+        bones[wrist] = aligned.copy()
+        bones[wrist][12:15] = bones[hand][12:15]
+        bones[forearm] = blend(bones[forearm],aligned,.5)
+        bones[inner] = blend(bones[forearm],aligned,.5)
+    return bones

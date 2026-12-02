@@ -820,7 +820,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                             val row = clips.getJSONArray(i)
                             Motion(row.getInt(0), row.getInt(1))
                         }
-                        val title = if (fighterEdition == "DOA2 Ultimate Disc 2") "DOA2U · 上半身" else "DOA3 · 全身"
+                        val title = if (fighterEdition == "DOA2 Ultimate Disc 2") "DOA2U · 全身" else "DOA3 · 全身"
                         posePicker.text = "$title　かすみ・初期衣装　%03d / F%d".format(loaded.slot, loaded.tick + 1)
                         posePicker.contentDescription = "停止姿勢を選ぶ " + posePicker.text
                         posePicker.isEnabled = true

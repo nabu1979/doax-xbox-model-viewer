@@ -7,13 +7,15 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from disc import Disc
-from fighting_hair import sample_hair
+from fighting_hair import KasumiHair, sample_hair
+from doa2u_pose import pose_matrices, prepare, torso as body_torso
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
 from doa3_object import add_object
-from exporter import Document, add_materials, pack
-from model_format import Mesh, read_mesh
-from model_pose import euler, inverse_rigid
+from exporter import Document, add_materials, apply, pack
+from model_format import Mesh, palette_matrices, palette_operations, read_mesh
+from model_pose import euler, inverse_rigid, multiply
+from joints import inverse_affine
 from playback import gl_matrix, mirror
 from rig import Rig
 
@@ -61,6 +63,18 @@ def head_parts(cat, *, bust=False, torso=False):
     required = {0, 1, 17, 21} if bust or torso else {1, 17, 21}
     if torso:
         required.add(2)
+    selected = {}
+    for op, selector, obj in primary_draws(cat):
+        if op == 1 and selector in required:
+            if selector in selected:
+                raise ValueError(f"Repeated rigid draw for bone {selector}")
+            selected[selector] = obj
+    if set(selected) != required:
+        raise ValueError(f"Missing rigid draw for bones {sorted(required - set(selected))}")
+    return selected
+
+
+def primary_draws(cat):
     if len(cat) < 32:
         raise ValueError("Truncated head companion")
     tag, base, end = struct.unpack_from('<3I', cat)
@@ -69,21 +83,14 @@ def head_parts(cat, *, bust=False, torso=False):
     kind, variant, script = struct.unpack_from('<3I', cat, base)
     if (kind, variant) != (2, 0xffffffff) or not 12 <= script < end - base:
         raise ValueError("Unsupported Kasumi draw list")
-    selected = {}
     pos = base + script
     while pos < end:
         op = cat[pos]
         if op == 0:
-            if set(selected) != required:
-                raise ValueError(f"Missing rigid draw for bones {sorted(required - set(selected))}")
-            return selected
-        if op not in (1, 2) or pos + 3 > end:
+            return
+        if op not in (1, 2) or pos+3 > end:
             raise ValueError("Unsupported primary draw instruction")
-        selector, obj = cat[pos+1:pos+3]
-        if op == 1 and selector in required:
-            if selector in selected:
-                raise ValueError(f"Repeated rigid draw for bone {selector}")
-            selected[selector] = obj
+        yield op, cat[pos+1], cat[pos+2]
         pos += 3
     raise ValueError("Unterminated primary draw list")
 
@@ -145,9 +152,62 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
     return pack(doc)
 
 
-def export(iso, output, *, bust=False, torso=False, motion=None, tick=0, hair=False):
-    if motion is not None and not (bust or torso):
-        raise ValueError("A motion requires a bust or torso")
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None):
+    """Bake the original primary draw list and every CAT joint in the same posed space."""
+    table = exe.word(exe.pos(0x6978e0 + 5*4))
+    offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
+    doc = Document()
+    del doc.json['skins']
+    materials = {}
+
+    def reflected(mesh):
+        return Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
+                    mesh.uvs, (), mesh.subsets)
+
+    for op, selector, obj in primary_draws(companion):
+        mesh = read_mesh(model, obj)
+        if op == 1:
+            node = add_object(doc, 'kas00', obj, materials, reflected(mesh),
+                              position_overrides=hair_positions if selector == 1 else None)
+            node['matrix'] = gl_matrix(worlds[selector])
+        else:
+            at = exe.pos(0x64c8b0+16*selector)
+            ops = palette_operations(exe.data[at:at+16])
+            matrices = palette_matrices(ops, offsets, worlds)
+            if not mesh.weights or any(any(row[len(ops):]) for row in mesh.weights):
+                raise ValueError("Incomplete DOA2U vertex palette")
+            pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
+            normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
+            add_object(doc, 'kas00', obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
+    for (a,b), (obj, samples, targets) in joint_records(companion, skip_empty_slots=True).items():
+        relative = multiply(worlds[b], inverse_affine(worlds[a]))
+        mesh = bend_joint(reflected(read_mesh(model, obj)), samples, targets, relative, allow_overwrite=True)
+        add_object(doc, 'kas00', obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])
+    add_materials(doc, 'kas00', model, materials)
+    return pack(doc)
+
+
+def posed_body_glb(model, companion, exe, clip, tick, *, hair):
+    if not 0 <= tick < clip.count:
+        raise ValueError(f"Frame must be in 0..{clip.count-1}")
+    prepared = prepare(exe)
+    worlds = pose_matrices(prepared, clip.sample(tick))
+    positions = None
+    if hair:
+        actor = KasumiHair(model, companion, ultimate=True)
+        for frame in range(tick):
+            _, chest, head = body_torso(clip.sample(frame), prepared[0])
+            actor.step((chest,head), emit_vertices=False)
+        heads = actor.step(worlds[:2])
+        positions = {v: mirror(point) for v,point in heads[actor.head].items()}
+    return full_body_glb(model, companion, exe, worlds, hair_positions=positions)
+
+
+def export(iso, output, *, bust=False, torso=False, body=False, motion=None, tick=0, hair=False):
+    if body and motion is None:
+        motion = 0
+    if motion is not None and not (bust or torso or body):
+        raise ValueError("A motion requires a bust, torso or body")
     if hair and motion is None:
         raise ValueError("Hair sampling requires a motion")
     if tick != 0 and motion is None:
@@ -180,7 +240,12 @@ def export(iso, output, *, bust=False, torso=False, motion=None, tick=0, hair=Fa
             item = archives['doa2/datahdd.afs'].get(25)
             if not item or item['name'].lower() != 'kasumi.mot':
                 raise ValueError("Missing Kasumi motion bank")
-            clip = read_clip(disc.read(item['offset'], item['size']), motion)
+            clip = read_clip(disc.read(item['offset'], item['size']), motion, ultimate=body)
+            if body:
+                model = restore_member(pair[0], companion=False)
+                cat = restore_member(pair[1], companion=True)
+                output.write_bytes(posed_body_glb(model, cat, exe, clip, tick, hair=hair))
+                return
             pose = clip.sample(tick)
             chest_angles, angles = pose[6:9], pose[9:12]
             if hair:
@@ -195,16 +260,17 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('output', type=Path)
     scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--body', action='store_true', help='Pose the full body, including weighted legs and CAT joints')
     scope.add_argument('--torso', action='store_true', help='Include the chest, waist joint and pelvis')
     scope.add_argument('--bust', action='store_true', help='Include the chest and CAT neck joint')
     parser.add_argument('--motion', type=int, help='Apply local rotations of a personal MOT slot')
     parser.add_argument('--tick', type=int, help='Zero-based frame in the motion')
     parser.add_argument('--hair', action='store_true', help='Bake the head strands at the selected motion frame')
     args = parser.parse_args()
-    if args.hair and args.motion is None:
+    if args.hair and args.motion is None and not args.body:
         parser.error('--hair requires --motion')
-    if args.motion is not None and not (args.bust or args.torso):
-        parser.error('--motion requires --bust or --torso')
-    if args.tick is not None and args.motion is None:
+    if args.motion is not None and not (args.bust or args.torso or args.body):
+        parser.error('--motion requires --bust, --torso or --body')
+    if args.tick is not None and args.motion is None and not args.body:
         parser.error('--tick requires --motion')
-    export(args.iso, args.output, bust=args.bust, torso=args.torso, motion=args.motion, tick=args.tick or 0, hair=args.hair)
+    export(args.iso, args.output, bust=args.bust, torso=args.torso, body=args.body, motion=args.motion, tick=args.tick or 0, hair=args.hair)

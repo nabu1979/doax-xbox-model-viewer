@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**0.4.13-preview（arm64）**　DOA2 Ultimate Disc 2のかすみも、初期衣装を全身で表示・保存できます。5本のモーション全272フレームで原作の腕・脚の位置を照合しました。[全身の組み立てと照合結果](docs/research/2026-12-02-doa2u-kasumi-body.md)
+
 **0.4.12-preview（arm64）**　DOA2 Ultimate Disc 2とDOA3日本版3.1を追加しました。かすみの初期衣装で、DOA2Uは上半身、DOA3は全身を表示できます。5本のモーションからフレームを選び、髪の揺れも含めた静止GLBを保存できます。[対応範囲とAndroidでの確認](docs/research/2026-12-02-fighting-android.md)
 
 **0.4.11-preview（arm64）**　ヒトミのKiwi、ティナのDolphinなど55通りで結びひもの揺れを追加しました。対象の水着35着は全8人で、揺れが再生中の表示と停止姿勢のGLBに反映されます。[対応衣装と検証結果](docs/research/2026-12-02-doax-wardrobe-ties.md)

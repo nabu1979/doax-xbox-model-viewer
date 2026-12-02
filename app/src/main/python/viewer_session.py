@@ -57,7 +57,7 @@ class FightingPose:
             self.model = read(dvd, model, 'kas00.xpr')
             self.cat = read(dvd, cat, 'kas00.cat')
             bank = read(dvd, 311, 'kasumi.mot')
-        self.clips = {slot: read_clip(bank, slot) for slot in (0, 1, 12, 60, 61)}
+        self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
         self.frozen = self.frame_key = None
 
     def info(self):
@@ -65,17 +65,16 @@ class FightingPose:
                                slot=0, tick=0, joints=0))
 
     def preview(self, slot, tick):
-        from doa2u_head import head_glb
+        from doa2u_head import posed_body_glb
         from doa3_object import body_glb
         from fighting_hair import sample_hair
 
         clip = self.clips[slot]
-        pose = clip.sample(tick)
-        hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=self.ultimate)
         if self.ultimate:
-            blob = head_glb(self.model, self.cat, self.rig, torso=True, angles=pose[9:12],
-                            chest_angles=pose[6:9], hair_positions=hair)
+            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=True)
         else:
+            pose = clip.sample(tick)
+            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False)
             blob = body_glb(self.model, 'kas00', self.cat, self.rig, 5, pose, hair_positions=hair)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob

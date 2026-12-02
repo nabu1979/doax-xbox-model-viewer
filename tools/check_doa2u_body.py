@@ -1,0 +1,182 @@
+"""Compare the Disc 2 kas00 pose with the retail MOT reader, IK, hair and CAT vertex writer."""
+import argparse
+import math
+from pathlib import Path
+import struct
+
+from check_fighting_hair import Replay, kasumi_assets
+from check_reference import Glb
+from disc import Disc
+from doa2u_head import posed_body_glb, primary_draws
+from doa2u_pose import pose_matrices, prepare
+from doa3_motion import read_clip
+from doa3_neck import joint_records
+from fighting_costumes import catalog_from_iso
+from joints import inverse_affine, xyz
+from model_format import palette_matrices, palette_operations, read_mesh
+from model_pose import identity, multiply
+from playback import mirror
+from exporter import apply
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX
+
+
+class NativeActor:
+    actor, pose, track_buffer = 0x1e00000, 0x1e01000, 0x1f00000
+    joints, samples, targets, vertices = 0x1800000, 0x1801000, 0x1810000, 0x1820000
+
+    def __init__(self, rig, model, cat):
+        self.rig, self.model, self.cat = rig, model, cat
+        self.native = n = Replay(True, rig, model, cat)
+        self.records = joint_records(cat, skip_empty_slots=True)
+        offsets = rig.word(rig.pos(0x6978e0 + 4*5))
+        n.write(self.actor+0x34, offsets)
+        n.write(self.actor+0x7cc, self.pose)
+        # Native CAT registration sets this flag when the descriptor tagged -1 is >=2.
+        main, = struct.unpack_from('<I',cat,4)
+        variant, tag = struct.unpack_from('<Ii',cat,main)
+        assert (variant,tag) == (2,-1)
+        n.write(0x85072c, int(variant >= 2))
+        # Run the original wrist-mode selector with the costume's registered joint pairs.
+        n.write(0x855b5c, len(self.records))
+        for i, (child,parent) in enumerate(self.records):
+            n.cpu.mem_write(0x854f50+32*i+12, bytes([child,parent]))
+        n.cpu.reg_write(UC_X86_REG_EDX,0)
+        n.call(0x63360)
+        assert n.read(0x855b6c)&255 == 3
+        n.call(0x283730)  # Initialize the game's angle table and matrix stack.
+        n.call(0x2841a0)
+        n.write(self.actor+0x1c, 0x3f800000)
+        n.call(0xee9c0, self.actor, offsets)
+
+    def select(self, bank, slot):
+        table, = struct.unpack_from('<I',bank,slot*4)
+        tracks = struct.unpack_from('<44I',bank,table)
+        first = min(tracks)
+        assert first < table < first+0x100000
+        n = self.native
+        n.cpu.mem_write(self.track_buffer,bank[first:table])
+        pointers = self.track_buffer+table-first
+        n.write(pointers, *(self.track_buffer+v-first for v in tracks))
+        n.call(0xee660,self.actor,pointers)
+
+    def frame(self, tick):
+        n, a, p = self.native, self.actor, self.pose
+        frame = tick+1  # The retail stream cursor starts at frame 1.
+        n.call(0xe1220,a+0xb0,frame,p)
+        n.write(a+0x84,n.read(p+4))
+        for i in range(3):
+            n.call(0xe1300,a+0x548+0x54*i,frame,p+0x3c+12*i)
+        for i in range(4):
+            block = a+0x138+0x110*i
+            n.call(0xe1220,block,frame,p+12+12*i)
+            n.call(0xe1300,block+0x54,frame,p+96+12*i)
+            n.call(0xe1400,block+0xa8,frame,p+192+8*i)
+        n.call(0xf1450,a)
+        return list(struct.iter_unpack('<16f',n.cpu.mem_read(0x876c20,32*64)))
+
+    def joint_vertices(self, obj, samples, targets, relative):
+        n = self.native
+        ptr, = struct.unpack_from('<I',self.model,40+4*obj)
+        count, start = struct.unpack_from('<2I',self.model,ptr+32)
+        assert len(samples) < self.targets-self.samples and len(targets) < self.vertices-self.targets
+        n.cpu.mem_write(self.vertices,self.model[start:start+32*count])
+        n.cpu.mem_write(self.samples,bytes(samples))
+        n.cpu.mem_write(self.targets,bytes(targets))
+        # Resolve the original target offsets using the retail buffer registration routine.
+        n.write(self.joints+0x24,self.vertices)
+        n.buffers[obj] = self.vertices
+        n.cpu.reg_write(UC_X86_REG_EAX,self.joints)
+        n.cpu.reg_write(UC_X86_REG_ECX,self.targets)
+        n.call(0x63890)
+        n.write(self.joints,self.vertices,self.targets,self.samples)
+        n.cpu.mem_write(0xea6080,struct.pack('<16f',*relative))
+        n.cpu.reg_write(UC_X86_REG_EAX,self.joints)
+        n.call(0x63780)
+        return struct.iter_unpack('<3f3f8x',n.cpu.mem_read(self.vertices,count*32))
+
+
+def compare_meshes(native, worlds, head, blob):
+    model, cat, rig = native.model, native.cat, native.rig
+    actual = Glb(blob)
+    expected = {}
+    offsets, _ = prepare(rig)
+    def rigid(v,n,matrix):
+        return mirror(xyz(matrix,v,True)), mirror(xyz(matrix,n))
+    for op,sel,obj in primary_draws(cat):
+        mesh = read_mesh(model,obj)
+        if op == 1:
+            points = list(mesh.positions)
+            if sel == 1:
+                for i,v in zip(sorted(native.native.targets[1]),head,strict=True):
+                    points[i] = v
+            expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,mesh.normals,strict=True)]
+        else:
+            at = rig.pos(0x64c8b0+16*sel)
+            matrices = palette_matrices(palette_operations(rig.data[at:at+16]), offsets,worlds)
+            expected[obj] = [(apply(matrices,w,v,True),apply(matrices,w,n,False))
+                             for w,v,n in zip(mesh.weights,mesh.positions,mesh.normals,strict=True)]
+    for (a,b),(obj,samples,targets) in native.records.items():
+        relative = multiply(worlds[b],inverse_affine(worlds[a]))
+        rows = native.joint_vertices(obj,samples,targets,relative)
+        expected[obj] = [rigid(row[:3],row[3:],worlds[a]) for row in rows]
+    nodes = [node for node in actual.doc['nodes'] if 'mesh' in node]
+    assert len(expected) == len(nodes) == 31
+    pos_error = normal_error = 0.
+    for node in nodes:
+        obj = int(node['name'].removeprefix('kas00_obj_'))
+        matrix = node.get('matrix',identity())
+        attrs = actual.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
+        def vectors(name):
+            accessor = actual.doc['accessors'][attrs[name]]
+            return struct.iter_unpack('<3f',actual.view(accessor['bufferView']))
+        for (pos,normal),v,n in zip(expected.pop(obj),vectors('POSITION'),vectors('NORMAL'),strict=True):
+            pos_error = max(pos_error,math.dist(pos,xyz(matrix,v,True)))
+            normal_error = max(normal_error,math.dist(normal,xyz(matrix,n)))
+    assert not expected
+    return pos_error, normal_error
+
+
+def check(iso, slot, tick=None, candidate=None):
+    _, ultimate, rig, model, cat, _ = kasumi_assets(iso)
+    if not ultimate:
+        raise ValueError('Expected DOA2 Ultimate Disc 2')
+    _, _, archives = catalog_from_iso(iso)
+    item = archives['doa2/datahdd.afs'][25]
+    assert item['name'].lower() == 'kasumi.mot'
+    with iso.open('rb') as f:
+        bank = Disc(f.fileno()).read(item['offset'],item['size'])
+    clip = read_clip(bank,slot,ultimate=True)
+    if tick is not None and not 0 <= tick < clip.count:
+        raise ValueError('Tick outside clip')
+    prepared = prepare(rig)
+    native = NativeActor(rig,model,cat)
+    used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
+    native.select(bank,slot)
+    matrix_error = center_error = 0.
+    for frame in range(clip.count if tick is None else tick+1):
+        worlds = native.frame(frame)
+        actual = pose_matrices(prepared,clip.sample(frame))
+        for i in used:
+            matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
+            center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
+        if tick is not None:
+            head = native.native.frame(frame,worlds[:2])[1]
+    print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
+    assert matrix_error < 1e-5 and center_error < 1e-6
+    if tick is not None:
+        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=True)
+        errors = compare_meshes(native,worlds,head,blob)
+        print('31 meshes, max world position / transformed normal distance', errors)
+        assert max(errors) < 1e-5, errors
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('iso', type=Path)
+    parser.add_argument('--motion', type=int, required=True)
+    parser.add_argument('--tick', type=int, help='Also compare all mesh vertices at this zero-based frame')
+    parser.add_argument('--compare-glb', type=Path, help='A full-body GLB saved on Android at that frame')
+    args = parser.parse_args()
+    if args.compare_glb and args.tick is None:
+        parser.error('--compare-glb requires --tick')
+    check(args.iso,args.motion,args.tick,args.compare_glb)

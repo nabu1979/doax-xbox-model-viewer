@@ -1,9 +1,10 @@
 """Sample the 44 scalar tracks of the verified kasumi.mot fighting-game layout."""
+from dataclasses import dataclass
 import math
 import struct
 
 from model_animation import Clip, Segment
-from model_skeleton import identity, joint, solve_limb, translate
+from model_skeleton import f32, identity, joint, solve_limb, translate
 
 
 def opening_motion(bank, action):
@@ -47,24 +48,71 @@ def opening_motion(bank, action):
     return reference & 0x3ff, start - 1
 
 
-def scalar_track(data):
+@dataclass(frozen=True)
+class Disc2Segment:
+    start: int
+    duration: int
+    constant: float
+    linear: float = 0.
+    quadratic: float = 0.
+    cubic: float = 0.
+
+    def sample(self, tick):
+        t = tick - self.start
+        value = f32(f32(self.cubic*t) + self.quadratic)
+        value = f32(f32(value*t) + self.linear)
+        return f32(f32(value*t) + self.constant)
+
+
+def disc2_segment(tick, duration, first, last, kind, data, pos):
+    """Match the stored float32 coefficients before the game quantizes rotations."""
+    difference = f32(last-first)
+    secant = f32(difference/duration)
+    if kind == 1:
+        return Disc2Segment(tick,duration,first,secant)
+    if kind == 2:
+        curvature = struct.unpack_from('<h',data,pos+4)[0]/32768
+        return Disc2Segment(tick,duration,first,f32(secant+f32(curvature*duration)),-curvature)
+    if kind == 0:
+        a, hi_a, hi_b, b = struct.unpack_from('<HbbH', data, pos+4)
+        scale = f32(1e-6)
+        left, right = f32((hi_a*65536+a)*scale), f32((hi_b*65536+b)*scale)
+    else:
+        a,b = struct.unpack_from('<hh',data,pos+4)
+        left,right = a/131072, b/131072
+    inv = f32(1/duration)
+    slope = f32(difference*inv)
+    quadratic = f32(f32(f32(3*slope)-f32(2*left+right))*inv)
+    cubic = f32(f32(f32(left+right)-f32(2*slope))/(duration*duration))
+    return Disc2Segment(tick,duration,first,left,quadratic,cubic)
+
+
+def scalar_track(data, *, ultimate=False):
     tick = pos = 0
     segments = []
     while pos+4 <= len(data):
         header, low = struct.unpack_from('<hH', data, pos)
         duration = (header >> 2) & 1023
-        value = ((header >> 12 << 16) + low) * 0.0001
+        encoded = (header >> 12 << 16) + low
+        value = f32(encoded*f32(0.0001)) if ultimate else encoded*0.0001
         if header & 0xfff == 0:
             if len(data)-pos not in (4,6):
                 raise ValueError("Unexpected bytes beyond MOT track terminator")
-            segments.append(Segment(tick, 0, value, value))
+            segments.append(Disc2Segment(tick,0,value) if ultimate else Segment(tick,0,value,value))
             return tuple(segments)
         kind = header & 3
         end = pos + (10,4,6,8)[kind]
         if not duration or end+4 > len(data):
             raise ValueError("Invalid MOT key duration or span")
         next_header, next_low = struct.unpack_from('<hH', data, end)
-        next_value = ((next_header >> 12 << 16) + next_low) * 0.0001
+        encoded = (next_header >> 12 << 16) + next_low
+        if ultimate:
+            next_value = f32(encoded*f32(0.0001))
+            segments.append(disc2_segment(tick,duration,value,next_value,kind,data,pos))
+            tick += duration
+            pos = end
+            continue
+        next_value = encoded*0.0001
         start_slope = end_slope = 0.
         if kind == 0:
             a, hi_a, hi_b, b = struct.unpack_from('<HbbH', data, pos+4)
@@ -83,7 +131,7 @@ def scalar_track(data):
     raise ValueError("Missing MOT track terminator")
 
 
-def read_clip(bank, slot):
+def read_clip(bank, slot, *, ultimate=False):
     if len(bank) < 4020 or not 0 <= slot < 1004:
         raise ValueError("Invalid kasumi.mot bank or slot")
     directory = struct.unpack_from('<1005I', bank)
@@ -96,7 +144,7 @@ def read_clip(bank, slot):
     if len(boundaries) != 44 or boundaries[0] < previous or boundaries[-1]+4 > table:
         raise ValueError("Unsupported scalar track table")
     ends = dict(zip(boundaries, boundaries[1:]+[table]))
-    parsed = tuple(scalar_track(memoryview(bank)[start:ends[start]]) for start in tracks)
+    parsed = tuple(scalar_track(memoryview(bank)[start:ends[start]], ultimate=ultimate) for start in tracks)
     durations = {track[-1].start for track in parsed}
     if len(durations) != 1:
         raise ValueError("Inconsistent Kasumi track durations")
