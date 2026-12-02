@@ -15,7 +15,7 @@ from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
 from playback import Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import Chain, add, has_sirius_ties, helena_strands, read_strands, local_frames, transform
+from secondary import Chain, TIE_OUTFITS, add, helena_strands, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -260,39 +260,57 @@ def verify_costume(fd, key, outfit, native, worlds, path):
         print(key,outfit,slot,tick,'native vs frozen',worst,flush=True)
 
 
-def sirius_variants(fd, key, reference):
-    """Classify all registered outfits independently of the runtime fingerprint list."""
+def tie_families(fd, key):
+    """Every section with two identity draws and eight matching chains is a candidate."""
     disc = Disc(fd)
     catalog = suits(disc.executable(), roster()[key]['cid'])
     hashes = outfit_hashes()
-    matched = []
+    families = {}
     for outfit, entry in catalog.items():
         cat = costume_cat(disc, hashes, entry['cat'])
-        compatible = directory(cat)[0] == reference
-        assert has_sirius_ties(cat) == compatible, (key, outfit)
-        if compatible:
-            matched.append(outfit)
-    expected = {'tina':16, 'christie':29}.get(key, 26)
-    assert len(matched) == expected and set(range(1,10)).issubset(matched)
-    return matched
+        section, entries = directory(cat)
+        if [kind for kind, _ in entries] != [0,0]+[1]*8:
+            continue
+        attachments_match = all(
+            section[p:p+12] == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
+            and struct.unpack_from('<3f', section, p+36) == (1.,1.,1.)
+            and struct.unpack_from('<3f', section, p+52) == (0.,0.,0.)
+            for oid, (_, p) in enumerate(entries[:2], start=2))
+        if not attachments_match:
+            continue
+        bindings = []
+        for _, p in entries[2:]:
+            resource, = struct.unpack_from('<I', section, p+76)
+            bindings.append((section[p+1], *struct.unpack_from('<2H', section, resource)))
+        if bindings != [(0,0xfff8,2)]*4 + [(0,0xfff8,3)]*4:
+            continue
+        draws, skipped = companion_draws(cat)
+        if skipped or not {2,3}.isdisjoint(draw['object'] for draw in draws):
+            continue
+        _, _, assets = read_character(fd, key, outfit)
+        streams = [read_mesh(assets[2], oid).streams for oid in (2,3)]
+        if all(len(rows) == 1 and rows[0][2:] == (32,130) for rows in streams):
+            families.setdefault(section, []).append(outfit)
+    assert {n for group in families.values() for n in group} == TIE_OUTFITS
+    return families.values()
 
 
-def check_family(fd,key,outfit,path):
+def check_family(fd,key,outfit,path,variants=()):
     _, _, assets = read_character(fd,key,outfit)
     slots = [slot for slot in clip_catalog(assets[-1]) if 61 <= slot <= 63][:2]
     assert len(slots) == 2
     native, cache = {}, {}
-    for entry in (range(2,10) if outfit == 1 else range(14)):
+    for entry in (range(2,10) if variants else range(14)):
         oid,samples = trace(fd,key,outfit,entry,slots,cache)
         for pose, vertices in samples.items():
             native.setdefault(pose, {}).setdefault(oid,{}).update(vertices)
     poses = {pose:cache[pose][0] for pose in native}
-    if outfit == 1:
+    if variants:
         worlds = attachment_worlds(fd,key,outfit,poses)
         # Every colour variant must have the identical short records and copy lists.
         # Check its own mesh, materials and frozen/live GLBs as well.
         section = directory(assets[3])[0]
-        for variant in sirius_variants(fd, key, section):
+        for variant in variants:
             _,_,other = read_character(fd,key,variant)
             assert directory(other[3])[0] == section and other[-1] == assets[-1]
             draws, skipped = companion_draws(other[3])
@@ -318,4 +336,9 @@ if __name__ == '__main__':
                 trace(iso.fileno(),'helena',-1,entry,(61,62))
         for key in ([args.character] if args.character else roster()):
             for outfit in ([args.outfit] if args.outfit else (1,18,19,20)):
-                check_family(iso.fileno(),key,outfit,Path(tmp)/'frozen.glb')
+                path = Path(tmp)/'frozen.glb'
+                if outfit == 1:
+                    for variants in tie_families(iso.fileno(),key):
+                        check_family(iso.fileno(),key,variants[0],path,variants)
+                else:
+                    check_family(iso.fileno(),key,outfit,path)

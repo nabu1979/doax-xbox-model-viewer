@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**0.4.11-preview（arm64）**　ヒトミのKiwi、ティナのDolphinなど55通りで結びひもの揺れを追加しました。対象の水着35着は全8人で、揺れが再生中の表示と停止姿勢のGLBに反映されます。[対応衣装と検証結果](docs/research/2026-12-02-doax-wardrobe-ties.md)
+
 **0.4.10-preview（arm64）**　Albireoなど20着で、着用者に応じた結びひもを復元しました。新たに129通りの組み合わせで揺れと停止フレームのGLB保存に対応します。[衣装と着用者の対応表](docs/research/2026-12-02-doax-wardrobe-ties.md)
 
 **0.4.9-preview（arm64）**　8人全員でSiriusなど9着の首と背中の結びひもを復元し、DhenebとArcturusの揺れにも対応しました。12着の揺れを表示・静止GLBの両方に反映します。[対応衣装と照合結果](docs/research/2026-12-02-sirius-attachments.md)

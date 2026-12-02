@@ -1,5 +1,4 @@
 """DOAX CAT chains for secondary vertex motion in the isolated viewer."""
-import hashlib
 import math
 import struct
 from array import array
@@ -382,23 +381,13 @@ class GarmentStrands:
         return result
 
 
-# The verified US wardrobe has five distinct Sirius secondary sections. Outfits
-# sharing a name can use different records for different wearers.
-SIRIUS_TIE_SECTIONS = frozenset((
-    '86821d1c7128fc3dfa51e6eb07e22ea7a4e51d6ffbd251c1f67b478dc6c6f3bc',  # Hitomi, Leifang
-    '47b57dc1b20c9fcb925af28e1abf757707abe0315532c38ddd75e113f66b1541',  # Ayane, Kasumi
-    'adac8f8b7448682837218b20ddf5bdddc92b17fb3f7a2d33fccec6fa340adf09',  # Tina
-    '427f1044d32ad6aa033fd09c6375ab1737359b74dd456f01872030e263a30651',  # Helena, Lisa
-    'd74557312c2c656224a67442668ae8ce992739ffba11bd3bf62059f113ac3370',  # Christie
-))
-
-
-def has_sirius_ties(cat):
-    _, _, start, end, _ = companion_header(cat)
-    return hashlib.sha256(memoryview(cat)[start:end]).hexdigest() in SIRIUS_TIE_SECTIONS
+# Every wearer of these registered US outfits has the two rigid tie draws and
+# eight chains verified against the XBE. Each load uses the wearer's own CAT.
+TIE_OUTFITS = frozenset((*range(1, 10), *range(24, 31), *range(121, 124),
+                         *range(130, 133), *range(231, 238), *range(242, 245)))
 
 
 def garment_strands(model, cat, outfit):
-    if outfit in (18, 19, 20) or has_sirius_ties(cat):
+    if outfit in (18, 19, 20) or outfit in TIE_OUTFITS:
         return GarmentStrands(model, cat, outfit)
     return None
