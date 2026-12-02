@@ -11,11 +11,11 @@ from disc import Disc
 from exporter import read_character
 from joints import inverse_affine
 from model_animation import parse_clip
-from model_format import companion_header
+from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
 from playback import Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import Chain, add, helena_strands, read_strands, local_frames, transform
+from secondary import Chain, add, has_sirius_ties, helena_strands, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -30,11 +30,20 @@ def directory(cat):
     return data, entries
 
 
+def outfit_hashes():
+    path = Path(__file__).resolve().parents[1] / 'app/src/main/python/characters/outfit_hashes.json'
+    return json.loads(path.read_text())
+
+
+def costume_cat(disc, hashes, ordinal):
+    size, digest = hashes[str(ordinal)]
+    return disc.member(b'datahdd.afs', ordinal, dict(bytes=size, sha256=digest, name=str(ordinal)))
+
+
 def inventory(fd):
     disc = Disc(fd)
     exe = disc.executable()
-    hashes = json.loads((Path(__file__).resolve().parents[1] /
-                         'app/src/main/python/characters/outfit_hashes.json').read_text())
+    hashes = outfit_hashes()
     seen, kinds = set(), Counter()
     populated = 0
     for char in roster().values():
@@ -43,8 +52,7 @@ def inventory(fd):
             if index in seen:
                 continue
             seen.add(index)
-            size, digest = hashes[str(index)]
-            cat = disc.member(b'datahdd.afs', index, dict(bytes=size,sha256=digest,name=str(index)))
+            cat = costume_cat(disc, hashes, index)
             _, entries = directory(cat)
             populated += bool(entries)
             kinds.update({kind for kind, _ in entries})
@@ -252,6 +260,23 @@ def verify_costume(fd, key, outfit, native, worlds, path):
         print(key,outfit,slot,tick,'native vs frozen',worst,flush=True)
 
 
+def sirius_variants(fd, key, reference):
+    """Classify all registered outfits independently of the runtime fingerprint list."""
+    disc = Disc(fd)
+    catalog = suits(disc.executable(), roster()[key]['cid'])
+    hashes = outfit_hashes()
+    matched = []
+    for outfit, entry in catalog.items():
+        cat = costume_cat(disc, hashes, entry['cat'])
+        compatible = directory(cat)[0] == reference
+        assert has_sirius_ties(cat) == compatible, (key, outfit)
+        if compatible:
+            matched.append(outfit)
+    expected = {'tina':16, 'christie':29}.get(key, 26)
+    assert len(matched) == expected and set(range(1,10)).issubset(matched)
+    return matched
+
+
 def check_family(fd,key,outfit,path):
     _, _, assets = read_character(fd,key,outfit)
     slots = [slot for slot in clip_catalog(assets[-1]) if 61 <= slot <= 63][:2]
@@ -267,9 +292,14 @@ def check_family(fd,key,outfit,path):
         # Every colour variant must have the identical short records and copy lists.
         # Check its own mesh, materials and frozen/live GLBs as well.
         section = directory(assets[3])[0]
-        for variant in range(1,10):
+        for variant in sirius_variants(fd, key, section):
             _,_,other = read_character(fd,key,variant)
             assert directory(other[3])[0] == section and other[-1] == assets[-1]
+            draws, skipped = companion_draws(other[3])
+            assert not skipped and {2,3}.isdisjoint(draw['object'] for draw in draws)
+            for oid in (2,3):
+                (stream,) = read_mesh(other[2], oid).streams
+                assert stream[2:] == (32,130), (key, variant, oid, stream)
             verify_costume(fd,key,variant,native,worlds,path)
     else:
         verify_costume(fd,key,outfit,native,{(*pose,1):w[0] for pose,w in poses.items()},path)

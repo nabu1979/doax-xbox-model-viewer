@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 
 from fighting_costumes import catalog_from_iso
+from fighting_head_strands import head_strands
 from disc import Disc
 from doa2u_head import restore_member
 
@@ -13,7 +14,7 @@ def words(data, pos, count):
     return struct.unpack_from(f'<{count}I', data, pos)
 
 
-def apv_shapes(model, cat, index):
+def apv_shapes(model, cat, index, *, vertices=None):
     base, = words(cat, 12, 1)
     if cat[base:base+4] != b'apv\0':
         raise ValueError("Missing DOA2U APV section")
@@ -27,6 +28,8 @@ def apv_shapes(model, cat, index):
     addresses = words(cat,base+dest,count)
     if any(d % stride or d >= num*stride for d in addresses):
         raise ValueError("APV vertex outside its mesh")
+    if vertices is not None:
+        vertices.update(address//stride for address in addresses)
     original = [struct.unpack_from('<3f',model,start+d) for d in addresses]
     shapes = [[struct.unpack_from('<3f',cat,base+p+12*i) for i in range(count)]
               for p in words(cat,base+shapes,2*n)[::2]]
@@ -36,7 +39,7 @@ def apv_shapes(model, cat, index):
     return oid, count, len(set(addresses)), error, delta
 
 
-def lnk_shapes(model, cat, index, oid):
+def lnk_shapes(model, cat, index, oid, *, vertices=None):
     base, end = words(cat, 12, 2)
     if cat[base:base+8] != b'LNK\x000100':
         raise ValueError("Missing DOA3 LNK 0100 section")
@@ -64,6 +67,8 @@ def lnk_shapes(model, cat, index, oid):
             error = max(error, *(abs(a-b/32768) for a,b in zip(p,q)))
     assert cursor+4 == rec+offsets[1] and words(cat,cursor,1) == (0,)
     assert error < 4e-5
+    if vertices is not None:
+        vertices.update(seen)
     delta = []
     for offset in offsets[2:]:
         block = cat[rec+offset:rec+offset+span]
@@ -81,16 +86,20 @@ def main(iso):
             row, = (e for e in entries.values() if e['name'].lower() == 'kas00.'+ext)
             return disc.read(row['offset'], row['size'])
         model, cat = member('xpr'), member('cat')
+    eyes, mouth = set(), set()
     if ultimate:
         model = restore_member(model, companion=False)
         cat = restore_member(cat, companion=True)
-        results = [apv_shapes(model,cat,i) for i in (2,3,4)]
+        results = [apv_shapes(model,cat,i,vertices=region) for i,region in ((2,eyes),(3,mouth),(4,None))]
     else:
-        results = [lnk_shapes(model,cat,i,oid) for i,oid in ((0,5),(2,5),(3,1))]
+        results = [lnk_shapes(model,cat,i,oid,vertices=region) for i,oid,region in ((0,5,eyes),(2,5,mouth),(3,1,None))]
     for region, result in zip(('eyes','mouth','chest'),results):
         oid, groups, vertices, err, delta = result
         print(edition, region, 'OBJ',oid, 'groups',groups,'vertices',vertices,
               'neutral max error',err,'max travel per shape',delta)
+    sizes, materials = head_strands(model,cat,ultimate,(eyes,mouth))
+    print(edition, 'head chains, links, primary/sibling vertices', sizes,
+          'head texture indices', materials, 'overlap with eye/mouth shapes', 0)
 
 
 if __name__ == '__main__':

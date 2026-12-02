@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**0.4.10-preview（arm64）**　Albireoなど20着で、着用者に応じた結びひもを復元しました。新たに129通りの組み合わせで揺れと停止フレームのGLB保存に対応します。[衣装と着用者の対応表](docs/research/2026-12-02-doax-wardrobe-ties.md)
+
 **0.4.9-preview（arm64）**　8人全員でSiriusなど9着の首と背中の結びひもを復元し、DhenebとArcturusの揺れにも対応しました。12着の揺れを表示・静止GLBの両方に反映します。[対応衣装と照合結果](docs/research/2026-12-02-sirius-attachments.md)
 
 **[0.4.8-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Ih2GY22yDgkNkt5PVg1Hb7Zqk4nEYeVg/view)**　衣装を変更しても視点とフレームを保持します。下のメニューは操作を終えて4秒でフェードアウトし、画面に触れると戻ります。8人全員のSpicaで、水着パーツの揺れを表示と停止フレームのGLBに反映します。
@@ -67,6 +69,8 @@ python tools/check_wardrobe.py /path/to/game.iso
 
 ## 研究記録
 
+- [DOAXの着用者別の結びひもとAndroid検証](docs/research/2026-12-02-doax-wardrobe-ties.md)
+- [DOA2 UltimateとDOA3のかすみの髪と顔の頂点の比較](docs/research/2026-12-02-fighting-head-strands.md)
 - [Siriusの結びひもと衣装12着の二次変形](docs/research/2026-12-02-sirius-attachments.md)
 - [Spicaの14本の連鎖、着替え時の視点とメニューの検証](docs/research/2026-12-02-spica-and-wardrobe-view.md)
 
