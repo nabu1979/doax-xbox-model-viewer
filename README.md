@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**[0.4.8-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Ih2GY22yDgkNkt5PVg1Hb7Zqk4nEYeVg/view)**　衣装を変更しても視点とフレームを保持します。下のメニューは操作を終えて4秒でフェードアウトし、画面に触れると戻ります。8人全員のSpicaで、水着パーツの揺れを表示と停止フレームのGLBに反映します。
+
 **[0.4.7-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Xf1VBnAzHIZdkJOwEaRho8iwiQGHRwBC/view)**　1本指で回転、2本指でピンチとパンができ、指を離すと滑らかに減速します。エレナのポニーテールとリボンの揺れ、身体との接触を表示と静止GLBに反映します。
 
 **[0.4.6-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Jm1ek7RYshi56IH3sTRqlyxjzplQDB6T/view)**　8人の自動瞬きに対応しました。モーションの再生中・一時停止中ともにまぶたが動き、静止GLBに保存ボタンを押したときの目の形が残ります。
@@ -62,6 +64,8 @@ python tools/check_wardrobe.py /path/to/game.iso
 `check_motion.py` は全モーションの先頭・中央・末尾の行列を評価し、各キャラクターの3姿勢について、表示用スキンから計算した頂点・法線と静止GLBを照合します。
 
 ## 研究記録
+
+- [Spicaの14本の連鎖、着替え時の視点とメニューの検証](docs/research/2026-12-02-spica-and-wardrobe-view.md)
 
 - [Androidのカメラ操作と換算値](docs/research/2026-12-02-orbit-camera.md)
 - [エレナの髪・リボンと衣装パーツの二次更新](docs/research/2026-12-02-doax-strands.md)

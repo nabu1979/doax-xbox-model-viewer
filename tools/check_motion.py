@@ -15,7 +15,10 @@ def rows(glb, index, fmt):
 
 def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
     errors = {'POSITION': 0., 'NORMAL': 0.}
-    for source, static in zip(live.doc['meshes'], baked.doc['meshes'], strict=True):
+    nodes = live.doc['nodes']
+    palettes = [[int(nodes[j]['name'].removeprefix('joint_')) for j in skin['joints']] for skin in live.doc['skins']]
+    mesh_skins = {node['mesh']: palettes[node['skin']] for node in nodes if 'mesh' in node}
+    for mesh_index, (source, static) in enumerate(zip(live.doc['meshes'], baked.doc['meshes'], strict=True)):
         for a,b in zip(source['primitives'], static['primitives'], strict=True):
             assert a['material'] == b['material']
             assert rows(live,a['indices'],'H') == rows(baked,b['indices'],'H')
@@ -43,7 +46,7 @@ def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
                 out = [0.,0.,0.]
                 for bone, weight in zip(bones,w):
                     if weight:
-                        m = matrices[bone]
+                        m = matrices[mesh_skins[mesh_index][bone]]
                         for k in range(3):
                             out[k] += weight*(v[0]*m[k]+v[1]*m[k+4]+v[2]*m[k+8]+
                                               (m[k+12] if name=='POSITION' else 0))

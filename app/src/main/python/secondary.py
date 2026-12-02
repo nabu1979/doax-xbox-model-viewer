@@ -1,4 +1,4 @@
-"""DOAX CAT secondary chains used by Helena's ponytail and bow in the isolated viewer."""
+"""DOAX CAT chains for secondary vertex motion in the isolated viewer."""
 import math
 import struct
 from array import array
@@ -50,20 +50,21 @@ class Strand:
     contacts: list
 
 
-def helena_strands(model, cat):
+def read_strands(model, cat, ordinals, selector, object_id, parent):
     _, _, section, end, _ = companion_header(cat)
     data = memoryview(cat)[section:end]
-    def word(p):
-        return struct.unpack_from('<I',data,p)[0]
-    result = []
-    obj = struct.unpack_from('<I',model,48)[0]  # head OBJ 2
+    obj, = struct.unpack_from('<I',model,40+4*object_id)
+    weights, = struct.unpack_from('<I',model,obj+4)
     vertices, = struct.unpack_from('<I',model,obj+32)
-    for ordinal in (8,9,10):
+    stride = 32 + 4*weights
+    result = []
+    for ordinal in ordinals:
         kind, p = struct.unpack_from('<2I',data,ordinal*8)
-        count, bone = data[p:p+2]
+        count, bone, flags, mode = struct.unpack_from('<4B',data,p)
         contacts, resource, coords, copies = struct.unpack_from('<4I',data,p+72)
-        if (kind,bone,tuple(struct.unpack_from('<2H',data,resource))) != (1,1,(0xfffe,2)):
-            raise ValueError('Unexpected Helena strand binding')
+        selected = struct.unpack_from('<2H',data,resource)
+        if (kind,bone,selected,mode) != (1,parent,(selector,object_id),1):
+            raise ValueError('Unexpected CAT strand binding')
         nodes = []
         for _ in range(count):
             rows = {}
@@ -73,13 +74,14 @@ def helena_strands(model, cat):
                 if point[0] == 999.:
                     break
                 while True:
-                    dst = word(copies)
+                    dst, = struct.unpack_from('<I',data,copies)
                     copies += 4
                     if dst == 0xffffffff:
                         break
-                    if dst & 30 or (dst >> 5) >= vertices:
-                        raise ValueError('Strand vertex outside head geometry')
-                    rows[dst >> 5] = point
+                    vertex, remainder = divmod(dst & ~1, stride)
+                    if remainder or vertex >= vertices:
+                        raise ValueError('CAT strand destination outside vertex stream')
+                    rows[vertex] = point
                     if not dst & 1:
                         break
             nodes.append(rows)
@@ -87,12 +89,24 @@ def helena_strands(model, cat):
         while data[contacts+1] != 255:
             joint, typ, _, _, *args = struct.unpack_from('<4B6f',data,contacts)
             if typ not in (1,3,4) or joint >= 32:
-                raise ValueError('Unsupported Helena body contact')
+                raise ValueError('Unsupported strand contact')
             shapes.append((joint,typ,args))
             contacts += 28
         params = struct.unpack_from('<15f',data,p+4)
         result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes))
     return result
+
+
+def helena_strands(model, cat):
+    return read_strands(model, cat, (8,9,10), 0xfffe, 2, 1)
+
+
+def spica_strands(model, cat):
+    _, _, section, _, _ = companion_header(cat)
+    count = 14
+    if cat[section+8*count] != 0xff:
+        raise ValueError('Unexpected Spica chain directory')
+    return read_strands(model, cat, range(count), 0xfff9, 1, 0)
 
 
 def project(p, kind, a):
@@ -299,3 +313,29 @@ def inside_contact(point, kind, args, padding):
         delta = (x-args[0], y-args[1], z-args[2])
         radius = args[3]
     return math.hypot(*delta) < radius+padding
+
+
+class Spica:
+    """Selector FFF9 writes OBJ 1 positions after the costume APV pass."""
+    object_id = 1
+
+    def __init__(self, model, cat):
+        self.strands = spica_strands(model, cat)
+        obj, = struct.unpack_from('<I', model, 40 + 4*self.object_id)
+        weights, = struct.unpack_from('<I', model, obj+4)
+        self.stride = 32+4*weights
+        self.buffer, = struct.unpack_from('<I', model, obj+36)
+        nodes = (row for strand in self.strands for row in strand.nodes)
+        self.vertices = {}
+        for node, rows in enumerate(nodes):
+            for vertex, point in rows.items():
+                if vertex in self.vertices:
+                    raise ValueError('Overlapping costume strand destinations')
+                self.vertices[vertex] = node, point
+
+    def bake(self, model, matrices):
+        result = bytearray(model)
+        for vertex, (node, point) in self.vertices.items():
+            position = transform(matrices[node], point)
+            struct.pack_into('<3f', result, self.buffer + self.stride*vertex, *position)
+        return result

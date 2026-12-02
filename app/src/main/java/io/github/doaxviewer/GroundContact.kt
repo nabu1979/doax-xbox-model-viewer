@@ -100,6 +100,22 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                 return bin + views.getJSONObject(a.getInt("bufferView")).optInt("byteOffset") + a.optInt("byteOffset")
             }
             val meshes = doc.getJSONArray("meshes")
+            val nodes = doc.getJSONArray("nodes")
+            val skins = doc.getJSONArray("skins")
+            val palettes = Array(skins.length()) { skin ->
+                val joints = skins.getJSONObject(skin).getJSONArray("joints")
+                IntArray(joints.length()) { j ->
+                    nodes.getJSONObject(joints.getInt(j)).getString("name").removePrefix("joint_").toInt()
+                }
+            }
+            val meshSkins = IntArray(meshes.length())
+            val jointNodes = mutableMapOf<Int,JSONObject>()
+            for (i in 0 until nodes.length()) {
+                val node = nodes.getJSONObject(i)
+                if (node.has("mesh")) meshSkins[node.getInt("mesh")] = node.getInt("skin")
+                val name = node.optString("name")
+                if (name.startsWith("joint_")) jointNodes[name.removePrefix("joint_").toInt()] = node
+            }
             val ends = ArrayList<Int>()
             val rows = ArrayList<Int>()
             val points = ArrayList<Float>()
@@ -158,23 +174,22 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                                 }
                             }
                         }
-                        rows.add((data.getShort(joints + 2*idx).toInt() and 65535) * 16)
+                        val localJoint = data.getShort(joints + 2*idx).toInt() and 65535
+                        rows.add(palettes[meshSkins[i]][localJoint] * 16)
                         for (axis in 0..2) points.add(weight * data.getFloat(p + 4*(3*v+axis)))
                         points.add(weight)
                     }
                     ends.add(rows.size)
                 }
             }
-            val bones = doc.getJSONArray("skins").getJSONObject(0).getJSONArray("joints")
-            val nodes = doc.getJSONArray("nodes")
-            val initial = FloatBuffer.allocate(bones.length() * 16)
-            for (i in 0 until bones.length()) {
-                val matrix = nodes.getJSONObject(bones.getInt(i)).getJSONArray("matrix")
+            val initial = FloatBuffer.allocate(jointNodes.size * 16)
+            for (i in 0 until jointNodes.size) {
+                val matrix = jointNodes.getValue(i).getJSONArray("matrix")
                 for (k in 0..15) initial.put(matrix.getDouble(k).toFloat())
             }
             return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(),
                 morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(),
-                lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, bones.length()).apply {
+                lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, jointNodes.size).apply {
                 update(initial, initialWeight)
             }
         }

@@ -11,7 +11,7 @@ from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
 from rig import Rig
-from secondary import HelenaHair, StrandTimeline
+from secondary import HelenaHair, Spica, StrandTimeline, transform
 
 
 def mirror(v):
@@ -94,6 +94,15 @@ class Playback:
             raise ValueError("Unexpected eye binding in this character")
         self.blinks = eye_scripts(self.rig)
         self.hair = HelenaHair(body, cat) if key == "helena" else None
+        self.costume = Spica(suit, suit_cat) if self.char["outfit_id"] == 18 else None
+        self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
+        self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
+        if self.costume:
+            # The actor draws its chains after the APV update. Keep APV for every
+            # other vertex, including the fixed roots of the garment attachments.
+            garment = self.bindings[1].get(self.costume.object_id, {})
+            for vertex in self.costume.vertices:
+                garment.pop(self.costume.buffer + self.costume.stride*vertex, None)
         self.timeline = None
         self.recipes, self.joints = {}, {}
         self.fit = None
@@ -112,8 +121,8 @@ class Playback:
             self.clip = parse_clip(self.assets[-1], slot)
             self.clip_slot = slot
             self.timeline = ChestTimeline(self.rig, self.prepared, self.clip)
-            if self.hair:
-                self.strand_timeline = StrandTimeline(self.hair.strands)
+            if self.strands:
+                self.strand_timeline = StrandTimeline(self.strands)
 
     def chest_weight(self, slot, tick):
         self.select_clip(slot)
@@ -123,18 +132,25 @@ class Playback:
         def world_at(frame):
             return self.rig.evaluate(self.prepared, self.clip, frame)
         links = self.strand_timeline.at(tick, world_at, world)
-        return self.hair.clear_body(links, world)
+        if self.hair:
+            self.hair.clear_body(links[:self.hair_nodes], world)
+        return links
 
     def evaluate(self, slot, tick):
         self.select_clip(slot)
         world = self.rig.evaluate(self.prepared, self.clip, tick)
         offsets = self.prepared[0]['offsets']
         axes = {}
-        strands = self.strand_frames(tick, world) if self.hair else []
+        strands = self.strand_frames(tick, world) if self.strands else []
         result = []
         for kind, index, arg in self.recipes:
             if kind == 'palette':
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
+            elif kind == 'costume':
+                # Each driven vertex is rigidly weighted to palette bone 0. The
+                # native draw writes XYZ only, so its normal still follows bone 0.
+                matrix = list(world[0])
+                matrix[12:15] = transform(world[0], transform(strands[self.hair_nodes+index], arg))
             elif kind == 'strand':
                 matrix = self.hair.skin_matrix(world[1], strands[index], arg)
             else:
@@ -176,6 +192,16 @@ class Playback:
                 pos[start+vertex] = source
                 ids[start+vertex] = tuple(self.recipe(('strand',node,i)) for i in range(4))
                 weights[start+vertex] = barycentric
+        if self.costume and model is self.assets[2] and oid == self.costume.object_id:
+            start = next(i for i, address, _, _ in mesh.streams if address == self.costume.buffer)
+            weights = list(weights)
+            for vertex, (node, point) in self.costume.vertices.items():
+                i = start+vertex
+                if weights[i] != (0.,0.,0.,1.) or ops[3] != (0, []):
+                    raise ValueError('Unexpected Spica vertex palette')
+                pos[i] = (0.,0.,0.)
+                ids[i] = (self.recipe(('costume',node,point)),0,0,0)
+                weights[i] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights
 
     def preview(self, slot, tick):
@@ -191,6 +217,9 @@ class Playback:
             body_draws.append(dict(object=oid,bone=a))
         doc = Document()
         points = []
+        # Filament has a per-skin joint limit. The actor and garment can share
+        # rig nodes while each uses a compact skin of its own.
+        palettes = [{}, {}] if self.costume else None
         chest_weight = self.chest_weight(slot, tick)
         for label,model,draws,extra,bound in ((self.char['stem'],body,body_draws,inserts,self.bindings[0]),
                                         (self.char['title'],suit,suit_draws,{},self.bindings[1])):
@@ -204,12 +233,17 @@ class Playback:
                 amount = 0. if is_eye else chest_weight
                 for i, values in shapes:
                     pos[i] = values[0]
+                skin = int(palettes is not None and model is suit)
+                local_ids = ids
+                if palettes is not None:
+                    palette = palettes[skin]
+                    local_ids = [tuple(palette.setdefault(bone,len(palette)) for bone in row) for row in ids]
                 attrs = dict(POSITION=doc.accessor(list(map(mirror,pos)),'VEC3',target=34962,bounds=True),
                              NORMAL=doc.accessor(list(map(mirror,normals)),'VEC3',target=34962),
                              TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962),
-                             JOINTS_0=doc.accessor(ids,'VEC4',5123,34962),
+                             JOINTS_0=doc.accessor(local_ids,'VEC4',5123,34962),
                              WEIGHTS_0=doc.accessor(weights,'VEC4',target=34962))
-                emit_mesh(doc,label,oid,mesh,attrs,materials,skin=0)
+                emit_mesh(doc,label,oid,mesh,attrs,materials,skin=skin)
                 if shapes:
                     targets = []
                     for side in range(1, len(shapes[0][1])):
@@ -237,18 +271,27 @@ class Playback:
             nodes.append(dict(name=f'joint_{i}',matrix=gl_matrix(matrix)))
         nodes[0]['children'].extend(bones)
         identity = [int(i%5==0) for i in range(16)]
-        doc.json['skins'] = [dict(joints=bones,skeleton=0,
-                                  inverseBindMatrices=doc.accessor([identity]*len(bones),'MAT4'))]
+        skins = palettes if palettes is not None else [range(len(bones))]
+        doc.json['skins'] = []
+        for skin in skins:
+            if len(skin) > 256:
+                raise ValueError('Joint count exceeds the Filament skin limit')
+            doc.json['skins'].append(dict(joints=[bones[i] for i in skin], skeleton=0,
+                                         inverseBindMatrices=doc.accessor([identity]*len(skin),'MAT4')))
         return pack(doc)
 
     def save(self, slot, tick, filename, blink=0.):
         if not 0. <= blink <= 1.:
             raise ValueError('Invalid eyelid closure')
         weight = self.chest_weight(slot, tick)
-        body, *remaining = self.assets
-        if self.hair:
+        body, cat, suit, suit_cat, motion = self.assets
+        if self.strands:
             world = self.rig.evaluate(self.prepared, self.clip, tick)
-            body = self.hair.bake(body, self.strand_frames(tick, world))
-        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), body, *remaining,
+            links = self.strand_frames(tick, world)
+            if self.hair:
+                body = self.hair.bake(body, links[:self.hair_nodes])
+            if self.costume:
+                suit = self.costume.bake(suit, links[self.hair_nodes:])
+        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), body,cat,suit,suit_cat,motion,
                                            chest_bindings=self.bindings, chest_weight=weight,
                                            eyelids=self.eyelids, blink=blink))

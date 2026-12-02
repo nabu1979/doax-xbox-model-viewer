@@ -39,6 +39,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var viewport: FrameLayout
     private lateinit var surface: TextureView
     private val orbit = OrbitCamera()
+    private var needsInitialFit = false
+    private var projectionDirty = true
+    private lateinit var dock: View
+    private lateinit var idlePanel: IdlePanel
+    private var sideDock = false
     private lateinit var studioCamera: Camera
     private lateinit var panel: LinearLayout
     private lateinit var grading: ColorGrading
@@ -151,10 +156,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         finish = Finish.values().getOrNull(state?.getInt("finish") ?: 0) ?: Finish.TEXTURE
         rotating = state?.getBoolean("rotating") ?: false
         pendingImage = state?.getString("image")?.let { File(cacheDir, it) }
-        val wide = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val layout = LinearLayout(this).apply {
-            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        }
+        sideDock = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val layout = FrameLayout(this)
         surface = TextureView(this).apply { contentDescription = "3Dモデル" }
         viewport = FrameLayout(this).apply { addView(surface, FrameLayout.LayoutParams(-1, -1)) }
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(2),dp(16),dp(3)) }
@@ -174,16 +177,19 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         selection.addView(picker, LinearLayout.LayoutParams(0, -2, 0.40f))
         outfitPicker = Button(this).apply {
             text = "衣装を選ぶ"
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
             isEnabled = false
             isAllCaps = false
             setOnClickListener {
                 if (playing) freeze()
+                orbit.cancel()
                 chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${wardrobe.size}着）", "衣装名・番号で検索",
                     "doax/${keys[selected]}/outfits", wardrobe, outfitId, Outfit::id) { outfit ->
                     val next = outfit.id
                     if (next != outfitId) {
                         outfitId = next
-                        iso?.let { load(it, displayedSlot, displayedTick) }
+                        iso?.let { load(it, displayedSlot, displayedTick, keepView = true) }
                     }
                 }
             }
@@ -216,17 +222,19 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
                 super.onTextChanged(text, start, before, count)
                 visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+                if (::idlePanel.isInitialized && !text.isNullOrEmpty()) {
+                    idlePanel.show()
+                    idlePanel.schedule()
+                }
             }
         }.apply { text = "端末内の北米版ISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
         controls.addView(status)
-        if (wide) {
-            layout.addView(viewport, LinearLayout.LayoutParams(0, -1, 1f))
-            layout.addView(ScrollView(this).apply { setBackgroundColor(backdrop.panel); addView(controls) },
-                LinearLayout.LayoutParams(dp(276), -1))
-        } else {
-            layout.addView(viewport, LinearLayout.LayoutParams(-1, 0, 1f))
-            layout.addView(controls)
-        }
+        layout.addView(viewport, FrameLayout.LayoutParams(-1,-1))
+        dock = if (sideDock) ScrollView(this).apply { addView(controls) } else controls
+        val dockBounds = if (sideDock) FrameLayout.LayoutParams(dp(276),-1,android.view.Gravity.RIGHT)
+            else FrameLayout.LayoutParams(-1,-2,android.view.Gravity.BOTTOM)
+        layout.addView(dock, dockBounds)
+        idlePanel = IdlePanel(dock) { playback != null && !saving && pendingSave == null && pendingImage == null }
         setContentView(layout)
         val helper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
         // Release our camera before ModelViewer's detach listener destroys the engine.
@@ -265,13 +273,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val lightOptions = LightManager.ShadowOptions().apply { mapSize = 512; blurWidth = 5f }
         LightManager.Builder(LightManager.Type.DIRECTIONAL).direction(-0.45f,-0.85f,0.65f)
             .intensity(100_000f).castShadows(true).shadowOptions(lightOptions).build(viewer.engine, viewer.light)
-        surface.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            if (r > l && b > t && (r-l != orbit.width || b-t != orbit.height)) {
-                orbit.width = r-l
-                orbit.height = b-t
-                studioCamera.setProjection(OrbitCamera.FOV, orbit.width.toDouble()/orbit.height,
-                    viewer.cameraNear.toDouble(), viewer.cameraFar.toDouble(), Camera.Fov.VERTICAL)
-                resetCamera()
+        surface.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r-l != or-ol || b-t != ob-ot) {
+                projectionDirty = true
+                refreshView()
             }
         }
         surface.setOnTouchListener(OrbitTouch(orbit, ::refreshView))
@@ -344,6 +349,41 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             }
         }
         refreshView()
+    }
+
+    private fun updateCameraProjection() {
+        val width = surface.width
+        val height = surface.height
+        orbit.width = (width - if (sideDock) dock.width else 0).coerceAtLeast(1)
+        orbit.height = (height - if (sideDock) 0 else dock.height).coerceAtLeast(1)
+        val near = viewer.cameraNear.toDouble()
+        val units = 2 * near * kotlin.math.tan(Math.toRadians(OrbitCamera.FOV) / 2) / orbit.height
+        val left = -.5 * orbit.width * units
+        val top = .5 * orbit.height * units
+        // Extend the same image behind the dock. Fading it never changes projection.
+        studioCamera.setProjection(Camera.Projection.PERSPECTIVE, left, left+width*units,
+            top-height*units, top, near, viewer.cameraFar.toDouble())
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (::idlePanel.isInitialized && idlePanel.touch(event)) return true
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (::idlePanel.isInitialized) {
+            idlePanel.show()
+            idlePanel.schedule()
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(focus: Boolean) {
+        super.onWindowFocusChanged(focus)
+        if (::idlePanel.isInitialized) {
+            idlePanel.suspend()
+            if (focus) idlePanel.schedule()
+        }
     }
 
     private fun resetCamera() {
@@ -636,7 +676,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                               val slot: Int, val tick: Int)
 
     private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
-                     selectingDisc: Boolean = false, notice: String? = null) {
+                     selectingDisc: Boolean = false, notice: String? = null, keepView: Boolean = false) {
         val previousDisc = iso ?: discPrefs.getString("uri", null)?.let(Uri::parse)
         val previousSlot = displayedSlot
         val previousTick = displayedTick
@@ -653,6 +693,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         source.isEnabled = false
         picker.isEnabled = false
         outfitPicker.isEnabled = false
+        idlePanel.show()
         val requestedOutfit = outfitId
         controls.visibility = View.GONE
         contact = null
@@ -688,18 +729,20 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     joints = IntArray(loaded.info.getInt("joints")) { i ->
                         tm.getInstance(asset.getFirstEntityByName("joint_" + i)).also { check(it != 0) }
                     }
-                    val fit = loaded.info.getJSONArray("fit")
-                    val scale = fit.getDouble(3).toFloat()
-                    val matrix = baseTransform
-                    for (i in 0..2) {
-                        matrix[i*5] = scale
-                        matrix[12+i] = -scale * fit.getDouble(i).toFloat()
+                    if (!keepView) {
+                        val fit = loaded.info.getJSONArray("fit")
+                        val scale = fit.getDouble(3).toFloat()
+                        for (i in 0..2) {
+                            baseTransform[i*5] = scale
+                            baseTransform[12+i] = -scale * fit.getDouble(i).toFloat()
+                        }
+                        baseTransform[14] -= 4f
+                        baseTransform[15] = 1f
+                        needsInitialFit = true
+                        projectionDirty = true
                     }
-                    matrix[14] -= 4f
-                    matrix[15] = 1f
                     contact = loaded.preview.contact
                     positionModel()
-                    if (savedSlot < 0 || selectingDisc) resetCamera()
                     updateFloorVisibility()
                     viewer.engine.renderableManager.apply {
                         val instances = asset.renderableEntities.map { getInstance(it) }
@@ -723,6 +766,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     requestedTick = loaded.tick
                     atEnd = false
                     playback = loaded.session
+                    idlePanel.schedule()
                     val rows = loaded.info.getJSONArray("outfits")
                     wardrobe = (0 until rows.length()).map { i ->
                         val row = rows.getJSONArray(i)
@@ -782,6 +826,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onResume() { super.onResume(); refreshView(); Choreographer.getInstance().postFrameCallback(this) }
     override fun onPause() {
         if (playing) freeze()
+        idlePanel.suspend()
         orbit.cancel()
         blinkTimeline?.suspendClock()
         Choreographer.getInstance().removeFrameCallback(this)
@@ -801,7 +846,18 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         } else if (requestedTick >= 0) {
             dispatchPose()
         }
-        val cameraMoving = orbit.advance(time, rotating && playback != null)
+        // A new model is framed after the controls and status line finish measuring.
+        // Reloading a costume keeps both the orbit and the character's world transform.
+        val measured = surface.width > 0 && surface.height > 0 && !viewport.isLayoutRequested && !panel.isLayoutRequested
+        if (projectionDirty && measured) {
+            updateCameraProjection()
+            projectionDirty = false
+        }
+        if (needsInitialFit && contact != null && measured) {
+            resetCamera()
+            needsInitialFit = false
+        }
+        val cameraMoving = orbit.advance(time, rotating && playback != null && hasWindowFocus())
         if (cameraMoving) refreshView()
         if (cameraMoving || orbit.touching || time - lastRender >= 30_000_000L) {
             if (viewer.asset != null && viewer.progress < 1f) refreshView()
