@@ -4,6 +4,8 @@
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
+**[0.4.6-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1Jm1ek7RYshi56IH3sTRqlyxjzplQDB6T/view)**　8人の自動瞬きに対応しました。モーションの再生中・一時停止中ともにまぶたが動き、静止GLBに保存ボタンを押したときの目の形が残ります。
+
 **[0.4.5-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1d37KLm16pd0X63IlC87YQe-2NWv3jSj0/view)**　DOAXの身体と水着に胸の揺れを反映します。再生、一時停止、シーク、着替え、静止GLB保存で同じフレームの揺れを再現できます。
 
 **[0.4.4-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1sCL5MudU87o99vVJhmtOlzAz0iI27SSy/view)**　衣装とモーションの選択画面で、各行の☆を押すとお気に入りに登録できます。★を押すと解除します。「お気に入りのみ」と検索を併用できます。登録はキャラクターごとに端末内に保存します。

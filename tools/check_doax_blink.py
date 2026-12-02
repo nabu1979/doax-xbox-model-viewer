@@ -1,14 +1,16 @@
 """Run the verified US DOAX face update with a still actor (optional dependency: unicorn 2.x)."""
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import struct
 
 from check_reference import roster
-from disc import Disc
+from check_motion import compare_pose, Glb, rows
+from playback import Playback
 from rig import Rig
 
 
-def trace(exe):
+def trace(exe, cid=None):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
     from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
@@ -39,7 +41,7 @@ def trace(exe):
     write(apv, 6)
     write(apv+16, table)
     cpu.mem_write(actor+0xb4, b'\x01')
-    cpu.mem_write(0x4d6ff1, bytes([roster()['hitomi']['cid']]))
+    cpu.mem_write(0x4d6ff1, bytes([roster()['hitomi']['cid'] if cid is None else cid]))
     write(stack, ret)
     write(stack+4, 0)
     weights = []
@@ -52,11 +54,35 @@ def trace(exe):
     return weights
 
 
+def verify(fd, key, path):
+    session = Playback(fd,key)
+    native = trace(session.exe, session.char['cid'])
+    expected = [0.] * len(native)
+    start = 0
+    for script in session.blinks:
+        for i, w in enumerate(script['weights']):
+            expected[start+i] = w
+        start += script['activeTicks'] + 60
+    assert max(abs(a-b) for a,b in zip(native, expected, strict=True)) < 2e-7
+    assert [i for i,v in enumerate(native) if v>.9999 and native[i-1]<.9999] == [13,91,112,196]
+
+    pose = session.char['slot'], session.char['tick']
+    live = Glb(session.preview(*pose))
+    eyes = [m for m in live.doc['meshes'] if m.get('weights') == [0.]]
+    assert len(eyes) == 1
+    primitive = eyes[0]['primitives'][0]
+    delta = rows(live,primitive['targets'][0]['POSITION'],'3f')
+    assert max(abs(v[1]) for v in delta) > .005
+    joints = list(struct.iter_unpack('<16f',session.matrices(*pose)))
+    for weight in (0., .5, 1.):
+        session.save(*pose,path,weight)
+        compare_pose(live,joints,Glb(path.read_bytes()),blink=weight)
+    print(key, 'native timing and three frozen eyelid poses passed', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    with parser.parse_args().iso.open('rb') as f:
-        values = trace(Disc(f.fileno()).executable())
-    assert [i for i,v in enumerate(values) if v>.9999 and values[i-1]<.9999] == [13,91,112,196]
-    assert all(abs(values[i]) < 1e-6 for i in (0,20,98,119,234))
-    print('Still actor, three eye scripts, fully closed at ticks 13, 91, 112, 196.')
+    with parser.parse_args().iso.open('rb') as f, TemporaryDirectory() as tmp:
+        for key in roster():
+            verify(f.fileno(),key,Path(tmp)/'blink.glb')

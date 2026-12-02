@@ -4,7 +4,8 @@ import struct
 from pathlib import Path
 
 import model_format as mf
-from chest import ChestTimeline, bindings, posed_positions, vertex_shapes
+from blink import eye_scripts
+from chest import ChestTimeline, bindings, eyelid_bindings, posed_positions, vertex_shapes
 from exporter import Document, add_materials, convert, draw_palette, emit_mesh, pack, read_character
 from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
@@ -87,13 +88,17 @@ class Playback:
         self.clip_slot, self.clip = None, None
         body, cat, suit, suit_cat, _ = self.assets
         self.bindings = (bindings(body, cat, body=True), bindings(suit, suit_cat))
+        self.eyelids = eyelid_bindings(body, cat)
+        if len(self.eyelids) != 1 or self.eyelids.keys() & self.bindings[0].keys():
+            raise ValueError("Unexpected eye binding in this character")
+        self.blinks = eye_scripts(self.rig)
         self.timeline = None
         self.recipes, self.joints = {}, {}
         self.fit = None
 
     def info(self):
         return json.dumps(dict(outfits=self.char["outfits"], outfit=self.char["outfit_id"], clips=list(self.catalog.items()), slot=self.char['slot'],
-                               tick=self.char['tick'], fit=self.fit, joints=len(self.recipes)))
+                               tick=self.char['tick'], fit=self.fit, joints=len(self.recipes), blinks=self.blinks))
 
     def recipe(self, key):
         return self.recipes.setdefault(key, len(self.recipes))
@@ -174,9 +179,12 @@ class Playback:
             for draw in draws:
                 oid = draw['object']
                 mesh,pos,normals,ids,weights = self.geometry(model,draw,extra.get(oid))
-                shapes = list(vertex_shapes(mesh, bound[oid])) if oid in bound else []
-                for i, (neutral, _, _) in shapes:
-                    pos[i] = neutral
+                is_eye = model is body and oid in self.eyelids
+                binding = self.eyelids[oid] if is_eye else bound.get(oid)
+                shapes = list(vertex_shapes(mesh, binding)) if binding else []
+                amount = 0. if is_eye else chest_weight
+                for i, values in shapes:
+                    pos[i] = values[0]
                 attrs = dict(POSITION=doc.accessor(list(map(mirror,pos)),'VEC3',target=34962,bounds=True),
                              NORMAL=doc.accessor(list(map(mirror,normals)),'VEC3',target=34962),
                              TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962),
@@ -185,16 +193,16 @@ class Playback:
                 emit_mesh(doc,label,oid,mesh,attrs,materials,skin=0)
                 if shapes:
                     targets = []
-                    for side in (1, 2):
+                    for side in range(1, len(shapes[0][1])):
                         delta = [(0., 0., 0.)] * len(pos)
                         for i, values in shapes:
                             delta[i] = mirror(tuple(b-a for a,b in zip(values[0], values[side])))
                         targets.append(dict(POSITION=doc.accessor(delta, 'VEC3', target=34962, bounds=True)))
                     surface = doc.json['meshes'][-1]
-                    surface['weights'] = [max(chest_weight, 0.), max(-chest_weight, 0.)]
+                    surface['weights'] = [0.] if is_eye else [max(amount, 0.), max(-amount, 0.)]
                     for primitive in surface['primitives']:
                         primitive['targets'] = targets
-                points.extend(zip(posed_positions(pos, shapes, chest_weight), ids, weights))
+                points.extend(zip(posed_positions(pos, shapes, amount), ids, weights))
             add_materials(doc,label,model,materials)
         matrices = self.evaluate(slot,tick)
         positions = []
@@ -214,6 +222,9 @@ class Playback:
                                   inverseBindMatrices=doc.accessor([identity]*len(bones),'MAT4'))]
         return pack(doc)
 
-    def save(self, slot, tick, filename):
+    def save(self, slot, tick, filename, blink=0.):
+        if not 0. <= blink <= 1.:
+            raise ValueError('Invalid eyelid closure')
         Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), *self.assets,
-                                           chest_bindings=self.bindings, chest_weight=self.chest_weight(slot,tick)))
+                                           chest_bindings=self.bindings, chest_weight=self.chest_weight(slot,tick),
+                                           eyelids=self.eyelids, blink=blink))

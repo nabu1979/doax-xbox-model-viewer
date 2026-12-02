@@ -69,7 +69,15 @@ class ChestTimeline:
 
 
 def bindings(model, cat, body=False):
-    """Map XPR vertex addresses to the three authored shapes selected by CAT kind 4."""
+    return shape_bindings(model, cat, range(4, 7) if body else range(4), chest=True)
+
+
+def eyelid_bindings(model, cat):
+    return shape_bindings(model, cat, (2,), chest=False)
+
+
+def shape_bindings(model, cat, indices_to_read, chest):
+    """Resolve CAT kind 4 bindings to XPR addresses and read only the authored shapes in use."""
     _, base, _, section, end = companion_header(cat)
     cursor = base
     while True:
@@ -86,31 +94,32 @@ def bindings(model, cat, body=False):
     if not 20 <= section < end <= len(cat) or apv[:4] != b'apv\0':
         raise ValueError('Missing APV section')
     result = {}
-    for index in range(min(word(4), 7 if body else 4)):
+    for index in range(min(word(4), max(indices_to_read)+1)):
         oid = cat[table + index]
         if oid >= 0xf0:
             break
         record = word(8 + 4*index)
-        if not record or (body and index < 4):
+        if not record or index not in indices_to_read:
             continue
         count, descriptor, vertices, normals, shapes, indices, _ = struct.unpack_from('<7I', apv, record)
         slot = (descriptor >> 16) & 15
-        if count != 3 or normals or slot not in (0, 2) or oid >= struct.unpack_from('<I', model, 24)[0]:
-            raise ValueError('Unsupported chest vertex binding')
+        supported = count == 3 if chest else count >= 2
+        if not supported or normals or slot not in (0, 2) or oid >= struct.unpack_from('<I', model, 24)[0]:
+            raise ValueError('Unsupported APV vertex binding')
         obj, = struct.unpack_from('<I', model, 40 + 4*oid)
         weights, blocks = struct.unpack_from('<2I', model, obj + 4)
         total, start = struct.unpack_from('<2I', model, obj + 32 + 16*slot)
         stride = 32 + 4*(weights + slot)
         if weights > 3 or blocks != 4 or start + total*stride > len(model):
-            raise ValueError('Invalid chest vertex stream')
-        offsets = [word(shapes + 8*i) for i in range(3)]
+            raise ValueError('Invalid APV vertex stream')
+        offsets = [word(shapes + 8*i) for i in range(3 if chest else 2)]
         target = result.setdefault(oid, {})
         for i in range(vertices):
             address = word(indices + 4*i)
             if address % stride or address >= total*stride:
                 raise ValueError('Invalid APV vertex offset')
             values = [struct.unpack_from('<3f', apv, offset + 12*i) for offset in offsets]
-            if body and index == 6:
+            if index == 6:
                 values = [(-x, y, z) for x,y,z in values]
             target[start + address] = values
     return result

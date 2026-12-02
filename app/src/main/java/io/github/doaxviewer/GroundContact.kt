@@ -8,6 +8,7 @@ import java.nio.FloatBuffer
 internal class GroundContact private constructor(private val ends: IntArray, private val rows: IntArray,
         private val points: FloatArray, private val morphTerms: IntArray,
         private val positive: FloatArray, private val negative: FloatArray,
+        private val lidTerms: IntArray, private val lidDelta: FloatArray,
         val initialWeight: Float, boneCount: Int) {
     private val posed = points.copyOf()
     private val bones = FloatArray(boneCount * 16)
@@ -30,6 +31,18 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
         }
         matrices.position(0)
         matrices.get(bones)
+        measure()
+    }
+
+    fun setBlink(amount: Float) {
+        for (i in lidTerms.indices) {
+            val start = 4 * lidTerms[i]
+            for (k in 0..2) posed[start+k] = points[start+k] + amount * lidDelta[3*i+k]
+        }
+        measure()
+    }
+
+    private fun measure() {
         var minX = Float.POSITIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
         var minZ = Float.POSITIVE_INFINITY
@@ -89,6 +102,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             val rows = ArrayList<Int>()
             val points = ArrayList<Float>()
             val morphTerms = ArrayList<Int>()
+            val lidTerms = ArrayList<Int>()
+            val lidDelta = ArrayList<Float>()
             val positive = ArrayList<Float>()
             val negative = ArrayList<Float>()
             var initialWeight = 0f
@@ -107,8 +122,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                 }
                 val mesh = meshes.getJSONObject(i)
                 val targets = primitives.getJSONObject(0).optJSONArray("targets")
-                val deltas = targets?.let { t -> IntArray(2) { offset(t.getJSONObject(it).getInt("POSITION")) } }
-                mesh.optJSONArray("weights")?.let {
+                val deltas = targets?.let { t -> IntArray(t.length()) { offset(t.getJSONObject(it).getInt("POSITION")) } }
+                mesh.optJSONArray("weights")?.takeIf { it.length() == 2 }?.let {
                     initialWeight = (it.getDouble(0) - it.getDouble(1)).toFloat()
                 }
                 val p = offset(pos)
@@ -125,10 +140,19 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                         if (deltas != null) {
                             val vertex = 12*v
                             if (deltas.any { d -> (0..2).any { data.getFloat(d + vertex + 4*it) != 0f } }) {
-                                morphTerms.add(rows.size)
-                                for (axis in 0..2) {
-                                    positive.add(weight * data.getFloat(deltas[0] + vertex + 4*axis))
-                                    negative.add(weight * data.getFloat(deltas[1] + vertex + 4*axis))
+                                when (deltas.size) {
+                                    1 -> {
+                                        lidTerms.add(rows.size)
+                                        for (axis in 0..2) lidDelta.add(weight * data.getFloat(deltas[0] + vertex + 4*axis))
+                                    }
+                                    2 -> {
+                                        morphTerms.add(rows.size)
+                                        for (axis in 0..2) {
+                                            positive.add(weight * data.getFloat(deltas[0] + vertex + 4*axis))
+                                            negative.add(weight * data.getFloat(deltas[1] + vertex + 4*axis))
+                                        }
+                                    }
+                                    else -> error("Unsupported preview morphs")
                                 }
                             }
                         }
@@ -147,7 +171,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                 for (k in 0..15) initial.put(matrix.getDouble(k).toFloat())
             }
             return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(),
-                morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(), initialWeight, bones.length()).apply {
+                morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(),
+                lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, bones.length()).apply {
                 update(initial, initialWeight)
             }
         }

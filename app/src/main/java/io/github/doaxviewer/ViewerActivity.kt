@@ -115,7 +115,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
     private var joints = IntArray(0)
-    private var morphInstances = IntArray(0)
+    private var chestInstances = IntArray(0)
+    private var eyelidInstances = IntArray(0)
+    private var blinkTimeline: BlinkTimeline? = null
+    private val eyelidWeight = floatArrayOf(0f)
     private val morphWeights = FloatArray(2)
     private var displayedSlot = -1
     private var displayedTick = 0
@@ -399,6 +402,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val tick = displayedTick
         val key = keys[selected]
         val savedOutfit = outfitId
+        val savedBlink = eyelidWeight[0]
         val version = generation
         saving = true
         save.isEnabled = false
@@ -408,7 +412,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             val result = runCatching {
                 val target = File.createTempFile("pose-", ".glb", cacheDir)
                 file = target
-                session.callAttr("save", slot, tick, target.absolutePath)
+                session.callAttr("save", slot, tick, target.absolutePath, savedBlink)
                 target
             }
             runOnUiThread {
@@ -614,7 +618,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         morphWeights[0] = maxOf(0f, weight)
         morphWeights[1] = maxOf(0f, -weight)
         val manager = viewer.engine.renderableManager
-        for (instance in morphInstances) manager.setMorphWeights(instance, morphWeights, 0)
+        for (instance in chestInstances) manager.setMorphWeights(instance, morphWeights, 0)
     }
 
     private data class Loaded(val session: PyObject, val info: JSONObject, val preview: PreviewStyles.Preview,
@@ -630,6 +634,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val key = keys[selected]
         freeze()
         playback = null
+        blinkTimeline = null
+        eyelidWeight[0] = 0f
         poseBusy = false
         saving = pendingSave != null
         save.isEnabled = false
@@ -686,8 +692,17 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     viewer.engine.renderableManager.apply {
                         val instances = asset.renderableEntities.map { getInstance(it) }
                         for (instance in instances) setCulling(instance, false)
-                        morphInstances = instances.filter { getMorphTargetCount(it) == 2 }.toIntArray()
+                        chestInstances = instances.filter { getMorphTargetCount(it) == 2 }.toIntArray()
+                        eyelidInstances = instances.filter { getMorphTargetCount(it) == 1 }.toIntArray()
+                        check(eyelidInstances.isNotEmpty()) { "まぶたの形状を読み込めません。" }
                     }
+                    val scripts = loaded.info.getJSONArray("blinks")
+                    blinkTimeline = BlinkTimeline((0 until scripts.length()).map { i ->
+                        val script = scripts.getJSONObject(i)
+                        val samples = script.getJSONArray("weights")
+                        BlinkTimeline.Script(FloatArray(samples.length()) { samples.getDouble(it).toFloat() },
+                            script.getInt("activeTicks"))
+                    })
                     applyChestWeight(loaded.preview.contact.initialWeight)
                     viewer.animator?.updateBoneMatrices()
                     applyFinish()
@@ -753,7 +768,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
 
     override fun onResume() { super.onResume(); refreshView(); Choreographer.getInstance().postFrameCallback(this) }
-    override fun onPause() { if (playing) freeze(); Choreographer.getInstance().removeFrameCallback(this); super.onPause() }
+    override fun onPause() {
+        if (playing) freeze()
+        blinkTimeline?.suspendClock()
+        Choreographer.getInstance().removeFrameCallback(this)
+        super.onPause()
+    }
     override fun doFrame(time: Long) {
         if (playing) {
             val next = timeline.position(time - clock)
@@ -774,6 +794,14 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 // Negative yaw turns the model clockwise when viewed from above.
                 rotation = (rotation - minOf(time - lastRender, 100_000_000L) * 0.000000012f) % 360f
                 positionModel()
+                refreshView()
+            }
+            val blink = if (playback != null) blinkTimeline?.weightAt(time) ?: 0f else 0f
+            if (blink != eyelidWeight[0] && playback != null) {
+                eyelidWeight[0] = blink
+                val manager = viewer.engine.renderableManager
+                for (instance in eyelidInstances) manager.setMorphWeights(instance, eyelidWeight, 0)
+                contact?.let { it.setBlink(blink); floor.place(it, modelTransform, baseTransform[5]) }
                 refreshView()
             }
             if (renderFrames > 0) {

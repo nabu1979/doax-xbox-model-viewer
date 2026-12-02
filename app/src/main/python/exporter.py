@@ -80,7 +80,7 @@ def draw_palette(rig, model, draw, mesh):
     return ops, weights
 
 
-def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest_weight=0.):
+def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest_weight=0., eyelids=None, blink=0.):
     mats = {}
     for draw in draws:
         oid = draw["object"]
@@ -92,7 +92,9 @@ def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest
             ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
         positions = mesh.positions
-        if bindings and oid in bindings:
+        if eyelids and oid in eyelids:
+            positions = posed_positions(positions, vertex_shapes(mesh, eyelids[oid]), blink)
+        elif bindings and oid in bindings:
             positions = posed_positions(positions, vertex_shapes(mesh, bindings[oid]), chest_weight)
         pos = [apply(matrices,w,v,True) for v,w in zip(positions,weights)]
         normals = [apply(matrices,w,v,False) for v,w in zip(mesh.normals,weights)]
@@ -163,7 +165,8 @@ def add_materials(doc, label, model, mats):
             pbrMetallicRoughness=dict(baseColorTexture=dict(index=index),metallicFactor=0,roughnessFactor=1))
 
 
-def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindings=(None, None), chest_weight=0.):
+def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindings=(None, None), chest_weight=0.,
+            eyelids=None, blink=0.):
     rig = Rig(exe)
     offsets, world = rig.solve(character,motion)
     body, joints = bend(body,companion,world)
@@ -173,7 +176,7 @@ def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindi
     suit_draws, skipped = mf.companion_draws(suit_cat)
     if skipped:
         raise ValueError("未対応の衣装描画コマンドです。")
-    add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world,chest_bindings[0],chest_weight)
+    add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world,chest_bindings[0],chest_weight,eyelids,blink)
     add_part(doc,character["title"],suit,suit_draws,rig,offsets,world,chest_bindings[1],chest_weight)
     return pack(doc)
 

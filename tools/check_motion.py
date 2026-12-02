@@ -13,7 +13,7 @@ def rows(glb, index, fmt):
     return list(struct.iter_unpack('<'+fmt, glb.view(glb.doc['accessors'][index]['bufferView'])))
 
 
-def compare_pose(live, matrices, baked, chest_weight=None):
+def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
     errors = {'POSITION': 0., 'NORMAL': 0.}
     for source, static in zip(live.doc['meshes'], baked.doc['meshes'], strict=True):
         for a,b in zip(source['primitives'], static['primitives'], strict=True):
@@ -28,13 +28,16 @@ def compare_pose(live, matrices, baked, chest_weight=None):
             vertices = rows(live,attrs[name],'3f')
             targets = source['primitives'][0].get('targets')
             if name == 'POSITION' and targets:
-                if chest_weight is None:
-                    plus,minus = source['weights']
+                if len(targets) == 1:
+                    amounts = [blink]
+                elif chest_weight is None:
+                    amounts = source['weights']
                 else:
-                    plus,minus = max(0., chest_weight), max(0., -chest_weight)
-                up,down = (rows(live,t['POSITION'],'3f') for t in targets)
-                vertices = [tuple(x + plus*a + minus*b for x,a,b in zip(v,p,n))
-                            for v,p,n in zip(vertices,up,down,strict=True)]
+                    amounts = [max(0., chest_weight), max(0., -chest_weight)]
+                for target, amount in zip(targets, amounts, strict=True):
+                    delta = rows(live,target['POSITION'],'3f')
+                    vertices = [tuple(x + amount*d for x,d in zip(v,row))
+                                for v,row in zip(vertices,delta,strict=True)]
             for v,bones,w,target in zip(vertices, ids, weights,
                                          rows(baked,expected[name],'3f'), strict=True):
                 out = [0.,0.,0.]
