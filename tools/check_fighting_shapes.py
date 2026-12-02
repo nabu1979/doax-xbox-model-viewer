@@ -9,6 +9,7 @@ from fighting_head_strands import head_strands
 from disc import Disc
 from rig import Rig
 from doa2u_head import restore_member
+from doa3_motion import read_clip
 
 
 def words(data, pos, count):
@@ -77,7 +78,7 @@ def lnk_shapes(model, cat, index, oid, *, vertices=None):
     return oid, count, len(seen), error, delta
 
 
-def kasumi_assets(iso):
+def kasumi_assets(iso, *, motion=None):
     """Load the verified game executable and its DVD kas00 pair."""
     edition, _, archives = catalog_from_iso(iso)
     ultimate = edition == 'DOA2 Ultimate Disc 2'
@@ -90,14 +91,21 @@ def kasumi_assets(iso):
         model, cat = member('xpr'), member('cat')
         executable = b'doa2.xbe' if ultimate else b'default.xbe'
         rig = Rig(disc.read(*disc.root[executable]))
+        clip = None
+        if motion is not None:
+            bank = archives['doa2/datahdd.afs' if ultimate else 'loadfile.afs']
+            entry = bank[25 if ultimate else 311]
+            if entry['name'].lower() != 'kasumi.mot':
+                raise ValueError('Expected Kasumi personal motion bank')
+            clip = read_clip(disc.read(entry['offset'], entry['size']), motion)
     if ultimate:
         model = restore_member(model, companion=False)
         cat = restore_member(cat, companion=True)
-    return edition, ultimate, rig, bytes(model), bytes(cat)
+    return edition, ultimate, rig, bytes(model), bytes(cat), clip
 
 
 def main(iso):
-    edition, ultimate, _, model, cat = kasumi_assets(iso)
+    edition, ultimate, _, model, cat, _ = kasumi_assets(iso)
     eyes, mouth = set(), set()
     if ultimate:
         results = [apv_shapes(model,cat,i,vertices=region) for i,region in ((2,eyes),(3,mouth),(4,None))]

@@ -123,8 +123,15 @@ def read_object(model, ordinal, *, base_color_only=False):
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
-def add_object(doc, stem, ordinal, materials, mesh):
-    attrs = dict(POSITION=doc.accessor(mesh.positions, 'VEC3', target=34962, bounds=True),
+def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None):
+    positions = mesh.positions
+    if position_overrides:
+        positions = list(positions)
+        for index, xyz in position_overrides.items():
+            if not 0 <= index < len(positions):
+                raise ValueError('Invalid secondary vertex index')
+            positions[index] = xyz
+    attrs = dict(POSITION=doc.accessor(positions, 'VEC3', target=34962, bounds=True),
                  NORMAL=doc.accessor(mesh.normals, 'VEC3', target=34962),
                  TEXCOORD_0=doc.accessor(mesh.uvs, 'VEC2', target=34962))
     emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
@@ -212,7 +219,7 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
     return pack(doc)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None):
     parts = rigid_objects(companion)
     records = joint_records(companion)
     table = exe.word(exe.pos(0x2dc578 + select*4))
@@ -226,7 +233,8 @@ def body_glb(model, stem, companion, exe, select, pose=None):
     nodes = {}
     for slot, ordinal in enumerate(parts):
         mesh = read_object(model, ordinal, base_color_only=True)
-        node = add_object(doc, stem, ordinal, materials, mesh)
+        node = add_object(doc, stem, ordinal, materials, mesh,
+                          position_overrides=hair_positions if slot == 1 else None)
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(worlds[slot])]

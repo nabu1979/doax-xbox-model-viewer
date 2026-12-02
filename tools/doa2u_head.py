@@ -87,7 +87,8 @@ def head_parts(cat, *, bust=False, torso=False):
     raise ValueError("Unterminated primary draw list")
 
 
-def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), chest_angles=(0., 0., 0.)):
+def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), chest_angles=(0., 0., 0.),
+             hair_positions=None):
     model = restore_member(xpr, companion=False)
     companion = restore_member(cat, companion=True)
     parts = head_parts(companion, bust=bust, torso=torso)
@@ -109,7 +110,8 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
                     mesh.uvs, (), mesh.subsets)
 
     def add(obj, mesh, parent=None):
-        node = add_object(doc, 'kas00', obj, materials, mesh)
+        node = add_object(doc, 'kas00', obj, materials, mesh,
+                          position_overrides=hair_positions if obj == parts[1] else None)
         if parent is not None:
             parent.setdefault('children', []).append(root['children'].pop())
         return node

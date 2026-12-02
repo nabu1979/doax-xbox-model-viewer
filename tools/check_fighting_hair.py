@@ -7,8 +7,12 @@ import struct
 
 from check_fighting_shapes import kasumi_assets
 from fighting_head_strands import copy_vertices, head_strands
+from doa2u_head import head_glb
+from doa3_object import body_glb
 from joints import inverse_affine
-from model_pose import identity
+from model_skeleton import joint
+from playback import mirror
+from model_pose import euler, identity, multiply
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
 from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_ECX
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
@@ -148,17 +152,10 @@ class Replay:
             self.call(self.game.register, state)
         self.chains.append(record)
 
-    def set_pose(self, tick, moving):
-        for bone in (0, 1):
-            matrix = identity()
-            matrix[13] = 1.
-            if moving and bone == 1:
-                matrix[12] = .04*math.sin(.15*tick)
+    def frame(self, tick, worlds):
+        for bone, matrix in enumerate(worlds):
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
             self.cpu.mem_write(self.inverses+64*bone, struct.pack('<16f', *inverse_affine(matrix)))
-
-    def frame(self, tick, moving):
-        self.set_pose(tick, moving)
         for writes in self.writes.values():
             writes.clear()
         if tick == 0:
@@ -183,15 +180,23 @@ class Replay:
         return positions
 
 
+def controlled_pose(tick, moving):
+    chest, head = identity(), identity()
+    chest[13] = head[13] = 1.
+    if moving:
+        head[12] = .04*math.sin(.15*tick)
+    return chest, head
+
+
 def main(iso):
-    edition, ultimate, rig, model, cat = kasumi_assets(iso)
+    edition, ultimate, rig, model, cat, _ = kasumi_assets(iso)
     sizes, _ = head_strands(model, cat, ultimate, ())
     results = {}
     for moving, chest in ((True, True), (False, True), (True, False)):
         replay = Replay(ultimate, rig, model, cat, chest_contacts=chest)
         assert (len(replay.chains), len(replay.targets[replay.head]), len(replay.targets[0])) == (sizes[0], *sizes[2:])
         for tick in range(31):
-            final = replay.frame(tick, moving)
+            final = replay.frame(tick, controlled_pose(tick, moving))
         results[moving, chest] = final
     baseline = results[True, True]
     for oid in baseline:
@@ -202,7 +207,58 @@ def main(iso):
             print(edition, 'OBJ', oid, label, 'changed', affected, '/', len(changes), 'max', max(changes))
 
 
+def motion_frame(iso, motion, tick, output):
+    """Replay from clip start. Both experiments receive exactly the same sampled pose."""
+    edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
+    if not 0 <= tick < clip.count:
+        raise ValueError(f'Frame must be in 0..{clip.count-1}')
+    head_strands(model, cat, ultimate, ())
+    native = Replay(ultimate, rig, model, cat)
+    control = Replay(ultimate, rig, model, cat, chest_contacts=False)
+    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
+    offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
+    max_difference = 0.
+    for frame in range(tick+1):
+        pose = clip.sample(frame)
+        if ultimate:
+            # The Disc 2 torso export anchors the pelvis. Lift the test actor off the stage.
+            pelvis = identity()
+            pelvis[13] = 1.
+            chest_local, head_local = euler(pose[6:9]), euler(pose[9:12])
+            chest_local[12:15], head_local[12:15] = offsets
+            chest = multiply(chest_local, pelvis)
+            head = multiply(head_local, chest)
+        else:
+            pelvis = joint(identity(), pose[:3], pose[3:6])
+            chest = joint(pelvis, offsets[0], pose[6:9])
+            head = joint(chest, offsets[1], pose[9:12])
+        primary = native.frame(frame, (chest, head))[native.head]
+        other = control.frame(frame, (chest, head))[control.head]
+        delta = [math.dist(a, b) for a,b in zip(primary, other, strict=True)]
+        max_difference = max(max_difference, max(delta))
+    print(edition, 'motion', motion, 'tick', tick, 'of', clip.count,
+          'different hair vertices at selected tick', sum(d > 1e-5 for d in delta),
+          '/', len(delta), 'max at tick', max(delta), 'max through tick', max_difference)
+    if output is not None:
+        positions = {vertex: mirror(xyz) for vertex, xyz in zip(sorted(native.targets[native.head]), primary, strict=True)}
+        if ultimate:
+            blob = head_glb(model, cat, rig, torso=True, angles=pose[9:12],
+                            chest_angles=pose[6:9], hair_positions=positions)
+        else:
+            blob = body_glb(model, 'kas00', cat, rig, 5, pose, hair_positions=positions)
+        output.write_bytes(blob)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    main(parser.parse_args().iso)
+    parser.add_argument('--motion', type=int, help='Kasumi personal motion slot')
+    parser.add_argument('--tick', type=int, help='Zero-based frame within the clip')
+    parser.add_argument('--output', type=Path, help='Save the sampled pose with the native hair positions as GLB')
+    args = parser.parse_args()
+    if args.motion is None:
+        if args.tick is not None or args.output is not None:
+            parser.error('--tick and --output require --motion')
+        main(args.iso)
+    else:
+        motion_frame(args.iso, args.motion, args.tick or 0, args.output)
