@@ -1,6 +1,7 @@
 """Compare the live skin at a frame to a textured static GLB, in indexed triangle order."""
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from check_reference import Glb
@@ -68,7 +69,10 @@ def compare(live, packet, reference):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso',type=Path)
-    parser.add_argument('glb',type=Path, help='Reference GLB or GLB saved by Android')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('glb',nargs='?',type=Path, help='Reference GLB or GLB saved by Android')
+    source.add_argument('--sample-clips',action='store_true',
+                        help='Compare the end, start and midpoint of every registered clip with the static exporter')
     parser.add_argument('--character',default='kasumi')
     parser.add_argument('--costume',default=0,type=int)
     parser.add_argument('--motion',default=12,type=int)
@@ -77,4 +81,13 @@ if __name__ == '__main__':
     with args.iso.open('rb') as f:
         session = open_session(f.fileno(),args.character,-1,args.costume,args.character)
     live = Glb(session.live_preview(0,0))
-    print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes())))
+    if args.sample_clips:
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)/'pose.glb'
+            for slot, clip in session.clips.items():
+                for tick in dict.fromkeys((clip.count-1, 0, clip.count//2)):
+                    packet = session.frame(slot,tick)
+                    session.save(slot,tick,out)
+                    print(slot,tick,*compare(live,packet,Glb(out.read_bytes())),flush=True)
+    else:
+        print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes())))
