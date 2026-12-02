@@ -1,6 +1,7 @@
 package io.github.doaxviewer
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -18,6 +19,7 @@ import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
 import java.io.File
+import java.io.FileNotFoundException
 import org.json.JSONObject
 import java.nio.ByteOrder
 import java.nio.ByteBuffer
@@ -36,6 +38,50 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private val keys = listOf("hitomi", "ayane", "kasumi", "tina", "helena", "leifang", "lisa", "christie")
     private val labels = listOf("ヒトミ", "あやね", "かすみ", "ティナ", "エレナ", "レイファン", "リサ", "クリスティ")
     private var iso: Uri? = null
+    private var loadingDisc: Uri? = null
+    private val discPrefs by lazy { getSharedPreferences("disc", MODE_PRIVATE) }
+
+    private fun startupDisc(): Uri? {
+        val saved = discPrefs.getString("pendingUri", null) ?: discPrefs.getString("uri", null)
+        if (saved != null) return Uri.parse(saved)
+        if (discPrefs.getBoolean("checkedLegacyGrants", false)) return null
+        // Version 0.3 retained read grants only for files selected as a game disc.
+        val legacy = contentResolver.persistedUriPermissions.filter { it.isReadPermission }
+            .maxByOrNull { it.persistedTime }?.uri
+        discPrefs.edit().putBoolean("checkedLegacyGrants", true).putString("pendingUri", legacy?.toString()).apply()
+        return legacy
+    }
+
+    private fun releaseReadGrant(uri: Uri) {
+        try { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        catch (_: SecurityException) { /* The provider may already have revoked the grant. */ }
+    }
+
+    private fun stageDisc(uri: Uri) {
+        // Keep a newly selected document across process death during the first conversion.
+        // The last working disc remains available until its replacement opens successfully.
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        catch (_: SecurityException) { return }
+        discPrefs.edit().putString("pendingUri", uri.toString()).apply()
+    }
+
+    private fun rememberDisc(uri: Uri): Boolean {
+        if (contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) return false
+        val old = discPrefs.getString("uri", null)
+        discPrefs.edit().remove("pendingUri").putString("uri", uri.toString()).apply()
+        if (old != null && old != uri.toString()) releaseReadGrant(Uri.parse(old))
+        return true
+    }
+
+    private fun forgetDisc(uri: Uri) {
+        val edit = discPrefs.edit()
+        for (key in listOf("uri", "pendingUri")) {
+            if (discPrefs.getString(key, null) == uri.toString()) edit.remove(key)
+        }
+        edit.apply()
+        releaseReadGrant(uri)
+    }
+
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
     private var joints = IntArray(0)
@@ -62,7 +108,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         Utils.init()
         selected = state?.getInt("selected") ?: 0
         outfitId = state?.getInt("outfit", -1) ?: -1
-        iso = state?.getString("iso")?.let(Uri::parse)
+        val initialDisc = state?.getString("iso")?.let(Uri::parse) ?: startupDisc()
         pendingSave = state?.getString("pending")?.let { File(cacheDir, it) }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -99,7 +145,15 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         this.controls = MotionControls(this, { seekTo(0) }, ::seekTo, ::togglePlayback)
         controls.addView(this.controls)
         val buttons = LinearLayout(this)
-        source = Button(this).apply { text = "ISOを選ぶ"; setOnClickListener { openDisc() } }
+        source = Button(this).apply {
+            text = if (initialDisc == null) "ISOを選ぶ" else "設定"
+            setOnClickListener {
+                if (iso == null) openDisc()
+                else AlertDialog.Builder(this@ViewerActivity).setTitle("設定")
+                    .setItems(arrayOf("ISOを変更")) { _, _ -> openDisc() }
+                    .setNegativeButton("閉じる", null).show()
+            }
+        }
         save = Button(this).apply { text = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
         for (button in listOf(source,save)) buttons.addView(button, LinearLayout.LayoutParams(0, dp(50), 1f))
         controls.addView(buttons)
@@ -139,7 +193,11 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 }
             }
         }
-        iso?.let { load(it, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0) }
+        if (initialDisc != null) {
+            load(initialDisc, state?.getInt("slot", -1) ?: -1, state?.getInt("tick") ?: 0, selectingDisc = true)
+        } else if (state == null) {
+            openDisc()
+        }
     }
 
     private fun openDisc() {
@@ -204,10 +262,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         when (request) {
             1 -> {
-                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                catch (_: SecurityException) { /* The temporary activity grant is sufficient. */ }
-                iso = uri
-                load(uri)
+                stageDisc(uri)
+                load(uri, selectingDisc = true)
             }
             2 -> {
                 val file = pendingSave ?: return
@@ -322,7 +378,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private data class Loaded(val session: PyObject, val info: JSONObject, val buffer: ByteBuffer,
                               val slot: Int, val tick: Int)
 
-    private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0) {
+    private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
+                     selectingDisc: Boolean = false, notice: String? = null) {
+        val previousDisc = iso ?: discPrefs.getString("uri", null)?.let(Uri::parse)
+        val previousSlot = displayedSlot
+        val previousTick = displayedTick
+        loadingDisc = uri
         val version = ++generation
         val key = keys[selected]
         freeze()
@@ -342,7 +403,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 synchronized(Python::class.java) {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                 }
-                val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: error("ISOを開けません。")
+                val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("ISOを開けません。")
                 val session = descriptor.use {
                     Python.getInstance().getModule("playback").callAttr("Playback", it.fd, key, requestedOutfit)
                 }
@@ -355,6 +416,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             }
             runOnUiThread {
                 if (version != generation || isDestroyed) return@runOnUiThread
+                loadingDisc = null
                 source.isEnabled = true
                 picker.isEnabled = true
                 outcome.mapCatching { loaded ->
@@ -394,12 +456,30 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     controls.bind(loaded.info, loaded.slot, loaded.tick)
                     refreshView()
                     updateSave()
-                    status.text = "ドラッグで回転 · ピンチでズーム"
-                }.onFailure {
+                    iso = uri
+                    source.text = "設定"
+                    val retained = !selectingDisc || rememberDisc(uri)
+                    status.text = notice ?: if (retained) "ドラッグで回転 · ピンチでズーム"
+                        else "この保存先の許可は一時的です。次回の自動読込には端末内のISOを選んでください。"
+                }.onFailure { error ->
                     viewer.destroyModel()
-                    outfitPicker.isEnabled = wardrobe.isNotEmpty()
-                    outfitPicker.text = "衣装を選ぶ"
-                    status.text = it.localizedMessage ?: "読み込みに失敗しました。"
+                    playback = null
+                    if (selectingDisc && previousDisc != null && previousDisc != uri) {
+                        forgetDisc(uri)
+                        iso = null
+                        load(previousDisc, previousSlot, previousTick, selectingDisc = true,
+                            notice = "選んだISOを開けなかったため、元のISOを表示しています。")
+                    } else {
+                        if (selectingDisc || error is FileNotFoundException || error is SecurityException) {
+                            forgetDisc(uri)
+                            iso = null
+                        }
+                        source.text = if (iso == null) "ISOを選ぶ" else "設定"
+                        outfitPicker.isEnabled = iso != null && wardrobe.isNotEmpty()
+                        outfitPicker.text = "衣装を選ぶ"
+                        status.text = if (iso == null) "対応するISOを選び直してください。 " + error.localizedMessage
+                            else error.localizedMessage ?: "読み込みに失敗しました。"
+                    }
                 }
             }
         }
@@ -409,7 +489,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         super.onSaveInstanceState(out)
         out.putInt("selected", selected)
         out.putInt("outfit", outfitId)
-        out.putString("iso", iso?.toString())
+        out.putString("iso", (loadingDisc ?: iso)?.toString())
         out.putString("pending", pendingSave?.name)
         out.putInt("slot", if (playback != null) displayedSlot else -1)
         out.putInt("tick", displayedTick)
