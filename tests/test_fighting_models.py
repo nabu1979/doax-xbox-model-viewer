@@ -52,3 +52,32 @@ class FightingModelsTest(unittest.TestCase):
         result = kasumi_pairs({"doa2/datahdd2.afs":base, "doa2/datadvd.afs":dvd})
         self.assertEqual(list(result), [0])
         self.assertEqual([row["xpr"] for row in result[0]], [0,24])
+
+
+class KasumiAssemblyTest(unittest.TestCase):
+    def test_rigid_and_eye_slots_come_from_companion(self):
+        from doa3_object import upper_objects
+        script = bytes((0xfe, *range(15), 0xfd, 20, 21, 0xf9))
+        cat = struct.pack('<5I', 1, 20, 36+len(script), 0, 0) + struct.pack('<4I', 256, 1, 16, 0) + script
+        self.assertEqual(upper_objects(cat), (0,1,20,21))
+        with self.assertRaisesRegex(ValueError, "eye group"):
+            upper_objects(cat.replace(bytes([0xfd]), bytes([0xfa])))
+
+    def test_neck_targets_and_handedness(self):
+        from doa3_neck import neck_record, neutral_neck
+        from model_format import Mesh
+        axes = [0.] * 40
+        for i in range(3):
+            axes[8*i+i] = axes[8*i+4+i] = 1.
+        frame = struct.pack('<40f8f', *axes, 1,2,3,1, 0,0,1,0)
+        targets = struct.pack('<5I', 16, 0, 0xffffffff, 0xffffffff, 0)
+        cat = (struct.pack('<5I', 1,20,20,20,20) + struct.pack('<4I4B', 8,0,20+len(frame),20, 25,1,0,1)
+               + frame + targets)
+        obj, values, stream = neck_record(cat)
+        self.assertEqual(obj, 25)
+        m = Mesh(((0.,0.,0.),(9.,9.,9.)), ((0.,0.,1.),)*2, (), (), ())
+        result = neutral_neck(m, values, stream, (1.,2.,-2.))
+        self.assertEqual(result.positions, ((0.,0.,-1.),(9.,9.,9.)))
+        self.assertEqual(result.normals[0], (0.,0.,-1.))
+        with self.assertRaisesRegex(ValueError, "vertex target"):
+            neutral_neck(m, values, struct.pack('<5I',16,1,0xffffffff,0xffffffff,0), (0,0,0))

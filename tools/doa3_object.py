@@ -1,4 +1,4 @@
-"""Export one local-space, single-stage DOA3 mesh from a registered disc costume."""
+"""Export a DOA3 disc costume object or the neutral head and bust of Kasumi kas00."""
 import argparse
 from pathlib import Path
 import math
@@ -8,6 +8,8 @@ from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
 from model_format import Mesh
 from disc import Disc
+from rig import Rig
+from doa3_neck import neck_record, neutral_neck
 
 
 def strip_faces(strip, positions, normals):
@@ -31,7 +33,7 @@ def strip_faces(strip, positions, normals):
     return [v for a, b, c in faces for v in ((b, a, c) if alignment > 0 else (a, b, c))]
 
 
-def read_object(model, ordinal):
+def read_object(model, ordinal, *, base_color_only=False):
     if len(model) < 40 or model[:4] != b'XPR0' or model[20:24] != b'MDL\0':
         raise ValueError("Missing DOA3 model header")
     total, header = struct.unpack_from('<II', model, 4)
@@ -71,17 +73,28 @@ def read_object(model, ordinal):
             raise ValueError("Unsupported material record")
         record = struct.unpack_from(f'<{words}I', model, cursor)
         stages, texture = record[26:28]
-        if stages != 1 or texture >= textures:
+        if stages == 3 and base_color_only:
+            # Three-stage cloth pass. Only its authored base color is portable
+            # in this inspection mode. Validate the two ancillary stage records.
+            if (len(record) < 41 or record[28:31] != (0, 3, 1024)
+                    or record[31] >= textures or record[32:35] != (1, 4, 0x1000400)
+                    or record[35:39] != (0x888, 0, 5, 1024)):
+                raise ValueError("Unsupported three-stage material")
+        elif stages != 1:
             raise ValueError("Requires a single base color texture")
-        draws = record[31]
-        if not draws or words != 33+4*draws or record[32] != 0:
+        if texture >= textures:
+            raise ValueError("Missing base color texture")
+        draw_header = 27 + 4*stages
+        draws = record[draw_header]
+        first_draw = draw_header+2
+        if not draws or words != first_draw+4*draws or record[draw_header+1] != 0:
             raise ValueError("Invalid draw list")
         faces = []
-        for j in range(33, words, 4):
+        for j in range(first_draw, words, 4):
             size, start, triangles, mode = record[j:j+4]
             if mode != 0 or not triangles or size != 32*(triangles+2) or start != next_index:
                 raise ValueError("Unsupported strip or index span")
-            if j != 33:
+            if j != first_draw:
                 # Subsequent records start at the pair of degenerate connector
                 # indices. The first real index is two words farther along.
                 if start+2 >= count or indices[start-1] != indices[start] or indices[start+1] != indices[start+2]:
@@ -103,20 +116,91 @@ def read_object(model, ordinal):
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
+def add_object(doc, stem, ordinal, materials, mesh):
+    attrs = dict(POSITION=doc.accessor(mesh.positions, 'VEC3', target=34962, bounds=True),
+                 NORMAL=doc.accessor(mesh.normals, 'VEC3', target=34962),
+                 TEXCOORD_0=doc.accessor(mesh.uvs, 'VEC2', target=34962))
+    emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
+    return doc.json['nodes'][-1]
+
+
 def object_glb(model, stem, ordinal):
-    mesh = read_object(model, ordinal)
     doc = Document()
     del doc.json['skins']
-    attrs = dict(POSITION=doc.accessor(mesh.positions,'VEC3',target=34962,bounds=True),
-                 NORMAL=doc.accessor(mesh.normals,'VEC3',target=34962),
-                 TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962))
     materials = {}
-    emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
+    add_object(doc, stem, ordinal, materials, read_object(model, ordinal))
     add_materials(doc, stem, model, materials)
     return pack(doc)
 
 
-def export(path, select, row, column, ordinal, destination):
+def upper_objects(companion):
+    """Read the FE rigid-part list and the immediately following FD eye pair."""
+    if len(companion) < 20:
+        raise ValueError("Truncated DOA3 CAT header")
+    version, base, end = struct.unpack_from('<3I', companion)
+    if version != 1 or not 20 <= base < end <= len(companion):
+        raise ValueError("Invalid DOA3 CAT main section")
+    if base+4 > end:
+        raise ValueError("Missing CAT descriptor table")
+    cursor = base+4
+    sections = {}
+    while cursor+4 <= end:
+        kind, = struct.unpack_from('<I', companion, cursor)
+        if kind == 0:
+            break
+        if cursor+8 > end or kind in sections:
+            raise ValueError("Invalid CAT descriptor")
+        relative, = struct.unpack_from('<I', companion, cursor+4)
+        sections[kind] = base+relative
+        cursor += 8
+    else:
+        raise ValueError("Unterminated CAT descriptor table")
+    start = sections.get(1)
+    if start is None or any(not cursor+4 <= pos < end for pos in sections.values()):
+        raise ValueError("Missing or invalid CAT draw section")
+    stop = min((pos for pos in sections.values() if pos > start), default=end)
+    script = companion[start:stop]
+    if (len(script) < 20 or script[0] != 0xfe or script[16] != 0xfd
+            or any(v >= 0xe0 for v in (*script[1:16], *script[17:19]))
+            or script[19] < 0xe0):
+        raise ValueError("Unsupported rigid-part or eye group")
+    return script[1], script[2], script[17], script[18]
+
+
+def upper_glb(model, stem, companion, exe, select, *, torso):
+    torso_id, head_id, first_eye, second_eye = upper_objects(companion)
+    table = exe.word(exe.pos(0x2dc578 + select*4))
+    doc = Document()
+    del doc.json['skins']
+    materials = {}
+    root = doc.json['nodes'][0]
+
+    def attach(part, slot, parent):
+        node = add_object(doc, stem, part, materials, read_object(model, part))
+        offset = exe.pos(table + 16*slot)
+        x, y, z = struct.unpack_from('<3f', exe.data, offset)
+        if not all(map(math.isfinite, (x, y, z))):
+            raise ValueError("Invalid rig offset")
+        node['translation'] = [x, y, -z]
+        parent.setdefault('children', []).append(root['children'].pop())
+        return node
+
+    if torso:
+        chest = add_object(doc, stem, torso_id, materials, read_object(model, torso_id, base_color_only=True))
+        head = attach(head_id, 1, chest)
+        joint, frames, targets = neck_record(companion)
+        neck = neutral_neck(read_object(model, joint), frames, targets, head['translation'])
+        add_object(doc, stem, joint, materials, neck)
+        head.setdefault('children', []).append(root['children'].pop())
+    else:
+        head = add_object(doc, stem, head_id, materials, read_object(model, head_id))
+    attach(first_eye, 15, head)
+    attach(second_eye, 16, head)
+    add_materials(doc, stem, model, materials)
+    return pack(doc)
+
+
+def export(path, select, row, column, ordinal, destination, *, head=False, bust=False):
     edition, records, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError('The object layout requires DOA3 Japan 3.1')
@@ -124,10 +208,21 @@ def export(path, select, row, column, ordinal, destination):
     variant = next((v for v in variants if (v['row'],v['column']) == (row,column)), None)
     if variant is None:
         raise ValueError('Unknown costume row/column')
-    member = archives[variant['archive']][variant['xpr']]
+    members = archives[variant['archive']]
     with path.open('rb') as f:
-        model = Disc(f.fileno()).read(member['offset'], member['size'])
-    destination.write_bytes(object_glb(model, variant['stem'], ordinal))
+        disc = Disc(f.fileno())
+        xpr = members[variant['xpr']]
+        model = disc.read(xpr['offset'], xpr['size'])
+        if head or bust:
+            if (select, variant['stem']) != (5, 'kas00'):
+                raise ValueError("The verified head and eye layout requires Kasumi kas00")
+            cat = members[variant['cat']]
+            companion = disc.read(cat['offset'], cat['size'])
+            exe = Rig(disc.read(*disc.root[b'default.xbe']))
+            glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
+        else:
+            glb = object_glb(model, variant['stem'], ordinal)
+    destination.write_bytes(glb)
 
 
 if __name__ == '__main__':
@@ -137,6 +232,9 @@ if __name__ == '__main__':
     parser.add_argument('--select', type=int, default=5)
     parser.add_argument('--row', type=int, default=0)
     parser.add_argument('--column', type=int, default=2)
-    parser.add_argument('--object', type=int, default=5)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--object', type=int, default=5)
+    mode.add_argument('--head', action='store_true', help="Assemble Kasumi's neutral head and eyes")
+    mode.add_argument('--bust', action='store_true', help="Include the upper torso with base-color cloth")
     args = parser.parse_args()
-    export(args.iso,args.select,args.row,args.column,args.object,args.output)
+    export(args.iso,args.select,args.row,args.column,args.object,args.output, head=args.head, bust=args.bust)
