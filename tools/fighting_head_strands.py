@@ -4,6 +4,7 @@ import struct
 
 from doa3_object import read_object
 from model_format import read_mesh
+from model_skeleton import f32
 
 
 def copy_vertices(section, position, copies, links, vertex_count):
@@ -74,3 +75,66 @@ def head_strands(model, cat, ultimate, face_regions):
     sizes = records, links, len(primary), len(sibling)
     assert sizes == ((13,100,281,281) if ultimate else (16,94,295,295))
     return sizes, sorted(materials)
+
+
+def ultimate_length(delta):
+    # Disc 2's 0x282ef0 refines the reciprocal square root before multiplying by the sum.
+    x, y, z = (f32(component*component) for component in delta)
+    squared = f32(f32(z+y)+x)
+    if squared == 0.:
+        return 0.
+    inv = f32(1/f32(math.sqrt(squared)))
+    estimate = f32(squared*inv)
+    estimate = f32(estimate*inv)
+    estimate = f32(estimate*inv)
+    improved = f32(f32(inv*1.5)-f32(estimate*.5))
+    return f32(squared*improved)
+
+
+def project_contact(kind, args, point, *, ultimate):
+    """Project a kas00 hair endpoint in bone space. Return the native contact flag too."""
+    if kind == 1:
+        if any(not args[2*i] < v < args[2*i+1] for i,v in enumerate(point)):
+            return point, False
+        radius = f32((args[5]-args[4])*.5)
+        # The game tests the high end first. One chest volume has overlapping end caps.
+        center = []
+        for value, low, high in zip(point[:2], args[:4:2], args[1:4:2]):
+            hi, lo = high-radius, low+radius
+            if ultimate:
+                hi, lo = f32(hi), f32(lo)
+            center.append(hi if value > hi else max(value, lo))
+        center_z = args[4]+radius
+        center.append(f32(center_z) if ultimate else center_z)
+    elif kind == 2:
+        if args[0] != 1.:
+            raise ValueError('Only the kas00 Y-axis capsules are verified')
+        center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
+        radius = args[3]
+    elif kind == 4 and ultimate:
+        radii = args[3:6]
+        local = [f32(f32(v-c)/r) for v,c,r in zip(point, args[:3], radii)]
+        distance = ultimate_length(local)
+        if distance >= 1.:
+            return point, False
+        scale = f32(f32(1.-distance)/distance) if distance else 1.
+        return tuple(f32(v+f32(f32(d*scale)*r)) for v,d,r in zip(point,local,radii)), True
+    else:
+        raise ValueError('Unsupported fighting-game hair contact')
+    delta = [v-c for v,c in zip(point,center)]
+    if ultimate:
+        delta = [f32(v) for v in delta]
+        distance = ultimate_length(delta)
+        if distance >= radius:
+            return point, False
+        scale = f32(f32(radius-distance)/distance) if distance else 1.
+        return tuple(f32(v+f32(d*scale)) for v,d in zip(point,delta)), True
+    # The DOA3 x87 handlers keep Z in ST and spill X, Y and the length to float32.
+    delta[0], delta[1] = f32(delta[0]), f32(delta[1])
+    distance = f32(math.hypot(*delta))
+    if distance >= radius:
+        return point, False
+    if distance == 0.:
+        return point, True
+    scale = (radius-distance)/distance
+    return tuple(v+d*scale for v,d in zip(point,delta)), True

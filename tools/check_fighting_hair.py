@@ -207,6 +207,27 @@ def main(iso):
             print(edition, 'OBJ', oid, label, 'changed', affected, '/', len(changes), 'max', max(changes))
 
 
+def upper_offsets(ultimate, rig):
+    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
+    return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
+
+
+def upper_pose(ultimate, offsets, pose):
+    if ultimate:
+        # The Disc 2 torso export anchors the pelvis. Lift the test actor off the stage.
+        pelvis = identity()
+        pelvis[13] = 1.
+        chest_local, head_local = euler(pose[6:9]), euler(pose[9:12])
+        chest_local[12:15], head_local[12:15] = offsets
+        chest = multiply(chest_local, pelvis)
+        head = multiply(head_local, chest)
+    else:
+        pelvis = joint(identity(), pose[:3], pose[3:6])
+        chest = joint(pelvis, offsets[0], pose[6:9])
+        head = joint(chest, offsets[1], pose[9:12])
+    return chest, head
+
+
 def motion_frame(iso, motion, tick, output):
     """Replay from clip start. Both experiments receive exactly the same sampled pose."""
     edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
@@ -215,23 +236,11 @@ def motion_frame(iso, motion, tick, output):
     head_strands(model, cat, ultimate, ())
     native = Replay(ultimate, rig, model, cat)
     control = Replay(ultimate, rig, model, cat, chest_contacts=False)
-    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
-    offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
+    offsets = upper_offsets(ultimate, rig)
     max_difference = 0.
     for frame in range(tick+1):
         pose = clip.sample(frame)
-        if ultimate:
-            # The Disc 2 torso export anchors the pelvis. Lift the test actor off the stage.
-            pelvis = identity()
-            pelvis[13] = 1.
-            chest_local, head_local = euler(pose[6:9]), euler(pose[9:12])
-            chest_local[12:15], head_local[12:15] = offsets
-            chest = multiply(chest_local, pelvis)
-            head = multiply(head_local, chest)
-        else:
-            pelvis = joint(identity(), pose[:3], pose[3:6])
-            chest = joint(pelvis, offsets[0], pose[6:9])
-            head = joint(chest, offsets[1], pose[9:12])
+        chest, head = upper_pose(ultimate, offsets, pose)
         primary = native.frame(frame, (chest, head))[native.head]
         other = control.frame(frame, (chest, head))[control.head]
         delta = [math.dist(a, b) for a,b in zip(primary, other, strict=True)]
