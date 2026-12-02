@@ -1,0 +1,301 @@
+"""DOAX CAT secondary chains used by Helena's ponytail and bow in the isolated viewer."""
+import math
+import struct
+from array import array
+from dataclasses import dataclass
+from joints import inverse_affine
+from model_format import companion_header, read_mesh
+
+
+def add(a, b):
+    return tuple(x+y for x,y in zip(a,b))
+
+
+def sub(a, b):
+    return tuple(x-y for x,y in zip(a,b))
+
+
+def scale(a, k):
+    return tuple(x*k for x in a)
+
+
+def lengthen(v, length):
+    norm = math.hypot(*v)
+    return scale(v,length/norm) if norm else v
+
+
+def clamp(x, lo, hi):
+    return max(lo, min(hi, x))
+
+
+def transform(m, v, point=True):
+    x,y,z = v
+    return (x*m[0]+y*m[4]+z*m[8]+(m[12] if point else 0.),
+            x*m[1]+y*m[5]+z*m[9]+(m[13] if point else 0.),
+            x*m[2]+y*m[6]+z*m[10]+(m[14] if point else 0.))
+
+
+@dataclass
+class Strand:
+    bone: int
+    length: float
+    gravity: float
+    follow: float
+    damping: float
+    root: tuple
+    bias: tuple
+    decay: float
+    rest_blend: float
+    nodes: list
+    contacts: list
+
+
+def helena_strands(model, cat):
+    _, _, section, end, _ = companion_header(cat)
+    data = memoryview(cat)[section:end]
+    def word(p):
+        return struct.unpack_from('<I',data,p)[0]
+    result = []
+    obj = struct.unpack_from('<I',model,48)[0]  # head OBJ 2
+    vertices, = struct.unpack_from('<I',model,obj+32)
+    for ordinal in (8,9,10):
+        kind, p = struct.unpack_from('<2I',data,ordinal*8)
+        count, bone = data[p:p+2]
+        contacts, resource, coords, copies = struct.unpack_from('<4I',data,p+72)
+        if (kind,bone,tuple(struct.unpack_from('<2H',data,resource))) != (1,1,(0xfffe,2)):
+            raise ValueError('Unexpected Helena strand binding')
+        nodes = []
+        for _ in range(count):
+            rows = {}
+            while True:
+                point = struct.unpack_from('<3f',data,coords)
+                coords += 16
+                if point[0] == 999.:
+                    break
+                while True:
+                    dst = word(copies)
+                    copies += 4
+                    if dst == 0xffffffff:
+                        break
+                    if dst & 30 or (dst >> 5) >= vertices:
+                        raise ValueError('Strand vertex outside head geometry')
+                    rows[dst >> 5] = point
+                    if not dst & 1:
+                        break
+            nodes.append(rows)
+        shapes = []
+        while data[contacts+1] != 255:
+            joint, typ, _, _, *args = struct.unpack_from('<4B6f',data,contacts)
+            if typ not in (1,3,4) or joint >= 32:
+                raise ValueError('Unsupported Helena body contact')
+            shapes.append((joint,typ,args))
+            contacts += 28
+        params = struct.unpack_from('<15f',data,p+4)
+        result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes))
+    return result
+
+
+def project(p, kind, a):
+    if kind == 4:
+        center, radius = a[:3],a[3]
+    elif kind == 3:
+        major = int(a[0])
+        side, up = ((2,1),(0,2),(0,1))[major]
+        center = list(p)
+        center[major] = clamp(p[major],a[4],a[5])
+        center[side], center[up], radius = a[1:4]
+    else:
+        if any(not a[2*k] < v < a[2*k+1] for k,v in enumerate(p)):
+            return p
+        radius = (a[5]-a[4])*.5
+        center = (clamp(p[0], a[0]+radius,a[1]-radius),
+                  clamp(p[1], a[2]+radius,a[3]-radius), (a[4]+a[5])*.5)
+    delta = sub(p,center)
+    size = math.hypot(*delta)
+    if 0. < size < radius:
+        return add(center,scale(delta,radius/size))
+    return p
+
+
+def collide(anchor, direction, length, contacts, worlds, inverses):
+    end = add(anchor,direction)
+    for joint,kind,args in contacts:
+        local = transform(inverses[joint],end)
+        moved = project(local,kind,args)
+        if moved is not local:
+            end = transform(worlds[joint],moved)
+    direction = lengthen(sub(end,anchor),length)
+    # Isolated viewer's flat floor, with the native stage clearance.
+    if anchor[1]+direction[1] < .003:
+        y = clamp(.003-anchor[1],-length,length)
+        x,_,z = lengthen((direction[0],0.,direction[2]),math.sqrt(max(0.,length*length-y*y)))
+        return (x,y,z)
+    return direction
+
+
+class Chain:
+    def __init__(self, strand):
+        self.strand = strand
+        self.previous = []
+
+    def step(self, worlds, inverses):
+        s = self.strand
+        matrix = worlds[s.bone]
+        anchor = transform(matrix,s.root)
+        bias = transform(matrix,s.bias,False)
+        gravity = .5*s.gravity
+        directions = []
+        updated = []
+        for i in range(len(s.nodes)):
+            if self.previous:
+                old_anchor, old_dir, old_velocity, old_shift = self.previous[i]
+                shift = sub(old_anchor,anchor)
+                velocity = scale(sub(add(old_velocity,shift),old_shift),s.damping)
+                velocity = (velocity[0],velocity[1]-gravity,velocity[2])
+                candidate = add(add(old_dir,scale(shift,s.follow)),add(velocity,bias))
+            else:
+                shift = (0.,0.,0.)
+                velocity = (0.,-gravity/(1.-s.damping) if 0. <= s.damping < 1. else -gravity,0.)
+                initial = add(bias,velocity)
+                before = directions[-1] if directions else bias
+                candidate = add(initial,scale(sub(before,initial),s.rest_blend))
+            direct = collide(anchor,lengthen(candidate,s.length),s.length,s.contacts,worlds,inverses)
+            updated.append((anchor,direct,velocity,shift))
+            directions.append(direct)
+            anchor = add(anchor,direct)
+            bias = scale(bias,s.decay)
+        self.previous = updated
+        return directions
+
+
+def local_frames(strand, directions, inverse):
+    dirs = [transform(inverse,d,False) for d in directions]
+    origin = strand.root
+    for i,d in enumerate(dirs):
+        origin = add(origin,d)
+        tangent = add(d,dirs[i+1]) if i+1<len(dirs) else d
+        y = lengthen(tangent,-1.)
+        z = lengthen((0.,-y[2],y[1]),1.)
+        x = (y[1]*z[2]-y[2]*z[1], y[2]*z[0]-y[0]*z[2], y[0]*z[1]-y[1]*z[0])
+        yield [*x,0.,*y,0.,*z,0.,*origin,1.]
+
+
+class StrandTimeline:
+    """Retain world-space link directions for a single clip; regenerate skin frames on demand."""
+    def __init__(self, strands):
+        self.chains = [Chain(s) for s in strands]
+        self.contact_bones = {s.bone for s in strands} | {j for s in strands for j,_,_ in s.contacts}
+        self.samples = []
+        self.strands = strands
+
+    def at(self, tick, world_at, current):
+        while len(self.samples) <= tick:
+            frame = len(self.samples)
+            world = current if frame == tick else world_at(frame)
+            inverses = {i:inverse_affine(world[i]) for i in self.contact_bones}
+            sample = array('f')
+            for chain in self.chains:
+                for d in chain.step(world,inverses):
+                    sample.extend(d)
+            self.samples.append(sample)
+        sample = iter(self.samples[tick])
+        matrices = []
+        for s in self.strands:
+            dirs = [tuple(next(sample) for _ in range(3)) for node in s.nodes]
+            matrices.extend(local_frames(s,dirs,inverse_affine(current[s.bone])))
+        return matrices
+
+
+class HelenaHair:
+    """The native FFFE draw updates positions only; keep the head transform for normals."""
+    object_id = 2
+
+    def __init__(self, body, cat):
+        self.strands = helena_strands(body, cat)
+        obj, = struct.unpack_from('<I', body, 40 + 4*self.object_id)
+        self.buffer, = struct.unpack_from('<I', body, obj+36)
+        nodes = [row for strand in self.strands for row in strand.nodes]
+        span = max(abs(v) for rows in nodes for p in rows.values() for v in p)
+        # Four translations interpolate each link's affine displacement while retaining
+        # the game's undeformed normals. All authored source points lie in this tetrahedron.
+        self.corners = [(-span, -span, -span), (5*span, -span, -span),
+                        (-span, 5*span, -span), (-span, -span, 5*span)]
+        self.clearance_shapes = [s for s in self.strands[0].contacts if s[0] != 1]
+        # The primary CAT contacts stop at the arms. Include the two visible distal
+        # hand meshes when a motion brings the hand behind the actor.
+        for obj, bone in ((18,30),(36,31)):
+            axes = zip(*read_mesh(body,obj).positions)
+            bounds = tuple(v for axis in axes for v in (min(axis),max(axis)))
+            self.clearance_shapes.append((bone, None, bounds))
+        self.sections = [tuple(set(rows.values())) for rows in nodes]
+        self.section_radii = [max(math.hypot(*point) for point in points) for points in self.sections]
+        self.vertices = {}
+        for node, rows in enumerate(nodes):
+            for vertex, point in rows.items():
+                if vertex in self.vertices:
+                    raise ValueError("Overlapping strand destinations")
+                weights = tuple((v+span)/(6*span) for v in point)
+                self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
+
+    def clear_body(self, links, world):
+        # Native contacts keep the link center out of the body. The authored ponytail and
+        # bow have width. Use their forward extent and the original body contact volumes.
+        back = transform(world[0], (0.,0.,-1.), False)
+        head_back = transform(inverse_affine(world[1]), back, False)
+        contacts = []
+        for bone, kind, args in self.clearance_shapes:
+            inverse = inverse_affine(world[bone])
+            contacts.append((inverse, transform(inverse, back, False), kind, args))
+        for link, points, section_radius in zip(links,self.sections,self.section_radii):
+            center = transform(world[1], link[12:15])
+            # Project onto the actor's back axis before testing the link section.
+            axes = [transform(world[1], link[k:k+3], False) for k in (0,4,8)]
+            forward = [-sum(a*b for a,b in zip(axis,back)) for axis in axes]
+            thickness = max(0., max(x*forward[0]+y*forward[1]+z*forward[2] for x,y,z in points))
+            clearance = 0.
+            for inverse, direction, kind, args in contacts:
+                local = transform(inverse, center)
+                padding = (thickness if kind is not None else section_radius + .5*self.strands[0].length) + .012
+                if inside_contact(add(local,scale(direction,clearance)), kind, args, padding):
+                    low, high = clearance, clearance+.5
+                    for _ in range(10):
+                        mid = (low+high)*.5
+                        if inside_contact(add(local,scale(direction,mid)), kind, args, padding):
+                            low = mid
+                        else:
+                            high = mid
+                    clearance = high
+            link[12:15] = add(link[12:15], scale(head_back,clearance))
+        return links
+
+    def skin_matrix(self, head, link, index):
+        corner = self.corners[index]
+        offset = sub(transform(link, corner), corner)
+        matrix = list(head)
+        matrix[12:15] = transform(head, offset)
+        return matrix
+
+    def bake(self, body, matrices):
+        result = bytearray(body)
+        for vertex, (node, point, _) in self.vertices.items():
+            struct.pack_into('<3f', result, self.buffer+32*vertex, *transform(matrices[node],point))
+        return result
+
+
+def inside_contact(point, kind, args, padding):
+    x,y,z = point
+    if kind is None:
+        return sum((v-clamp(v,args[2*i],args[2*i+1]))**2 for i,v in enumerate(point)) < padding*padding
+    if kind == 1:
+        xmin,xmax,ymin,ymax,zmin,zmax = args
+        radius = (zmax-zmin)*.5
+        delta = (x-clamp(x,xmin+radius,xmax-radius), y-clamp(y,ymin+radius,ymax-radius), z-(zmin+zmax)*.5)
+    elif kind == 3:
+        major = int(args[0])
+        side, up = ((2,1),(0,2),(0,1))[major]
+        delta = (point[major]-clamp(point[major],args[4],args[5]),point[side]-args[1],point[up]-args[2])
+        radius = args[3]
+    else:
+        delta = (x-args[0], y-args[1], z-args[2])
+        radius = args[3]
+    return math.hypot(*delta) < radius+padding

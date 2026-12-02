@@ -15,6 +15,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
     private val positions = FloatArray(3 * ends.size)
     var centerX = 0f
         private set
+    var centerY = 0f
+        private set
     var centerZ = 0f
         private set
     var height = 0f
@@ -77,7 +79,7 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
         }
         height = minY
         centerX = (minX + maxX) * 0.5f
-        val centerY = (minY + maxY) * 0.5f
+        centerY = (minY + maxY) * 0.5f
         centerZ = (minZ + maxZ) * 0.5f
         var squared = 0f
         for (i in positions.indices step 3) {

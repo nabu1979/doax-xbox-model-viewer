@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Bitmap
-import android.opengl.Matrix
 import android.net.Uri
 import android.os.Bundle
 import android.view.Choreographer
@@ -24,8 +23,7 @@ import com.google.android.filament.ToneMapper
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.View.ShadowType
-import com.google.android.filament.utils.Bookmark
-import com.google.android.filament.utils.Manipulator
+import com.google.android.filament.Camera
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
 import java.io.File
@@ -40,14 +38,13 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var viewer: ModelViewer
     private lateinit var viewport: FrameLayout
     private lateinit var surface: TextureView
-    private lateinit var camera: Manipulator
-    private lateinit var initialCamera: Bookmark
+    private val orbit = OrbitCamera()
+    private lateinit var studioCamera: Camera
     private lateinit var panel: LinearLayout
     private lateinit var grading: ColorGrading
     private lateinit var floor: StudioFloor
     private val baseTransform = FloatArray(16)
-    private val orbitTransform = FloatArray(16)
-    private val modelTransform = FloatArray(16)
+    private val modelTransform get() = baseTransform
     private var backdrop = Backdrop.DARK
     private var finish = Finish.TEXTURE
     private var shadows = true
@@ -55,7 +52,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var contact: GroundContact? = null
     private val materialDepthWrites = mutableMapOf<Long, Boolean>()
     private var rotating = false
-    private var rotation = 0f
     private var pendingImage: File? = null
     private var capturing = false
     private lateinit var source: Button
@@ -232,11 +228,23 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             layout.addView(controls)
         }
         setContentView(layout)
-        camera = Manipulator.Builder().targetPosition(0f,-0.035f,-4f)
-            .orbitHomePosition(0f,0.30f,-7.3f).viewport(1,1).build(Manipulator.Mode.ORBIT)
-        initialCamera = camera.currentBookmark
         val helper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
-        viewer = ModelViewer(surface, uiHelper = helper, manipulator = camera)
+        // Release our camera before ModelViewer's detach listener destroys the engine.
+        surface.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                val entity = studioCamera.entity
+                viewer.view.camera = viewer.camera
+                viewer.engine.destroyCameraComponent(entity)
+                viewer.engine.entityManager.destroy(entity)
+            }
+        })
+        viewer = ModelViewer(surface, uiHelper = helper)
+        studioCamera = viewer.engine.createCamera(viewer.engine.entityManager.create()).apply {
+            setExposure(viewer.camera.aperture, viewer.camera.shutterSpeed, viewer.camera.sensitivity)
+        }
+        // ModelViewer updates its internal manipulator camera in render().
+        viewer.view.camera = studioCamera
         viewer.view.blendMode = BlendMode.TRANSLUCENT
         // Keep zero-alpha pixels clear when Android composites the exact sRGB background.
         viewer.view.dithering = Dithering.NONE
@@ -245,7 +253,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             clearColor = floatArrayOf(0f, 0f, 0f, 0f)
         }
         viewer.view.setShadowType(ShadowType.VSM)
-        viewer.cameraFocalLength = 33.5f
         // gltfio decodes baseColor textures to linear light. Encode the lit result for the SDR display.
         grading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(viewer.engine)
         viewer.view.colorGrading = grading
@@ -259,17 +266,15 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         LightManager.Builder(LightManager.Type.DIRECTIONAL).direction(-0.45f,-0.85f,0.65f)
             .intensity(100_000f).castShadows(true).shadowOptions(lightOptions).build(viewer.engine, viewer.light)
         surface.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            if (b > t && r > l) {
-                // Fixed vertical framing in portrait, with room for the shoulders on narrow screens.
-                viewer.cameraFocalLength = 33.5f * minOf(1f, (r-l).toFloat() / (b-t) / 0.59f)
-                refreshView()
+            if (r > l && b > t && (r-l != orbit.width || b-t != orbit.height)) {
+                orbit.width = r-l
+                orbit.height = b-t
+                studioCamera.setProjection(OrbitCamera.FOV, orbit.width.toDouble()/orbit.height,
+                    viewer.cameraNear.toDouble(), viewer.cameraFar.toDouble(), Camera.Fov.VERTICAL)
+                resetCamera()
             }
         }
-        surface.setOnTouchListener { _, event ->
-            viewer.onTouchEvent(event)
-            refreshView()
-            true
-        }
+        surface.setOnTouchListener(OrbitTouch(orbit, ::refreshView))
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -297,7 +302,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 viewer.view.setShadowingEnabled(it); updateFloorVisibility(); refreshView() },
             { grid = it; prefs.edit().putBoolean("grid", it).apply(); updateFloorVisibility(); refreshView() },
             { rotating = it; refreshView() },
-            { camera.jumpToBookmark(initialCamera); rotation = 0f; positionModel(); refreshView() },
+            ::resetCamera,
             ::captureImage)
     }
 
@@ -341,13 +346,19 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         refreshView()
     }
 
+    private fun resetCamera() {
+        val bounds = contact
+        if (bounds != null) {
+            val scale = baseTransform[0]
+            orbit.reset((scale*bounds.centerX + baseTransform[12]).toDouble(),
+                (scale*bounds.centerY + baseTransform[13]).toDouble(),
+                (scale*bounds.centerZ + baseTransform[14]).toDouble(), (scale*bounds.radius).toDouble())
+        }
+        refreshView()
+    }
+
     private fun positionModel() {
         val asset = viewer.asset ?: return
-        Matrix.setIdentityM(orbitTransform, 0)
-        Matrix.translateM(orbitTransform, 0, 0f, 0f, -4f)
-        Matrix.rotateM(orbitTransform, 0, rotation, 0f, 1f, 0f)
-        Matrix.translateM(orbitTransform, 0, 0f, 0f, 4f)
-        Matrix.multiplyMM(modelTransform, 0, orbitTransform, 0, baseTransform, 0)
         viewer.engine.transformManager.apply { setTransform(getInstance(asset.root), modelTransform) }
         contact?.let { floor.place(it, modelTransform, baseTransform[5]) }
     }
@@ -688,6 +699,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     matrix[15] = 1f
                     contact = loaded.preview.contact
                     positionModel()
+                    if (savedSlot < 0 || selectingDisc) resetCamera()
                     updateFloorVisibility()
                     viewer.engine.renderableManager.apply {
                         val instances = asset.renderableEntities.map { getInstance(it) }
@@ -770,6 +782,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onResume() { super.onResume(); refreshView(); Choreographer.getInstance().postFrameCallback(this) }
     override fun onPause() {
         if (playing) freeze()
+        orbit.cancel()
         blinkTimeline?.suspendClock()
         Choreographer.getInstance().removeFrameCallback(this)
         super.onPause()
@@ -788,14 +801,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         } else if (requestedTick >= 0) {
             dispatchPose()
         }
-        if (time - lastRender >= 30_000_000L) {
+        val cameraMoving = orbit.advance(time, rotating && playback != null)
+        if (cameraMoving) refreshView()
+        if (cameraMoving || orbit.touching || time - lastRender >= 30_000_000L) {
             if (viewer.asset != null && viewer.progress < 1f) refreshView()
-            if (rotating) {
-                // Negative yaw turns the model clockwise when viewed from above.
-                rotation = (rotation - minOf(time - lastRender, 100_000_000L) * 0.000000012f) % 360f
-                positionModel()
-                refreshView()
-            }
             val blink = if (playback != null) blinkTimeline?.weightAt(time) ?: 0f else 0f
             if (blink != eyelidWeight[0] && playback != null) {
                 eyelidWeight[0] = blink
@@ -805,6 +814,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 refreshView()
             }
             if (renderFrames > 0) {
+                studioCamera.lookAt(orbit.eyeX, orbit.eyeY, orbit.eyeZ, orbit.x, orbit.y, orbit.z, 0.0, 1.0, 0.0)
                 viewer.render(time)
                 lastRender = time
                 renderFrames--

@@ -11,6 +11,7 @@ from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
 from rig import Rig
+from secondary import HelenaHair, StrandTimeline
 
 
 def mirror(v):
@@ -92,6 +93,7 @@ class Playback:
         if len(self.eyelids) != 1 or self.eyelids.keys() & self.bindings[0].keys():
             raise ValueError("Unexpected eye binding in this character")
         self.blinks = eye_scripts(self.rig)
+        self.hair = HelenaHair(body, cat) if key == "helena" else None
         self.timeline = None
         self.recipes, self.joints = {}, {}
         self.fit = None
@@ -110,20 +112,31 @@ class Playback:
             self.clip = parse_clip(self.assets[-1], slot)
             self.clip_slot = slot
             self.timeline = ChestTimeline(self.rig, self.prepared, self.clip)
+            if self.hair:
+                self.strand_timeline = StrandTimeline(self.hair.strands)
 
     def chest_weight(self, slot, tick):
         self.select_clip(slot)
         return self.timeline.at(tick)
+
+    def strand_frames(self, tick, world):
+        def world_at(frame):
+            return self.rig.evaluate(self.prepared, self.clip, frame)
+        links = self.strand_timeline.at(tick, world_at, world)
+        return self.hair.clear_body(links, world)
 
     def evaluate(self, slot, tick):
         self.select_clip(slot)
         world = self.rig.evaluate(self.prepared, self.clip, tick)
         offsets = self.prepared[0]['offsets']
         axes = {}
+        strands = self.strand_frames(tick, world) if self.hair else []
         result = []
         for kind, index, arg in self.recipes:
             if kind == 'palette':
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
+            elif kind == 'strand':
+                matrix = self.hair.skin_matrix(world[1], strands[index], arg)
             else:
                 a,b,data = self.joints[index]
                 if arg is None:
@@ -157,6 +170,12 @@ class Playback:
             for vertex, (p, n, step) in joint.items():
                 pos[vertex], normals[vertex] = p, n
                 ids[vertex] = (self.recipe(('joint',oid,step)),0,0,0)
+        if self.hair and model is self.assets[0] and oid == self.hair.object_id:
+            start = next(start for start, address, _, _ in mesh.streams if address == self.hair.buffer)
+            for vertex, (node, source, barycentric) in self.hair.vertices.items():
+                pos[start+vertex] = source
+                ids[start+vertex] = tuple(self.recipe(('strand',node,i)) for i in range(4))
+                weights[start+vertex] = barycentric
         return mesh, pos, normals, ids, weights
 
     def preview(self, slot, tick):
@@ -225,6 +244,11 @@ class Playback:
     def save(self, slot, tick, filename, blink=0.):
         if not 0. <= blink <= 1.:
             raise ValueError('Invalid eyelid closure')
-        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), *self.assets,
-                                           chest_bindings=self.bindings, chest_weight=self.chest_weight(slot,tick),
+        weight = self.chest_weight(slot, tick)
+        body, *remaining = self.assets
+        if self.hair:
+            world = self.rig.evaluate(self.prepared, self.clip, tick)
+            body = self.hair.bake(body, self.strand_frames(tick, world))
+        Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), body, *remaining,
+                                           chest_bindings=self.bindings, chest_weight=weight,
                                            eyelids=self.eyelids, blink=blink))
