@@ -92,6 +92,31 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
     }
 
     companion object {
+        // The two fighting-game exporters emit rigid meshes with a matrix or a translation.
+        private fun rigidMatrices(doc: JSONObject): FloatBuffer {
+            val nodes = doc.getJSONArray("nodes")
+            val result = FloatBuffer.allocate(doc.getJSONArray("meshes").length() * 16)
+            val identity = FloatArray(16).apply { android.opengl.Matrix.setIdentityM(this, 0) }
+            fun visit(index: Int, parent: FloatArray) {
+                val node = nodes.getJSONObject(index)
+                val local = identity.copyOf()
+                node.optJSONArray("matrix")?.let { m -> for (i in local.indices) local[i] = m.getDouble(i).toFloat() }
+                node.optJSONArray("translation")?.let { v -> for (i in 0..2) local[12+i] = v.getDouble(i).toFloat() }
+                val world = FloatArray(16)
+                android.opengl.Matrix.multiplyMM(world, 0, parent, 0, local, 0)
+                if (node.has("mesh")) {
+                    result.position(16 * node.getInt("mesh"))
+                    result.put(world)
+                }
+                node.optJSONArray("children")?.let { kids ->
+                    for (i in 0 until kids.length()) visit(kids.getInt(i), world)
+                }
+            }
+            val roots = doc.getJSONArray("scenes").getJSONObject(doc.optInt("scene")).getJSONArray("nodes")
+            for (i in 0 until roots.length()) visit(roots.getInt(i), identity)
+            return result
+        }
+
         fun read(doc: JSONObject, data: ByteBuffer, bin: Int): GroundContact {
             val accessors = doc.getJSONArray("accessors")
             val views = doc.getJSONArray("bufferViews")
@@ -101,9 +126,9 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             }
             val meshes = doc.getJSONArray("meshes")
             val nodes = doc.getJSONArray("nodes")
-            val skins = doc.getJSONArray("skins")
-            val palettes = Array(skins.length()) { skin ->
-                val joints = skins.getJSONObject(skin).getJSONArray("joints")
+            val skins = doc.optJSONArray("skins")
+            val palettes = Array(skins?.length() ?: 0) { skin ->
+                val joints = checkNotNull(skins).getJSONObject(skin).getJSONArray("joints")
                 IntArray(joints.length()) { j ->
                     nodes.getJSONObject(joints.getInt(j)).getString("name").removePrefix("joint_").toInt()
                 }
@@ -112,7 +137,7 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             val jointNodes = mutableMapOf<Int,JSONObject>()
             for (i in 0 until nodes.length()) {
                 val node = nodes.getJSONObject(i)
-                if (node.has("mesh")) meshSkins[node.getInt("mesh")] = node.getInt("skin")
+                if (skins != null && node.has("mesh")) meshSkins[node.getInt("mesh")] = node.getInt("skin")
                 val name = node.optString("name")
                 if (name.startsWith("joint_")) jointNodes[name.removePrefix("joint_").toInt()] = node
             }
@@ -145,10 +170,17 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                     initialWeight = (it.getDouble(0) - it.getDouble(1)).toFloat()
                 }
                 val p = offset(pos)
-                val w = offset(attrs.getInt("WEIGHTS_0"))
-                val joints = offset(attrs.getInt("JOINTS_0"))
+                val w = if (skins == null) 0 else offset(attrs.getInt("WEIGHTS_0"))
+                val joints = if (skins == null) 0 else offset(attrs.getInt("JOINTS_0"))
                 for (v in used.indices) {
                     if (!used[v]) continue
+                    if (skins == null) {
+                        rows.add(i * 16)
+                        for (axis in 0..2) points.add(data.getFloat(p + 4*(3*v+axis)))
+                        points.add(1f)
+                        ends.add(rows.size)
+                        continue
+                    }
                     var total = 0f
                     for (k in 0..3) total += data.getFloat(w + 4*(v*4+k))
                     for (k in 0..3) {
@@ -182,14 +214,14 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
                     ends.add(rows.size)
                 }
             }
-            val initial = FloatBuffer.allocate(jointNodes.size * 16)
+            val initial = if (skins == null) rigidMatrices(doc) else FloatBuffer.allocate(jointNodes.size * 16)
             for (i in 0 until jointNodes.size) {
                 val matrix = jointNodes.getValue(i).getJSONArray("matrix")
                 for (k in 0..15) initial.put(matrix.getDouble(k).toFloat())
             }
             return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(),
                 morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(),
-                lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, jointNodes.size).apply {
+                lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, initial.capacity() / 16).apply {
                 update(initial, initialWeight)
             }
         }

@@ -111,8 +111,16 @@ internal object PreviewStyles {
                 lines.put(line)
             }
             if (lines.length() > 0) {
-                children.put(nodes.length())
-                nodes.put(obj("name" to wirePrefix + i, "skin" to node.getInt("skin"), "mesh" to meshes.length()))
+                val edgeNode = obj("name" to wirePrefix + i, "mesh" to meshes.length())
+                if (node.has("skin")) {
+                    children.put(nodes.length())
+                    edgeNode.put("skin", node.getInt("skin"))
+                } else {
+                    // The edge mesh inherits the solid mesh's local and parent transforms.
+                    val attached = node.optJSONArray("children") ?: JSONArray().also { node.put("children", it) }
+                    attached.put(nodes.length())
+                }
+                nodes.put(edgeNode)
                 val wireMesh = obj("primitives" to lines)
                 mesh.optJSONArray("weights")?.let { wireMesh.put("weights", it) }
                 meshes.put(wireMesh)

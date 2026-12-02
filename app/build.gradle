@@ -17,11 +17,25 @@ android {
         applicationId 'io.github.doaxviewer'
         minSdk 24
         targetSdk 34
-        versionCode 17
-        versionName '0.4.11-preview'
+        versionCode 18
+        versionName '0.4.12-preview'
     }
 }
-chaquopy { defaultConfig { version = '3.11'; pyc { src = false } } }
+// Use the same verified title readers in the command-line exporters and the offline APK.
+def fightingReaders = tasks.register('prepareFightingReaders', Sync) {
+    from(rootProject.file('tools')) {
+        include 'doa2u_head.py', 'doa3_object.py', 'doa3_motion.py', 'doa3_neck.py',
+                'inspect_title.py', 'fighting_costumes.py'
+    }
+    into layout.buildDirectory.dir('generated/fightingReaders')
+}
+chaquopy {
+    defaultConfig { version = '3.11'; pyc { src = false } }
+    sourceSets.main.srcDir(layout.buildDirectory.dir('generated/fightingReaders'))
+}
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('PythonSources') }.configureEach {
+    dependsOn fightingReaders
+}
 dependencies {
     implementation 'com.google.android.filament:filament-utils-android:1.56.0'
     implementation 'com.google.android.filament:gltfio-android:1.56.0'

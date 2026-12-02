@@ -62,6 +62,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var source: Button
     private lateinit var save: Button
     private lateinit var picker: Spinner
+    private lateinit var posePicker: Button
+    private var fighterEdition = ""
+    private var fightingClips = emptyList<Motion>()
     private lateinit var outfitPicker: Button
     private var wardrobe = emptyList<Outfit>()
     private var outfitId = -1
@@ -96,17 +99,30 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         discPrefs.edit().putString("pendingUri", uri.toString()).apply()
     }
 
+    private val knownTitles = listOf("DOAX", "DOA2 Ultimate Disc 2", "DOA3 Japan 3.1")
+
+    private fun showDiscSettings() {
+        val saved = knownTitles.mapNotNull { title ->
+            discPrefs.getString("title.$title", null)?.let { title to Uri.parse(it) }
+        }.filter { (_, uri) -> uri != iso }
+        val options = saved.map { it.first } + "ISOを変更"
+        AlertDialog.Builder(this).setTitle("設定").setItems(options.toTypedArray()) { _, index ->
+            if (index == saved.size) openDisc() else load(saved[index].second, selectingDisc = true)
+        }.setNegativeButton("閉じる", null).show()
+    }
+
     private fun rememberDisc(uri: Uri): Boolean {
         if (contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) return false
-        val old = discPrefs.getString("uri", null)
-        discPrefs.edit().remove("pendingUri").putString("uri", uri.toString()).apply()
+        val key = "title." + fighterEdition.ifEmpty { "DOAX" }
+        val old = discPrefs.getString(key, null)
+        discPrefs.edit().remove("pendingUri").putString("uri", uri.toString()).putString(key, uri.toString()).apply()
         if (old != null && old != uri.toString()) releaseReadGrant(Uri.parse(old))
         return true
     }
 
     private fun forgetDisc(uri: Uri) {
         val edit = discPrefs.edit()
-        for (key in listOf("uri", "pendingUri")) {
+        for (key in listOf("uri", "pendingUri") + knownTitles.map { "title.$it" }) {
             if (discPrefs.getString(key, null) == uri.toString()) edit.remove(key)
         }
         edit.apply()
@@ -196,6 +212,19 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         styleButton(outfitPicker)
         selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, 0.60f))
+        posePicker = Button(this).apply {
+            visibility = View.GONE
+            isAllCaps = false
+            setOnClickListener {
+                chooseFightingPose(this@ViewerActivity, fightingClips, displayedSlot, displayedTick) { motion, frame ->
+                    if (motion.slot != displayedSlot || frame != displayedTick) {
+                        iso?.let { load(it, motion.slot, frame, keepView = true, poseSession = playback) }
+                    }
+                }
+            }
+        }
+        styleButton(posePicker)
+        selection.addView(posePicker, LinearLayout.LayoutParams(-1, -2))
         controls.addView(selection)
         this.controls = MotionControls(this, ::openMotionPicker, ::seekTo, ::togglePlayback, ::playOptions)
         controls.addView(this.controls)
@@ -204,9 +233,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             text = if (initialDisc == null) "ISOを選ぶ" else "設定"
             setOnClickListener {
                 if (iso == null) openDisc()
-                else AlertDialog.Builder(this@ViewerActivity).setTitle("設定")
-                    .setItems(arrayOf("ISOを変更")) { _, _ -> openDisc() }
-                    .setNegativeButton("閉じる", null).show()
+                else showDiscSettings()
             }
         }
         save = Button(this).apply { text = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
@@ -227,7 +254,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     idlePanel.schedule()
                 }
             }
-        }.apply { text = "端末内の北米版ISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
+        }.apply { text = "端末内のDOAX・DOA2 Ultimate・DOA3のISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
         controls.addView(status)
         layout.addView(viewport, FrameLayout.LayoutParams(-1,-1))
         dock = if (sideDock) ScrollView(this).apply { addView(controls) } else controls
@@ -403,6 +430,16 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         contact?.let { floor.place(it, modelTransform, baseTransform[5]) }
     }
 
+    private fun poseFilename(extension: String): String {
+        val key = when (fighterEdition) {
+            "DOA2 Ultimate Disc 2" -> "doa2u-kasumi"
+            "DOA3 Japan 3.1" -> "doa3-kasumi"
+            else -> keys[selected]
+        }
+        val outfit = if (fighterEdition.isEmpty()) outfitId else 0
+        return "%s-w%03d-m%03d-f%04d.%s".format(key, outfit, displayedSlot, displayedTick + 1, extension)
+    }
+
     private fun captureImage() {
         if (capturing || pendingImage != null || !surface.isAvailable) return
         val foreground = surface.bitmap ?: return
@@ -411,7 +448,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         viewport.background.draw(canvas)
         canvas.drawBitmap(foreground, null, android.graphics.Rect(0, 0, bitmap.width, bitmap.height), null)
         foreground.recycle()
-        val label = "%s-w%03d-m%03d-f%04d.png".format(keys[selected], outfitId, displayedSlot, displayedTick + 1)
+        val label = poseFilename("png")
         capturing = true
         worker.execute {
             var file: File? = null
@@ -451,8 +488,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         freeze()
         val slot = displayedSlot
         val tick = displayedTick
-        val key = keys[selected]
-        val savedOutfit = outfitId
+        val filename = poseFilename("glb")
         val savedBlink = eyelidWeight[0]
         val version = generation
         saving = true
@@ -473,7 +509,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "model/gltf-binary"
-                        putExtra(Intent.EXTRA_TITLE, "%s-w%03d-m%03d-f%04d.glb".format(key, savedOutfit, slot, tick+1))
+                        putExtra(Intent.EXTRA_TITLE, filename)
                     }, 2)
                 }.onFailure {
                     file?.delete()
@@ -551,7 +587,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun updateSave() {
-        save.isEnabled = playback != null && !saving && displayedSlot == controls.motion?.slot &&
+        save.isEnabled = playback != null && !saving && (fighterEdition.isNotEmpty() || displayedSlot == controls.motion?.slot) &&
                 (playing || displayedTick == requestedTick)
     }
 
@@ -616,7 +652,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun dispatchPose(motion: Motion? = controls.motion) {
         val session = playback ?: return
-        if (motion == null) return
+        if (fighterEdition.isNotEmpty() || motion == null) return
         val tick = requestedTick
         if (poseBusy || (motion.slot == displayedSlot && tick == displayedTick)) return
         poseBusy = true
@@ -676,7 +712,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                               val slot: Int, val tick: Int)
 
     private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
-                     selectingDisc: Boolean = false, notice: String? = null, keepView: Boolean = false) {
+                     selectingDisc: Boolean = false, notice: String? = null, keepView: Boolean = false,
+                     poseSession: PyObject? = null) {
         val previousDisc = iso ?: discPrefs.getString("uri", null)?.let(Uri::parse)
         val previousSlot = displayedSlot
         val previousTick = displayedTick
@@ -693,6 +730,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         source.isEnabled = false
         picker.isEnabled = false
         outfitPicker.isEnabled = false
+        posePicker.isEnabled = false
         idlePanel.show()
         val requestedOutfit = outfitId
         controls.visibility = View.GONE
@@ -700,15 +738,15 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         updateFloorVisibility()
         materialDepthWrites.clear()
         viewer.destroyModel()
-        status.text = labels[selected] + " をISOから変換中…"
+        status.text = if (poseSession == null) "ISOを読み込み中…" else "停止姿勢を作成中…"
         worker.execute {
             val outcome = runCatching {
                 synchronized(Python::class.java) {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                 }
-                val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("ISOを開けません。")
-                val session = descriptor.use {
-                    Python.getInstance().getModule("playback").callAttr("Playback", it.fd, key, requestedOutfit)
+                val session = poseSession ?: run {
+                    val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("ISOを開けません。")
+                    descriptor.use { Python.getInstance().getModule("viewer_session").callAttr("open_session", it.fd, key, requestedOutfit) }
                 }
                 val initial = JSONObject(session.callAttr("info").toString())
                 val slot = if (savedSlot >= 0) savedSlot else initial.getInt("slot")
@@ -729,12 +767,16 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     joints = IntArray(loaded.info.getInt("joints")) { i ->
                         tm.getInstance(asset.getFirstEntityByName("joint_" + i)).also { check(it != 0) }
                     }
+                    fighterEdition = loaded.info.optString("edition")
                     if (!keepView) {
-                        val fit = loaded.info.getJSONArray("fit")
-                        val scale = fit.getDouble(3).toFloat()
+                        val bounds = loaded.preview.contact
+                        val fit = loaded.info.optJSONArray("fit")
+                        val scale = fit?.getDouble(3)?.toFloat() ?: (1f / bounds.radius)
+                        val center = if (fit == null) floatArrayOf(bounds.centerX, bounds.centerY, bounds.centerZ)
+                            else FloatArray(3) { fit.getDouble(it).toFloat() }
                         for (i in 0..2) {
                             baseTransform[i*5] = scale
-                            baseTransform[12+i] = -scale * fit.getDouble(i).toFloat()
+                            baseTransform[12+i] = -scale * center[i]
                         }
                         baseTransform[14] -= 4f
                         baseTransform[15] = 1f
@@ -749,15 +791,16 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                         for (instance in instances) setCulling(instance, false)
                         chestInstances = instances.filter { getMorphTargetCount(it) == 2 }.toIntArray()
                         eyelidInstances = instances.filter { getMorphTargetCount(it) == 1 }.toIntArray()
-                        check(eyelidInstances.isNotEmpty()) { "まぶたの形状を読み込めません。" }
+                        check(fighterEdition.isNotEmpty() || eyelidInstances.isNotEmpty()) { "まぶたの形状を読み込めません。" }
                     }
-                    val scripts = loaded.info.getJSONArray("blinks")
-                    blinkTimeline = BlinkTimeline((0 until scripts.length()).map { i ->
-                        val script = scripts.getJSONObject(i)
-                        val samples = script.getJSONArray("weights")
-                        BlinkTimeline.Script(FloatArray(samples.length()) { samples.getDouble(it).toFloat() },
-                            script.getInt("activeTicks"))
-                    })
+                    blinkTimeline = loaded.info.optJSONArray("blinks")?.let { scripts ->
+                        BlinkTimeline((0 until scripts.length()).map { i ->
+                            val script = scripts.getJSONObject(i)
+                            val samples = script.getJSONArray("weights")
+                            BlinkTimeline.Script(FloatArray(samples.length()) { samples.getDouble(it).toFloat() },
+                                script.getInt("activeTicks"))
+                        })
+                    }
                     applyChestWeight(loaded.preview.contact.initialWeight)
                     viewer.animator?.updateBoneMatrices()
                     applyFinish()
@@ -767,16 +810,32 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     atEnd = false
                     playback = loaded.session
                     idlePanel.schedule()
-                    val rows = loaded.info.getJSONArray("outfits")
-                    wardrobe = (0 until rows.length()).map { i ->
-                        val row = rows.getJSONArray(i)
-                        Outfit(row.getInt(0), row.getString(1))
+                    val fighting = fighterEdition.isNotEmpty()
+                    posePicker.visibility = if (fighting) View.VISIBLE else View.GONE
+                    picker.visibility = if (fighting) View.GONE else View.VISIBLE
+                    outfitPicker.visibility = picker.visibility
+                    if (fighting) {
+                        val clips = loaded.info.getJSONArray("clips")
+                        fightingClips = (0 until clips.length()).map { i ->
+                            val row = clips.getJSONArray(i)
+                            Motion(row.getInt(0), row.getInt(1))
+                        }
+                        val title = if (fighterEdition == "DOA2 Ultimate Disc 2") "DOA2U · 上半身" else "DOA3 · 全身"
+                        posePicker.text = "$title　かすみ・初期衣装　%03d / F%d".format(loaded.slot, loaded.tick + 1)
+                        posePicker.contentDescription = "停止姿勢を選ぶ " + posePicker.text
+                        posePicker.isEnabled = true
+                    } else {
+                        val rows = loaded.info.getJSONArray("outfits")
+                        wardrobe = (0 until rows.length()).map { i ->
+                            val row = rows.getJSONArray(i)
+                            Outfit(row.getInt(0), row.getString(1))
+                        }
+                        outfitId = loaded.info.getInt("outfit")
+                        val outfit = wardrobe.first { it.id == outfitId }
+                        outfitPicker.text = "衣装 · ${outfit.title}"
+                        outfitPicker.isEnabled = true
+                        controls.bind(loaded.info, loaded.slot, loaded.tick)
                     }
-                    outfitId = loaded.info.getInt("outfit")
-                    val outfit = wardrobe.first { it.id == outfitId }
-                    outfitPicker.text = "衣装 · ${outfit.title}"
-                    outfitPicker.isEnabled = true
-                    controls.bind(loaded.info, loaded.slot, loaded.tick)
                     refreshView()
                     updateSave()
                     iso = uri
@@ -800,7 +859,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                             iso = null
                         }
                         source.text = if (iso == null) "ISOを選ぶ" else "設定"
-                        outfitPicker.isEnabled = iso != null && wardrobe.isNotEmpty()
+                        outfitPicker.isEnabled = fighterEdition.isEmpty() && iso != null && wardrobe.isNotEmpty()
                         outfitPicker.text = "衣装を選ぶ"
                         status.text = if (iso == null) "対応するISOを選び直してください。 " + error.localizedMessage
                             else error.localizedMessage ?: "読み込みに失敗しました。"
