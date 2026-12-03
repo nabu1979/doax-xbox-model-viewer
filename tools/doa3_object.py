@@ -19,7 +19,7 @@ from joints import inverse_affine, xyz
 from model_skeleton import multiply
 
 
-KASUMI_BODY_COSTUMES = {0, 1, 3, 5, 6, 8, 11, 12, 14, 15}
+KASUMI_BODY_COSTUMES = {0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16}
 
 
 def strip_faces(strip, positions, normals):
@@ -147,28 +147,39 @@ def read_object(model, ordinal, *, base_color_only=False):
     if not subsets:
         raise ValueError("No drawable triangles")
     if zero_normals:
-        # Hitomi's mirrored boots each contain one triangle collapsed to a
-        # single position. Keep its indices and UVs; glTF needs unit normals.
-        collapsed = set()
+        # Preserve the native vertices and UV seams. A zero vector cannot be a
+        # glTF normal; recover it from a coincident vertex of the same object.
+        candidates = {positions[i]: set() for i in zero_normals}
+        for i, point in enumerate(positions):
+            if point in candidates and i not in zero_normals:
+                candidates[point].add(normals[i])
+        surface = {}
         for _, faces in subsets:
             for j in range(0, len(faces), 3):
                 a, b, c = faces[j:j+3]
                 affected = zero_normals.intersection((a, b, c))
-                if affected:
-                    if not positions[a] == positions[b] == positions[c]:
-                        raise ValueError("Zero normal on visible triangle")
-                    collapsed.update(affected)
-        if collapsed != zero_normals:
-            raise ValueError("Unresolved zero normal")
-        matching = {positions[i]: set() for i in collapsed}
-        for i, point in enumerate(positions):
-            if point in matching and i not in collapsed:
-                matching[point].add(normals[i])
-        for i in collapsed:
-            candidates = matching[positions[i]]
-            if len(candidates) != 1:
+                if not affected:
+                    continue
+                ab = [v-u for u,v in zip(positions[a],positions[b])]
+                ac = [v-u for u,v in zip(positions[a],positions[c])]
+                # The exporter emits the opposite winding. Accumulating
+                # these area vectors weights the neighboring visible faces.
+                for vertex in affected:
+                    direction = surface.setdefault(vertex, [0., 0., 0.])
+                    for axis in range(3):
+                        j1, j2 = (axis+1)%3, (axis+2)%3
+                        direction[axis] += ac[j1]*ab[j2] - ac[j2]*ab[j1]
+        for i in zero_normals:
+            options = candidates[positions[i]]
+            if i not in surface or not options:
+                raise ValueError("Unresolved zero normal")
+            if len(options) == 1:
+                normals[i], = options
+                continue
+            ranked = sorted((sum(a*b for a,b in zip(n, surface[i])), n) for n in options)
+            if ranked[-1][0] <= ranked[-2][0]:
                 raise ValueError("Ambiguous normal at collapsed triangle")
-            normals[i], = candidates
+            normals[i] = ranked[-1][1]
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
