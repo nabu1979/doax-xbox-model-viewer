@@ -9,6 +9,7 @@ from check_reference import Glb, compare
 from doa2u_head import posed_body_glb
 from doa2u_hair_normals import SecondarySurface
 from fighting_hair import bone_transform
+from doa2u_skirt import SkirtBinding
 from joints import inverse_affine
 from viewer_session import open_session
 
@@ -42,8 +43,7 @@ class Disc2Cloth:
         section = cat[start:end]
         assert len(section) <= n.records - n.section
         pos = skirt_record(section)
-        self.obj, columns, levels = section[pos + 4:pos + 7]
-        self.levels = levels
+        self.obj = section[pos+4]
         self.check_particles = check_particles
         self.position_samples = 0
         self.max_position_error = 0.
@@ -74,22 +74,8 @@ class Disc2Cloth:
             for field in range(4, 24, 4):
                 relocate(relations + field)
 
-        dest, = struct.unpack_from('<I', section, pos + 0x44)
-        self.targets = set()
-        self.copies = []
-        for _ in range(columns * levels):
-            copies = []
-            while True:
-                entry, = struct.unpack_from('<I', section, dest)
-                dest += 4
-                vertex, more = divmod(entry, 32)
-                if vertex >= n.vertex_counts[self.obj] or vertex in self.targets or more > 1:
-                    raise ValueError('Unexpected cloth vertex list')
-                self.targets.add(vertex)
-                copies.append(vertex)
-                if not more:
-                    break
-            self.copies.append(copies)
+        self.binding = SkirtBinding.read(section, pos, n.vertex_counts[self.obj])
+        self.targets = self.binding.targets
         contact, = struct.unpack_from('<I', section, pos + 0x48)
         self.contact_bones = set()
         while section[contact + 1] != 255:
@@ -106,17 +92,19 @@ class Disc2Cloth:
         state = n.read(n.records + 0x48)
         particles = n.read(state + 0x14)
         inverse = struct.unpack('<16f', n.cpu.mem_read(self.inverses + 64*2, 64))
-        for i, copies in enumerate(self.copies):
-            column, level = divmod(i, self.levels)
+        points = []
+        for i in range(len(self.binding.copies)):
+            column, level = divmod(i, self.binding.levels)
             # Each column starts with an anchored root which has no output vertex.
-            offset = 64 * (column*(self.levels+1) + level + 1)
+            offset = 64 * (column*(self.binding.levels+1) + level + 1)
             point = struct.unpack('<3f', n.cpu.mem_read(particles + offset, 12))
-            local = bone_transform(inverse, point, True, True)
-            for v in copies:
-                diff = math.dist(local, struct.unpack_from('<3f', raw, 32*v))
-                assert math.isfinite(diff) and diff < 1e-5, (tick, column, level, v, diff)
-                self.max_position_error = max(self.max_position_error, diff)
-            self.position_samples += len(copies)
+            points.append(bone_transform(inverse, point, True, True))
+        for v, expected in self.binding.positions(points).items():
+            observed = struct.unpack_from('<3f', raw, 32*v)
+            diff = math.dist(expected, observed)
+            assert math.isfinite(diff) and diff < 1e-5, (tick, v, diff)
+            self.max_position_error = max(self.max_position_error, diff)
+            self.position_samples += 1
 
     def step(self, tick, worlds=None):
         n = self.actor.native
