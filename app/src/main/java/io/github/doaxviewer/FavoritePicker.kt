@@ -15,7 +15,8 @@ internal fun <T> chooseFavorite(
     activity: Activity, title: String, hint: String, preferenceKey: String,
     items: List<T>, current: Int, idOf: (T) -> Int,
     favoriteIds: (T) -> List<Int> = { listOf(idOf(it)) },
-    selectFiltered: ((T, Set<String>) -> Unit)? = null, select: (T) -> Unit
+    selectFiltered: ((T, Set<String>) -> Unit)? = null,
+    isGrouped: ((T) -> Boolean)? = null, select: (T) -> Unit
 ) {
     val prefs = activity.getSharedPreferences("favorites", Context.MODE_PRIVATE)
     val favorites = prefs.getStringSet(preferenceKey, emptySet()).orEmpty().toMutableSet()
@@ -30,6 +31,11 @@ internal fun <T> chooseFavorite(
         setPadding(0, dp(12), 0, dp(12))
     }
     val list = ListView(activity)
+    val groups = if (isGrouped != null && items.any(isGrouped)) CheckBox(activity).apply {
+        text = "連結モーションを表示"
+        isChecked = items.any { idOf(it) == current && isGrouped(it) }
+        layout.addView(this)
+    } else null
     layout.addView(query)
     layout.addView(only)
     layout.addView(empty)
@@ -43,7 +49,8 @@ internal fun <T> chooseFavorite(
         fun update() {
             val term = query.text.toString().trim()
             matches = items.filter {
-                (!only.isChecked || favoriteIds(it).any { id -> id.toString() in favorites }) &&
+                (groups == null || isGrouped?.invoke(it) == groups.isChecked) &&
+                        (!only.isChecked || favoriteIds(it).any { id -> id.toString() in favorites }) &&
                         it.toString().contains(term, ignoreCase = true)
             }
             empty.text = if (only.isChecked && favorites.isEmpty()) "お気に入りはまだありません"
@@ -93,6 +100,7 @@ internal fun <T> chooseFavorite(
         }
     }
     list.adapter = adapter
+    groups?.setOnCheckedChangeListener { _, _ -> adapter.update() }
     only.setOnCheckedChangeListener { _, _ -> adapter.update() }
     query.addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -100,7 +108,7 @@ internal fun <T> chooseFavorite(
         override fun afterTextChanged(s: Editable?) {}
     })
     adapter.update()
-    items.indexOfFirst { idOf(it) == current }.takeIf { it >= 0 }?.let(list::setSelection)
+    adapter.matches.indexOfFirst { idOf(it) == current }.takeIf { it >= 0 }?.let(list::setSelection)
     dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
     dialog.show()
 }

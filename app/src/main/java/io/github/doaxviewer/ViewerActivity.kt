@@ -679,7 +679,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private fun openMotionPicker() {
         val current = controls.motion ?: return
         chooseFavorite(this, "モーションを選ぶ", "モーション番号で検索",
-            "${favoriteKey()}/motions", controls.motions, current.slot, Motion::slot) { next ->
+            "${favoriteKey()}/motions", controls.motions, current.slot, Motion::slot, isGrouped = Motion::grouped) { next ->
             if (next != controls.motion) {
                 controls.showClip(next)
                 seekTo(0)
@@ -700,8 +700,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun startClock(restart: Boolean) {
         val continuous = playPrefs.getBoolean("continuous", false)
-        val current = if (restart && continuous) controls.motions.first() else controls.motion!!
-        timeline = MotionTimeline(controls.motions, current, if (restart) 0 else displayedTick,
+        val selected = controls.motion!!
+        val playlist = controls.motions.filter { it.grouped == selected.grouped }
+        val current = if (restart && continuous) playlist.first() else selected
+        timeline = MotionTimeline(playlist, current, if (restart) 0 else displayedTick,
             continuous, playPrefs.getBoolean("loop", true), playPrefs.getBoolean("slow", false))
         revision++
         clock = System.nanoTime()

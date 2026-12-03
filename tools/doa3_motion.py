@@ -8,9 +8,8 @@ from model_animation import Clip, Segment
 from model_skeleton import f32, identity, joint, solve_limb, translate
 
 
-def opening_motion(bank, action, *, include_common=False):
-    """Resolve the first animation instruction of a personal DOA3 action."""
-    if not 0 <= action < 1024 or len(bank) < 0x88:
+def action_directory(bank):
+    if len(bank) < 0x88:
         raise ValueError("Invalid DOA3 action or bank")
     sections = struct.unpack_from('<34I', bank)
     directory = sections[0x54 // 4]
@@ -21,6 +20,14 @@ def opening_motion(bank, action, *, include_common=False):
     limit = min((s for s in sections if s > directory), default=len(bank))
     if limit > len(bank) or any(p % 2 or not first <= p < limit for p in offsets):
         raise ValueError("Invalid action record offset")
+    return offsets, limit
+
+
+def opening_motion(bank, action, *, include_common=False):
+    """Resolve the first animation instruction of a personal DOA3 action."""
+    if not 0 <= action < 1024:
+        raise ValueError("Invalid DOA3 action")
+    offsets, limit = action_directory(bank)
     pos = offsets[action]
     end = min((p for p in offsets if p > pos), default=limit)
 
@@ -247,17 +254,82 @@ class PersonalMotionBank(Mapping):
         return self.active_clip
 
 
+def timed_action(bank, begin, end, personal):
+    """Return only complete unit-speed chains ending in the game's release command."""
+    spans = []
+    pos = begin
+    while pos + 6 <= end and struct.unpack_from('<H', bank, pos)[0] == 0:
+        slot, first = struct.unpack_from('<HH', bank, pos + 2)
+        pos += 6
+        if slot not in personal.frame_counts or first < 1:
+            return None
+        if pos + 4 <= end and struct.unpack_from('<HH', bank, pos) == (2, 10):
+            pos += 4  # 10 tenths = ordinary speed.
+        # Disc 2 may issue an ancillary event before the wait. The original
+        # actor clock is replayed independently to check its MOT selections.
+        if personal.ultimate and pos + 6 <= end and struct.unpack_from('<H', bank, pos)[0] == 116:
+            pos += 6
+        if pos + 4 > end:
+            return None
+        op, until = struct.unpack_from('<HH', bank, pos)
+        if op != 1 or not first < until <= personal.frame_counts[slot] + 1:
+            return None
+        spans.append((slot, first - 1, until - first))
+        pos += 4
+    if len(spans) < 2 or len({slot for slot, _, _ in spans}) < 2 or pos + 4 > end:
+        return None
+    if struct.unpack_from('<HH', bank, pos) == (15, 0xffff):
+        return tuple(spans)
+    return None
+
+
+def action_chains(bank, personal):
+    offsets, limit = action_directory(bank)
+    bounds = sorted(set(offsets))
+    ends = dict(zip(bounds, bounds[1:] + [limit]))
+    actions = {}
+    seen = set()
+    for action, start in enumerate(offsets):
+        if start in seen:
+            continue
+        seen.add(start)
+        spans = timed_action(bank, start, ends[start], personal)
+        if spans:
+            actions[action] = spans
+    return actions
+
+
+class ActionClip:
+    def __init__(self, personal, spans):
+        self.parts = [(personal[slot], start, length) for slot, start, length in spans]
+        self.count = sum(length for _, _, length in spans)
+
+    def sample(self, tick):
+        if not 0 <= tick < self.count:
+            raise ValueError('Frame outside action')
+        for clip, start, length in self.parts:
+            if tick < length:
+                return clip.sample(start + tick)
+            tick -= length
+
+
 class FighterMotions(Mapping):
     """Stable picker keys for the fighter's personal bank and the disc's shared bank."""
     COMMON_BASE = 0x2000
 
-    def __init__(self, personal, common=None):
+    ACTION_BASE = 0x4000
+
+    def __init__(self, personal, common=None, actions=None):
         self.personal = personal
         self.common = common
+        self.actions = action_chains(actions, personal) if actions is not None else {}
+        self.active_action = self.action_clip = None
         self.frame_counts = dict(personal.frame_counts)
         if common is not None:
             self.frame_counts.update((self.COMMON_BASE + slot, count)
                                      for slot, count in common.frame_counts.items())
+        self.frame_counts.update((self.ACTION_BASE + action, sum(n for _, _, n in spans))
+                                 for action, spans in self.actions.items())
 
     def __iter__(self):
         return iter(self.frame_counts)
@@ -266,6 +338,12 @@ class FighterMotions(Mapping):
         return len(self.frame_counts)
 
     def __getitem__(self, key):
+        if key >= self.ACTION_BASE:
+            action = key - self.ACTION_BASE
+            if action != self.active_action:
+                self.action_clip = ActionClip(self.personal, self.actions[action])
+                self.active_action = action
+            return self.action_clip
         if key >= self.COMMON_BASE and self.common is not None:
             return self.common[key - self.COMMON_BASE]
         return self.personal[key]

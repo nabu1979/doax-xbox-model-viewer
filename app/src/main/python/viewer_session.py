@@ -253,7 +253,13 @@ class FightingPose:
         if 'comon.mot' in banks:
             data = read(mot_archive, banks['comon.mot'], 'comon.mot')
             common = PersonalMotionBank(data, self.ultimate, keep_aliases=())
-        self.clips = FighterMotions(personal, common)
+        action_name = filename[:-4] + '.bin'
+        action_index = banks[filename] - 1
+        action_entry = mot_archive[1][action_index] if action_index >= 0 else None
+        actions = None
+        if action_entry and action_entry.name.lower() == action_name and action_entry.size >= 0x88:
+            actions = read(mot_archive, action_index, action_name)
+        self.clips = FighterMotions(personal, common, actions)
         self.frozen = self.frame_key = None
         self.skin = None
 
@@ -263,7 +269,7 @@ class FightingPose:
         if tick >= self.clips.frame_counts.get(slot, 0):
             slot, tick = 0, 0
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
-                               commonMotionBase=self.clips.COMMON_BASE, slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
+                               commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE, slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):
         from fighting_playback import FightingSkin

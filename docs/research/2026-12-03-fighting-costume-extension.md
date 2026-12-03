@@ -196,3 +196,5 @@ Disc 2の布処理では、CATから読んだ130・134を専用の接触行列�
 ```sh
 PYTHONPATH=tools:app/src/main/python python tools/check_doa2u_native_skirt.py DOA2U.iso --character hitomi --costume 3 --motion 12 --tick 16 --output hitomi03-reference.glb
 ```
+
+DOA3のかすみの接触補正について、新たに選択できる共通446モーションでも同じ三角形交差検査を実施した。衣装06・07・08・11・12・13・14・15・16のそれぞれで全20,513フレーム、延べ184,617衣装フレーム。補正後のスカートと左右の太ももの交差は全件0だった。[照合するメッシュと三角形](../../tools/check_doa3_skirt.py)
