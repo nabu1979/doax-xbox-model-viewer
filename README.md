@@ -11,7 +11,9 @@
 
 タッグ単体は相方名で検索できます。「相方と同時開始する単体のみ」を選ぶと、原作で同時に始まる本人と相方のモーション番号を確認できます。連結は人物の行動データで順序と開始フレームが分かるものを選べます。「切替先の先頭まで」と表示する項目は、行動の終わりに次のモーションを選んだ瞬間までを再生します。どちらも表示中のフレームをテクスチャ付きの静止GLBに保存できます。[モーションの対応範囲とAndroidでの確認](docs/research/2026-12-03-fighting-shared-motions.md)
 
-DOA2Uではヒトミ03など6人・33モデルに原作の布の揺れを反映しています。DOA3のかすみ9着（06〜08、11〜16）とヒトミ09はスカートと太ももの接触に対応し、あやね03・04、レイファン05、クリスティ03・04には原作の布の揺れを反映しています。DOA3のヒトミはゲーム内の先頭衣装05で開きます。[衣装の対応表](docs/research/2026-12-03-fighting-costume-extension.md)・[DOA3の布の検証](docs/research/2026-12-03-doa3-garments.md)
+**[0.4.17-preview APKをダウンロード（arm64・29.8 MB）](https://drive.google.com/file/d/1yVQjwSiVIxoJkJUL4Pq5F5s5PqFVyTvO/view)**
+
+DOA2Uは272枚、DOA3は173枚の布で原作の動きを再現します。DOA3のかすみ9着とヒトミ09ではスカートと太ももの接触も補正します。両作品のティナの初期衣装は、左右の腕に付いた計18本の装飾が動き、停止した姿勢でGLBに残ります。エレナはDOA2Uの全13モデルとDOA3の全4着で髪が動きます。[衣装別の対応範囲・検証結果・APKのSHA-256](docs/research/2026-12-04-android-preview.md)
 
 **[0.4.16-preview APKをダウンロード（arm64・29.5 MB）](https://drive.google.com/file/d/1jDbQxq5Dm5EVdFmvosw17QFaWG_7H9B4/view?usp=drivesdk)**
 
