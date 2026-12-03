@@ -158,7 +158,11 @@ class Disc2Skirt(PelvisCloth):
         'tin06',
     }
     open_panels = {
+        "hel00": ((10, 2, 1), (11, 2, 1), (12, 2, 1), (19, 0, 0), (20, 0, 0)),
+        "hel01": ((9, 2, 1), (10, 2, 1), (17, 0, 0), (18, 0, 0)),
         "hel02": ((16, 0, 0), (17, 0, 0)),
+        "hel03": ((9, 2, 1), (10, 2, 1), (17, 0, 0), (18, 0, 0)),
+        "hel08": ((9, 2, 1), (10, 2, 1)),
     }
     # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
     panels = {
