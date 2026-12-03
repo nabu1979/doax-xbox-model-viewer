@@ -65,7 +65,10 @@ def project_edge(kind, args, a, b):
         outward = [0., 0., 0.]
         outward[i] = f32(origin[0]+f32(t*delta[i]))
         outward[j] = f32(origin[1]+f32(t*delta[j]))
-        outward[k] = f32(height-max(low,min(height,high)))
+        # The original edge solver tests the upper cap first. Some costumes
+        # store it below the lower cap, so sorting or clamping changes the result.
+        cap = high if height > high else max(low, height)
+        outward[k] = f32(height-cap)
         if kind == 7 and low <= height <= high:
             fraction = f32(f32(height-low)/f32(high-low))
             radius = f32(bottom+f32(fraction*f32(top-bottom)))
@@ -165,6 +168,9 @@ class Disc2Skirt(PelvisCloth):
         "aya04": ((17, 0, 0),),
         "aya05": ((16, 2, 1), (17, 2, 1)),
         "aya18": ((0, 1, 1), (1, 1, 1)),
+        "bas00": ((0, 0, 0), (1, 1, 2), (2, 1, 2)),
+        "bas01": ((0, 1, 2), (1, 1, 2)),
+        "bas02": ((0, 1, 1), (1, 1, 1)),
         "bay00": ((6, 0, 0),),
         "bay02": ((6, 0, 0),),
         "ein00": ((12, 0, 1),),
@@ -197,14 +203,22 @@ class Disc2Skirt(PelvisCloth):
         "kas21": ((35, 2, 5), (36, 2, 5)),
         "kas27": ((27, 2, 5),),
         "kas40": ((33, 2, 5), (34, 2, 5)),
+        "kas41": ((34, 2, 5), (35, 2, 5)),
+        "kas47": ((26, 2, 5),),
+        "kas60": ((24, 2, 5), (25, 2, 5)),
+        "kas61": ((33, 2, 5), (34, 2, 5)),
+        "kas67": ((25, 2, 5),),
         "kor00": ((16, 0, 0),),
         "kor02": ((17, 2, 3), (18, 2, 3)),
         "lei14": ((2, 1, 30), (3, 1, 30), (5, 2, 1)),
+        "lei34": ((10, 2, 1),),
         "leo00": ((0, 0, 0), (2, 1, 1)),
         "leo01": ((0, 0, 0), (1, 1, 1)),
         "leo02": ((0, 0, 0),),
         "ryu04": ((0, 1, 4), (1, 1, 4), (2, 0, 3)),
+        "ryu05": ((0, 1, 4), (1, 0, 3)),
         "tin16": ((13, 2, 3),),
+        "zac07": ((0, 0, 0),),
     }
     # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
     panels = {

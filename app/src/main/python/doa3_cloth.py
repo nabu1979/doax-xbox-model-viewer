@@ -3,7 +3,7 @@ import math
 
 from doa2u_hair_normals import SecondarySurface
 from fighting_cloth import PelvisCloth, add, subtract, scale
-from fighting_hair import bone_transform, constrain_contact, normalized, vec32
+from fighting_hair import bone_transform, capsule_profile, constrain_contact, normalized, vec32
 from joints import inverse_affine
 from model_skeleton import f32
 
@@ -42,9 +42,18 @@ def closest_parameter(origin, edge):
     return min(1., max(0., -sum(o*d for o, d in zip(origin, edge))/square))
 
 
-def project_capsule(args, a, b):
-    axis, ci, cj, radius, low, high = args
-    i, j, k = ((2, 1, 0), (0, 2, 1), (0, 1, 2))[int(axis)]
+def project_tapered_capsule(args, a, b):
+    return project_capsule(args, a, b, tapered=True)
+
+
+def project_capsule(args, a, b, *, tapered=False):
+    if tapered:
+        ci, cj, bottom, top, low, high = args
+        i, j, k = 0, 1, 2
+    else:
+        axis, ci, cj, bottom, low, high = args
+        top = bottom
+        i, j, k = ((2, 1, 0), (0, 2, 1), (0, 1, 2))[int(axis)]
     origin = f32(a[i]-ci), f32(a[j]-cj)
     edge = f32(b[i]-a[i]), f32(b[j]-a[j])
     t = closest_parameter(origin, edge)
@@ -52,7 +61,7 @@ def project_capsule(args, a, b):
         return a, b
     oi, oj = (f32(o+t*d) for o, d in zip(origin, edge))
     height = a[k]+t*(b[k]-a[k])
-    axial = height - min(high, max(low, height))
+    axial, radius = capsule_profile(height, low, high, bottom, top)
     distance = math.sqrt(oi*oi + oj*oj + axial*axial)
     if distance >= radius:
         return a, b
@@ -137,6 +146,9 @@ class Disc3Skirt(PelvisCloth):
         "aya02": ((15, 0, 1), (16, 0, 1), (17, 0, 1)),
         "aya03": ((16, 0, 1),),
         "aya04": ((16, 0, 1),),
+        "bas00": ((0, 1, 2), (1, 1, 2)),
+        "bas02": ((2, 0, 0), (3, 1, 2), (4, 1, 2)),
+        "bas03": ((2, 1, 2), (3, 1, 2)),
         "bas04": ((0, 1, 1), (1, 1, 1), (2, 2, 2), (3, 2, 2)),
         "bay01": ((0, 2, 2), (1, 1, 1)),
         "gen00": ((3, 2, 2), (4, 2, 2)),
@@ -160,6 +172,7 @@ class Disc3Skirt(PelvisCloth):
         "kas15": ((15, 0, 1),),
         "kas16": ((14, 0, 1),),
         "kor05": ((16, 0, 1),),
+        "kte01": ((13, 2, 3), (14, 2, 3), (15, 2, 3)),
         "lei00": ((2, 1, 1), (3, 1, 1), (14, 2, 2), (15, 2, 2)),
         "lei01": ((2, 1, 1), (3, 1, 1), (14, 2, 2), (15, 2, 2)),
         "lei02": ((2, 1, 1), (3, 1, 1), (14, 2, 2), (15, 2, 2)),
@@ -190,7 +203,7 @@ class Disc3Skirt(PelvisCloth):
 
     def __init__(self, model, section, pos):
         super().__init__(model, section, pos)
-        project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid}
+        project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
 
     def advance_particle(self, level, i, root, bias, updated):
@@ -249,8 +262,10 @@ class Disc3Skirt(PelvisCloth):
                 shifts.append(shift)
             constrain_ring(root, ring, width, self.flags & 0x10, edges)
             if open_level and self.flags & 4 and self.point_contacts:
+                # Both endpoint calls reuse the final column's segment length in DOA3.
+                contact_length = self.lengths[-1]
                 for i in (0, len(ring)-1):
-                    ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], self.lengths[i],
+                    ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], contact_length,
                                                 poses, inverses, False)
             ends = [add(a, d) for a, d in zip(root, ring)]
             for bone, project, args in self.volumes:

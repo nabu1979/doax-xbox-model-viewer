@@ -238,6 +238,29 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(project_contact(8, shape, a, ultimate=True), (a, False))
         self.assertEqual(project_edge(8, shape, a, b), (a, b, False))
 
+    def test_capsule_edges_preserve_reversed_cap_order(self):
+        from doa2u_skirt import project_edge
+        from doa3_cloth import project_capsule
+
+        shape = (1., 0., 0., 1., .5, -.5)
+        a, b = (.25, 0., 0.), (.25, 0., .25)
+        u, v, hit = project_edge(2, shape, a, b)
+        self.assertTrue(hit)
+        for first, last in ((u, v), project_capsule(shape, a, b)):
+            self.assertGreater(first[1], 0.)
+            self.assertEqual(first[1], last[1])
+
+    def test_disc3_tapered_capsule_projects_points_and_cloth_edges(self):
+        from doa3_cloth import project_tapered_capsule
+        from fighting_hair import project_contact
+
+        shape = (0., 0., 1., 2., -1., 1.)
+        for z, radius in ((-1., 1.), (0., 1.5), (1., 2.)):
+            a, b = (.5, 0., z), (.5, .25, z)
+            expected = (radius, 0., z)
+            self.assertEqual(project_contact(7, shape, a, ultimate=False), (expected, True))
+            self.assertEqual(project_tapered_capsule(shape, a, b), (expected, (radius, .25, z)))
+
     def test_open_strip_shares_only_the_matching_seam_vertex(self):
         from fighting_cloth import SkirtBinding
 

@@ -18,6 +18,14 @@ def ultimate_length(delta):
     return f32(squared*ultimate_inverse_length(squared))
 
 
+def capsule_profile(height, low, high, bottom, top):
+    if height > high:
+        return height-high, top
+    if height <= low:
+        return height-low, bottom
+    return 0., f32(bottom+(height-low)/(high-low)*(top-bottom))
+
+
 def project_contact(kind, args, point, *, ultimate):
     """Project a hair endpoint in bone space. Return the native contact flag too."""
     if ultimate and kind == 8:
@@ -63,6 +71,16 @@ def project_contact(kind, args, point, *, ultimate):
         else:
             raise ValueError('Unsupported hair capsule axis')
         radius = args[3]
+    elif kind == 7 and not ultimate:
+        cx, cy, bottom, top, low, high = args
+        axial, radius = capsule_profile(point[2], low, high, bottom, top)
+        delta = f32(point[0]-cx), point[1]-cy, axial
+        distance = math.hypot(*delta)
+        if distance >= radius:
+            return point, False
+        size = f32(distance)
+        factor = f32((radius-size)/size) if size else 1.
+        return tuple(f32(value+d*factor) for value, d in zip(point, delta)), True
     elif ultimate and kind == 7:
         cx, cy, bottom, top, low, high = args
         height = point[2]
