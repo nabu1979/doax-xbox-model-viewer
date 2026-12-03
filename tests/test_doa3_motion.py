@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app/src/main/python")]
-from doa3_motion import opening_motion, read_clip, scalar_track
+from doa3_motion import PersonalMotionBank, opening_motion, read_clip, scalar_track
 
 
 def key(value, duration=0, kind=0):
@@ -94,6 +94,10 @@ class FightingMotionTest(unittest.TestCase):
         table = base + 44 * len(track)
         bank = bytearray(struct.pack('<1004II', *([table] * 1004), 0) +
                          track * 44 + struct.pack('<44I', *starts))
+        index = PersonalMotionBank(bank, ultimate=False)
+        self.assertEqual(index.frame_counts, {slot: 3 for slot in (0, 1, 12, 60, 61)})
+        self.assertIsNone(index.active_clip)
+        self.assertIs(index[0], index[60])
         clip = read_clip(bank, 1003)
         self.assertEqual(clip.sample(1), [.5] * 44)
         self.assertEqual(clip.sample(2), [1.] * 44)

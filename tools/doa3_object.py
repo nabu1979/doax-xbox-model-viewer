@@ -171,8 +171,10 @@ def read_object(model, ordinal, *, base_color_only=False):
                         direction[axis] += ac[j1]*ab[j2] - ac[j2]*ab[j1]
         for i in zero_normals:
             options = candidates[positions[i]]
-            if i not in surface or not options:
+            if i not in surface:
                 raise ValueError("Unresolved zero normal")
+            if not options:
+                raise ValueError("Missing coincident normal on visible triangle")
             if len(options) == 1:
                 normals[i], = options
                 continue

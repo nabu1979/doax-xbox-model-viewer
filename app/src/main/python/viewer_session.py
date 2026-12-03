@@ -114,7 +114,7 @@ class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
     def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
         from doa2u_head import restore_member
-        from doa3_motion import Disc2PackedRootClip, read_clip
+        from doa3_motion import PersonalMotionBank
         from fighting_costumes import wardrobe
         from inspect_title import ArchiveView
         from rig import Rig
@@ -223,20 +223,12 @@ class FightingPose:
         if filename not in banks:
             raise ValueError(f"ISOに必要な資産がありません ({filename})")
         bank = read(mot_archive, banks[filename], filename)
-        self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
-        if self.ultimate:
-            for slot in DOA2U_PACKED_MOTIONS.get(fighter, ()):
-                try:
-                    clip = read_clip(bank, slot, ultimate=True)
-                except ValueError:
-                    continue
-                if isinstance(clip, Disc2PackedRootClip):
-                    self.clips[slot] = clip
+        self.clips = PersonalMotionBank(bank, self.ultimate)
         self.frozen = self.frame_key = None
         self.skin = None
 
     def info(self):
-        return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=[(k,c.count) for k,c in self.clips.items()],
+        return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
                                slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):

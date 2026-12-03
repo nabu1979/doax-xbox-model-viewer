@@ -1,11 +1,12 @@
 """Read each distinct personal MOT clip on a supported DOA2U or DOA3 disc."""
 import argparse
+import math
 from pathlib import Path
 import struct
 
 from afs_extract import read_entries
 from disc import Disc
-from doa3_motion import Disc2PackedRootClip, read_clip
+from doa3_motion import Disc2PackedRootClip, PersonalMotionBank, read_clip
 from inspect_title import ArchiveView
 from viewer_session import DOA2U_PACKED_MOTIONS, FightingPose, open_session, personal_bank, personal_bank_entries
 
@@ -33,8 +34,15 @@ def audit(iso):
             else:
                 raise ValueError('Unterminated personal MOT directory')
             packed = []
+            indexed = PersonalMotionBank(bank, session.ultimate)
+            assert set(indexed.tables.values()) == set(tables)
             for first_slot in tables.values():
                 clip = read_clip(bank, first_slot, ultimate=session.ultimate)
+                app_clip = indexed[first_slot]
+                assert app_clip.count == indexed.frame_counts[first_slot] == clip.count
+                for frame in (0, clip.count//2, clip.count-1):
+                    pose = app_clip.sample(frame)
+                    assert pose == clip.sample(frame) and all(map(math.isfinite, pose))
                 if isinstance(clip, Disc2PackedRootClip):
                     packed.append(first_slot)
             expected = DOA2U_PACKED_MOTIONS.get(fighter, ()) if session.ultimate else ()

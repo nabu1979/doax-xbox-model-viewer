@@ -42,6 +42,7 @@ class FightingSkin:
         self.bones = {}
         self.joint_axes = {}
         self.frames = {}
+        self.frame_slot = None
         self.hair_slot = None
         self.hair_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
@@ -171,7 +172,10 @@ class FightingSkin:
         clip = self.session.clips[slot]
         if not 0 <= tick < clip.count:
             raise ValueError("Frame outside motion")
-        if (slot,tick) not in self.frames:
+        if self.frame_slot != slot:
+            self.frames.clear()
+            self.frame_slot = slot
+        if tick not in self.frames:
             pose = clip.sample(tick)
             worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
                       else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
@@ -188,8 +192,11 @@ class FightingSkin:
                     self.hair.step(upper, emit_vertices=False)
                 points = self.hair.step(worlds)
                 self.hair_slot, self.hair_tick = slot, tick
-            self.frames[slot,tick] = self.packet(worlds, points)
-        return self.frames[slot,tick]
+            packet = self.packet(worlds, points)
+            if (len(self.frames) + 1) * len(packet) > 8 * 1024 * 1024 and self.frames:
+                del self.frames[next(iter(self.frames))]
+            self.frames[tick] = packet
+        return self.frames[tick]
 
     def packet(self, worlds, points):
         skirt = self.skirt.points(worlds) if self.skirt else {}

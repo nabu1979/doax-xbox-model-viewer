@@ -1,4 +1,5 @@
 """Sample the 44 scalar tracks of the verified kasumi.mot fighting-game layout."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 import struct
@@ -149,7 +150,7 @@ class Disc2PackedRootClip(Clip):
         return pose
 
 
-def read_clip(bank, slot, *, ultimate=False):
+def motion_directory(bank):
     # Personal MOT directories terminate with a null pointer. Their lengths
     # differ by fighter; the first track follows the terminator.
     directory = []
@@ -163,16 +164,33 @@ def read_clip(bank, slot, *, ultimate=False):
     else:
         raise ValueError("Unterminated personal MOT directory")
     start = 4*(len(directory)+1)
-    if not 0 <= slot < len(directory) or min(directory) < start:
-        raise ValueError("Invalid personal MOT slot")
-    table = directory[slot]
-    previous = max((p+176 for p in directory if p < table), default=start)
+    if not directory or min(directory) < start:
+        raise ValueError("Invalid personal MOT directory")
+    ordered = sorted(set(directory))
+    previous = dict(zip(ordered, [start] + [p+176 for p in ordered[:-1]]))
+    return directory, previous
+
+
+def track_layout(bank, table, previous, ultimate):
     tracks = struct.unpack_from('<44I', bank, table)
     boundaries = sorted(set(tracks))
     packed_root = ultimate and len(boundaries) == 42 and tracks[3] == tracks[4] == tracks[5]
     if (len(boundaries) != 44 and not packed_root) or boundaries[0] < previous or boundaries[-1]+4 > table:
         raise ValueError("Unsupported scalar track table")
     ends = dict(zip(boundaries, boundaries[1:]+[table]))
+    return tracks, ends, packed_root
+
+
+def read_clip(bank, slot, *, ultimate=False):
+    directory, previous = motion_directory(bank)
+    if not 0 <= slot < len(directory):
+        raise ValueError("Invalid personal MOT slot")
+    table = directory[slot]
+    return decode_clip(bank, table, previous[table], ultimate)
+
+
+def decode_clip(bank, table, previous, ultimate):
+    tracks, ends, packed_root = track_layout(bank, table, previous, ultimate)
     parsed = tuple(None if packed_root and i in (3, 4, 5) else
                    scalar_track(memoryview(bank)[start:ends[start]], ultimate=ultimate)
                    for i, start in enumerate(tracks))
@@ -188,6 +206,42 @@ def read_clip(bank, slot, *, ultimate=False):
         rotations = tuple(struct.iter_unpack('<3H', memoryview(bank)[start:start+size]))
         return Disc2PackedRootClip(count, parsed, rotations)
     return Clip(count, parsed)
+
+
+class PersonalMotionBank(Mapping):
+    """Index distinct personal clips and decode only the one currently in use."""
+    def __init__(self, data, ultimate):
+        self.data = data
+        self.ultimate = ultimate
+        directory, self.previous = motion_directory(data)
+        self.tables = {}
+        self.frame_counts = {}
+        seen = set()
+        for slot, table in enumerate(directory):
+            if table in seen and slot not in (0, 1, 12, 60, 61):
+                continue
+            seen.add(table)
+            tracks, ends, _ = track_layout(data, table, self.previous[table], ultimate)
+            root = tracks[0]
+            channel = scalar_track(memoryview(data)[root:ends[root]], ultimate=ultimate)
+            self.frame_counts[slot] = channel[-1].start + 1
+            self.tables[slot] = table
+        self.active_table = self.active_clip = None
+
+    def __iter__(self):
+        return iter(self.tables)
+
+    def __len__(self):
+        return len(self.tables)
+
+    def __getitem__(self, slot):
+        table = self.tables[slot]
+        if table != self.active_table:
+            clip = decode_clip(self.data, table, self.previous[table], self.ultimate)
+            if clip.count != self.frame_counts[slot]:
+                raise ValueError("Inconsistent indexed MOT duration")
+            self.active_table, self.active_clip = table, clip
+        return self.active_clip
 
 
 def pose_matrices(exe, offsets, pose, *, wrists=False):
