@@ -133,58 +133,62 @@ class PairDispatch:
         assert n.cpu.reg_read(UC_X86_REG_EAX) == record
         return n.cpu.reg_read(UC_X86_REG_EDX), n.read(sp+4)
 
-    def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank, *, placement=None):
+    def dispatch_side(self, entry, actor, partner, actor_row, partner_row, partner_bank, side, placement=None):
         n = self.native
         if self.loaded_bank is not partner_bank:
             assert self.action_bank_base+len(partner_bank) <= 0x1800000
             n.cpu.mem_write(self.action_bank_base, partner_bank)
             self.loaded_bank = partner_bank
-        starts = []
         base, = struct.unpack_from('<I', partner_bank)
         partner_action, = struct.unpack_from('<H', partner_bank, base + 8*partner_row)
+        self.events.clear()
+        self.partner_position = None
+        self.setup = self.partner_record = None
+        if placement is not None:
+            yaw, mirrored, lateral, forward = placement
+            actor_base = 0x87ae30 + 0x94*side if self.ultimate else 0x59cf58 + 0x68*side
+            n.cpu.mem_write(actor_base+4, struct.pack('<3f', 1.25, .5, -2.375))
+            n.write(actor_base+0x14, yaw)
+            n.cpu.mem_write(actor_base+(0x3e if self.ultimate else 0x3a), bytes([mirrored]))
+        if self.ultimate:
+            n.cpu.mem_write(0x87ae31 + 0x94*side, bytes([actor]))
+            n.cpu.mem_write(0x87ae51 + 0x94*side, bytes([side]))
+            n.cpu.mem_write(0x87ae0d + 7*side, bytes([partner]))
+            n.write(0x8a3cf8 + (side ^ 2)*132, 0x1800000)
+            n.cpu.mem_write(0x1800000, partner_bank[base:])
+            n.call(entry, side)
+        else:
+            n.cpu.mem_write(0x59cf59 + 0x68*side, bytes([actor]))
+            n.cpu.mem_write(0x59cf5b + 0x68*side, bytes([side]))
+            n.cpu.mem_write(0x59cf45 + 5*side, bytes([partner]))
+            n.write(0x5a0cf4 + (side ^ 2)*28, 0x1800000)
+            n.write(0x1800000, 0x1801000)
+            n.cpu.mem_write(0x1801000, partner_bank[base:])
+            n.cpu.reg_write(UC_X86_REG_EAX, side)
+            n.call(entry)
+        assert self.events == [('actor', side, actor_row), ('partner', side, partner_action)], self.events
+        setup_side, character, model_slot, location, heading, flips = self.setup
+        assert (setup_side, character, model_slot, location) == (side, partner, side^2, self.partner_position)
+        if placement is not None:
+            assert heading == (yaw + 16384) & 0xffff and flips == (mirrored, mirrored)
+            angle = yaw * math.tau / 65536
+            across = angle + (-math.pi/2 if mirrored else math.pi/2)
+            expected = (1.25 + math.cos(angle)*forward + math.cos(across)*lateral, 0.,
+                        -2.375 - math.sin(angle)*forward - math.sin(across)*lateral)
+            assert math.dist(self.partner_position, expected) < 1e-6, (self.partner_position, expected)
+        return partner_action
+
+    def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank, *, placement=None):
+        starts = []
         for side in (0, 1):
-            self.events.clear()
-            self.partner_position = None
-            self.setup = self.partner_record = None
-            if placement is not None:
-                yaw, mirrored, lateral, forward = placement
-                actor_base = 0x87ae30 + 0x94*side if self.ultimate else 0x59cf58 + 0x68*side
-                n.cpu.mem_write(actor_base+4, struct.pack('<3f', 1.25, .5, -2.375))
-                n.write(actor_base+0x14, yaw)
-                n.cpu.mem_write(actor_base+(0x3e if self.ultimate else 0x3a), bytes([mirrored]))
-            if self.ultimate:
-                n.cpu.mem_write(0x87ae31 + 0x94*side, bytes([actor]))
-                n.cpu.mem_write(0x87ae51 + 0x94*side, bytes([side]))
-                n.cpu.mem_write(0x87ae0d + 7*side, bytes([partner]))
-                n.write(0x8a3cf8 + (side ^ 2)*132, 0x1800000)
-                n.cpu.mem_write(0x1800000, partner_bank[base:])
-                n.call(entry, side)
-            else:
-                n.cpu.mem_write(0x59cf59 + 0x68*side, bytes([actor]))
-                n.cpu.mem_write(0x59cf5b + 0x68*side, bytes([side]))
-                n.cpu.mem_write(0x59cf45 + 5*side, bytes([partner]))
-                n.write(0x5a0cf4 + (side ^ 2)*28, 0x1800000)
-                n.write(0x1800000, 0x1801000)
-                n.cpu.mem_write(0x1801000, partner_bank[base:])
-                n.cpu.reg_write(UC_X86_REG_EAX, side)
-                n.call(entry)
-            assert self.events == [('actor', side, actor_row), ('partner', side, partner_action)], self.events
-            setup_side, character, model_slot, location, heading, flips = self.setup
-            assert (setup_side, character, model_slot, location) == (side, partner, side^2, self.partner_position)
-            if placement is not None:
-                assert heading == (yaw + 16384) & 0xffff and flips == (mirrored, mirrored)
-                angle = yaw * math.tau / 65536
-                across = angle + (-math.pi/2 if mirrored else math.pi/2)
-                expected = (1.25 + math.cos(angle)*forward + math.cos(across)*lateral, 0.,
-                            -2.375 - math.sin(angle)*forward - math.sin(across)*lateral)
-                assert math.dist(self.partner_position, expected) < 1e-6, (self.partner_position, expected)
-            else:
+            action = self.dispatch_side(entry, actor, partner, actor_row, partner_row, partner_bank, side, placement)
+            if placement is None:
                 # The two dispatches can reuse one partner work area. Sample before the next side runs.
                 starts.append(self.partner_opening(*self.partner_record))
         if starts:
-            assert len(starts) == 2 and starts[0] == starts[1]
+            assert starts[0] == starts[1]
             self.partner_start = starts[0]
-        return partner_action
+        return action
 
     def opening(self, bank, action):
         if self.ultimate:
