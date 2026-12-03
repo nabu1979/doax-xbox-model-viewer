@@ -10,12 +10,13 @@ from fighting_hair import doa3_hair_worlds, project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
 
-ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0, 4: 0x3ce80}}
+ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0, 4: 0x3ce80, 5: 0x3ca50}}
 
 DOA3_CONTACT_REGS = {
     1: (UC_X86_REG_ECX, UC_X86_REG_EDX),
     2: (UC_X86_REG_EAX, UC_X86_REG_EDI),
     4: (UC_X86_REG_ECX, UC_X86_REG_EAX),
+    5: (UC_X86_REG_EDX, UC_X86_REG_ECX),
 }
 
 
@@ -37,7 +38,7 @@ def contacts(cat):
 
 
 def sample_volume(kind, args):
-    if kind == 1:
+    if kind in (1, 5):
         pairs = list(zip(args[::2], args[1::2]))
         return [(lo+hi)/2 for lo,hi in pairs], [(hi-lo)/2 for lo,hi in pairs]
     if kind == 2 and args[0] == 1.:
@@ -136,7 +137,8 @@ def main(iso, motion, costume=None, character='kasumi'):
             worlds = upper_pose(True, offsets, pose)
         a, b = reference.frame(frame, worlds), portable.frame(frame, worlds)
         for oid in a:
-            worst = max(worst, *(math.dist(p, q) for p,q in zip(a[oid], b[oid], strict=True)))
+            distances = (math.dist(p, q) for p, q in zip(a[oid], b[oid], strict=True))
+            worst = max(worst, max(distances, default=0.))
     print(edition, 'motion', motion, 'frames', clip.count, 'max hair vertex distance', worst)
     assert worst < 1e-5, (edition, motion, worst)
 

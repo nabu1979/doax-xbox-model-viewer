@@ -44,7 +44,7 @@ class Replay:
     def __init__(self, ultimate, rig, model, cat, *, chest_contacts=True, register_hair=True):
         self.ultimate = ultimate
         self.game = DOA2U if ultimate else DOA3
-        self.head = 1 if ultimate else 5
+        self.head = None
         self.cpu = cpu = Uc(UC_ARCH_X86, UC_MODE_32)
         cpu.mem_map(0x10000, 0x2100000)
         for _, address, _, offset, size in rig.sections:
@@ -58,6 +58,7 @@ class Replay:
         self.write(self.game.inverses, self.inverses)
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
+        self.next_buffer = 0x1580000
         self.direct_matrices = {}
         self.normal_targets = {}
         self.vertex_counts = {}
@@ -109,8 +110,13 @@ class Replay:
     def install_buffer(self, model, oid):
         obj, = struct.unpack_from('<I', model, 40+4*oid)
         count, start = struct.unpack_from('<2I', model, obj+(32 if self.ultimate else 16))
-        assert 0 < count*32 <= 0x40000 and start+32*count <= len(model)
-        actor_obj, buffer = 0x1b00000+256*oid, 0x1580000+0x40000*len(self.buffers)
+        assert count > 0 and start+32*count <= len(model)
+        actor_obj, buffer = 0x1b00000+256*oid, self.next_buffer
+        # Keep the original guard region for small meshes. Lei Fang's 8,877
+        # head vertices also need their last page covered by the write trace.
+        span = max(0x40000, (32*count + 0x1fff) & ~0xfff)
+        self.next_buffer = buffer + span
+        assert self.next_buffer <= self.worlds, 'Vertex buffers overlap the retail matrix fixtures'
         self.write(self.objects+4*oid, actor_obj)
         self.write(actor_obj+(36 if self.ultimate else 20), buffer)
         self.cpu.mem_write(buffer, model[start:start+32*count])
@@ -120,7 +126,7 @@ class Replay:
         def observe(cpu, access, address, size, value, user):
             self.writes[oid].update(range(address-buffer, address-buffer+size))
 
-        self.cpu.hook_add(UC_HOOK_MEM_WRITE, observe, begin=buffer, end=buffer+0x40000-1)
+        self.cpu.hook_add(UC_HOOK_MEM_WRITE, observe, begin=buffer, end=buffer+span-1)
 
     def lock(self, cpu, ip, size, user):
         stack = cpu.reg_read(UC_X86_REG_ESP)
@@ -145,18 +151,17 @@ class Replay:
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
             rigid = (not self.ultimate and selector < 0x1000 and not (points or copies or sibling)
-                     and data[src:src+3] == bytes((1, 1, 1)))
+                     and data[src:src+3] in (bytes((1, 1, 0)), bytes((1, 1, 1))))
             if rigid:
                 oid = selector
                 assert oid < struct.unpack_from('<I', model, 24)[0]
             else:
                 assert selector == 0xfffe or (not self.ultimate and selector == 0xffff and not sibling)
             if block == src+0x4c and selector == 0xfffe:
-                if index:
+                if self.head is not None:
                     assert oid == self.head
                 self.head = oid
             if oid not in self.buffers:
-                assert 0x1580000 + 0x40000*(len(self.buffers)+1) <= self.worlds
                 self.install_buffer(model, oid)
             if not rigid:
                 self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))

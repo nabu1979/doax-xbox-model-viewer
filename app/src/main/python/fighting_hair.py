@@ -20,6 +20,11 @@ def ultimate_length(delta):
 
 def project_contact(kind, args, point, *, ultimate):
     """Project a hair endpoint in bone space. Return the native contact flag too."""
+    if kind == 5 and not ultimate:
+        # DOA3 keeps each coordinate inside the stored lower/upper limits.
+        clamped = tuple(max(lo, min(hi, value)) for value, lo, hi in
+                        zip(point, args[::2], args[1::2], strict=True))
+        return clamped, any(value != original for value, original in zip(clamped, point))
     if kind == 1:
         if any(not args[2*i] < v < args[2*i+1] for i,v in enumerate(point)):
             return point, False
@@ -137,8 +142,8 @@ def read_head_strands(model, cat, ultimate):
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
-    bones = (0, 1, 2, 8, 14, *CONTACT_FRAMES) if ultimate else (0, 1, 2, 6, 8, 12, 14)
-    shapes_supported = (1, 2, 3, 4) if ultimate else (1, 2, 4)
+    bones = (0, 1, 2, 8, 14, *CONTACT_FRAMES) if ultimate else (0, 1, 2, 4, 6, 8, 10, 12, 14)
+    shapes_supported = (1, 2, 3, 4) if ultimate else (1, 2, 4, 5)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
         if kind == 255:
@@ -171,7 +176,7 @@ def read_head_strands(model, cat, ultimate):
                 continue
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
-            rigid_draw = (not ultimate and selector < 0x1000 and count == 1 and source == 1
+            rigid_draw = (not ultimate and selector < 0x1000 and count == 1 and fixed_root
                           and not (positions or destinations or sibling))
             if rigid_draw:
                 oid = selector
@@ -339,7 +344,7 @@ class KasumiHair:
         self.strands = list(read_head_strands(model, cat, ultimate))
         if not self.strands:
             raise ValueError('Missing head chain')
-        self.head = self.strands[0].head
+        self.head = next((s.head for s in self.strands if not s.separate_draw), self.strands[0].head)
         if any(strand.head != self.head for strand in self.strands if not strand.separate_draw):
             raise ValueError('Inconsistent primary hair target')
         self.draw_offsets = {strand.head: strand.root for strand in self.strands if strand.separate_draw}
