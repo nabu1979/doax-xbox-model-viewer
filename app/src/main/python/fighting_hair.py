@@ -1,9 +1,10 @@
-"""Local vertex updates for verified Kasumi hairstyles on a flat, still stage in DOA2U and DOA3."""
+"""Local vertex updates for verified hairstyles on a flat, still stage in DOA2U and DOA3."""
 from dataclasses import dataclass
 from itertools import groupby
 import math
 import struct
 
+from doa2u_hair_normals import CONTACT_FRAMES, HairSurface, contact_inverse, ultimate_inverse_length
 from joints import inverse_affine
 from model_pose import euler, identity, multiply
 from model_skeleton import f32, joint
@@ -15,17 +16,6 @@ def ultimate_length(delta):
     x, y, z = (f32(component*component) for component in delta)
     squared = f32(f32(z+y)+x)
     return f32(squared*ultimate_inverse_length(squared))
-
-
-def ultimate_inverse_length(squared):
-    if squared == 0.:
-        return 0.
-    inv = f32(1/f32(math.sqrt(squared)))
-    estimate = f32(squared*inv)
-    estimate = f32(estimate*inv)
-    estimate = f32(estimate*inv)
-    improved = f32(f32(inv*1.5)-f32(estimate*.5))
-    return improved
 
 
 def project_contact(kind, args, point, *, ultimate):
@@ -49,7 +39,7 @@ def project_contact(kind, args, point, *, ultimate):
         elif args[0] == 0.:
             # The X-axis capsule stores its fixed coordinates in Z, Y order.
             center = [max(args[4], min(args[5], point[0])), args[2], args[1]]
-        elif not ultimate and args[0] == 2.:
+        elif args[0] == 2.:
             center = [args[1], args[2], max(args[4], min(args[5], point[2]))]
         else:
             raise ValueError('Unsupported hair capsule axis')
@@ -137,7 +127,8 @@ class Strand:
     contacts: list
     head: int
     copies: dict
-    separate_draw: bool = False
+    separate_draw: bool
+    surfaces: dict
 
 
 def read_head_strands(model, cat, ultimate):
@@ -145,7 +136,7 @@ def read_head_strands(model, cat, ultimate):
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
-    bones = (0, 1, 2, 8, 14) if ultimate else (0, 1, 2, 6, 8, 12, 14)
+    bones = (0, 1, 2, 8, 14, *CONTACT_FRAMES) if ultimate else (0, 1, 2, 6, 8, 12, 14)
     shapes_supported = (1, 2, 3, 4) if ultimate else (1, 2, 4)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
@@ -172,6 +163,7 @@ def read_head_strands(model, cat, ultimate):
         groups = [(bone, list(rows)) for bone, rows in groupby(shapes, lambda v:v[0])]
         sibling, = struct.unpack_from('<I', data, p+96)
         copies = {}
+        surfaces = {}
         for block in (p+76, sibling):
             if not block:
                 continue
@@ -190,9 +182,12 @@ def read_head_strands(model, cat, ultimate):
             size, stream = struct.unpack_from('<2I', model, obj+(32 if ultimate else 16))
             if size > 65536 or stream+32*size > len(model):
                 raise ValueError('Invalid hair vertex stream')
+            relation, = struct.unpack_from('<I', data, block+16)
+            if ultimate and relation:
+                surfaces[oid] = HairSurface.read(data, relation, model, stream, size)
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw)
+        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, surfaces)
     raise ValueError('Missing end of secondary directory')
 
 
@@ -265,11 +260,15 @@ def next_links(strand, last, worlds, inverses, ultimate):
         next_bias = vec32(scale(bias, strand.decay))
         if not last:
             shift = (0., 0., 0.)
-            vy = -gravity/(1.-strand.damping) if 0. <= strand.damping < 1. else -gravity
+            denom = f32(1.-strand.damping) if ultimate else 1.-strand.damping
+            vy = -gravity/denom if 0. <= strand.damping < 1. else -gravity
             velocity = (0., f32(vy), 0.)
             initial = vec32(add(bias, velocity))
             prior = updated[-1][1] if i else bias
-            candidate = vec32(add(initial, vec32(scale(sub(prior, initial), strand.bend))))
+            difference = sub(prior, initial)
+            if ultimate:
+                difference = vec32(difference)
+            candidate = vec32(add(initial, vec32(scale(difference, strand.bend))))
         else:
             old_anchor, old_dir, old_velocity, old_shift = last[i]
             shift = vec32(sub(old_anchor, anchor))
@@ -340,13 +339,26 @@ class KasumiHair:
         self.draw_offsets = {strand.head: strand.root for strand in self.strands if strand.separate_draw}
         self.targets = {oid for strand in self.strands for oid in strand.copies}
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
-        self.world_count = 1 + max(contact_bones | {1})
+        self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
+        parents = {parent for parent, _ in self.extended.values()}
+        self.world_count = 1 + max({1} | {k for k in contact_bones if k < 128} | parents)
+        self.surfaces = {oid: surface for s in self.strands for oid,surface in s.surfaces.items()}
         self.links = [None]*len(self.strands)
 
     def step(self, worlds, *, emit_vertices=True):
         worlds = worlds[:self.world_count]
         inverses = [vec32(inverse_affine(m)) for m in worlds]
         worlds = [vec32(m) for m in worlds]
+        if self.extended:
+            from doa2u_pose import rotate
+            worlds, inverses = dict(enumerate(worlds)), dict(enumerate(inverses))
+            for slot, (parent, angles) in self.extended.items():
+                matrix = list(worlds[parent])
+                for axis, angle in enumerate(angles):
+                    if angle:
+                        matrix = rotate(matrix, axis, angle)
+                worlds[slot] = matrix
+                inverses[slot] = contact_inverse(matrix)
         self.links = [next_links(s, prev, worlds, inverses, self.ultimate)
                       for s,prev in zip(self.strands, self.links)]
         if not emit_vertices:

@@ -60,6 +60,7 @@ DOA2U_OUTFITS = {
 
 # CAT models with per-vertex hair updates checked against the original program.
 DOA2U_HAIR_MODELS = {
+    "hika": (*range(9), 10, 11, 12, 13),
     "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
     "leifan": (3, 44, 45, 46), "tina": (*range(11), *range(12, 17)),
 }

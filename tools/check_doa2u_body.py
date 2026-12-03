@@ -188,13 +188,17 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
         mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             points = list(mesh.positions)
+            normals = list(mesh.normals)
             if sel >= 128:
                 sel = native.native.cpu.mem_read(0x64c930 + sel, 1)[0]
             if head is not None and obj == native.native.head:
                 assert sel == 1
                 for i,v in zip(sorted(native.native.targets[obj]),head,strict=True):
                     points[i] = v
-            expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,mesh.normals,strict=True)]
+                replay = native.native
+                for v in replay.normal_targets.get(obj, ()):
+                    normals[v] = struct.unpack('<3f', replay.cpu.mem_read(replay.buffers[obj]+32*v+12, 12))
+            expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,normals,strict=True)]
         else:
             at = rig.pos(0x64c8b0+16*sel)
             matrices = palette_matrices(palette_operations(rig.data[at:at+16]), offsets,worlds)

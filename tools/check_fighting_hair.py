@@ -59,6 +59,7 @@ class Replay:
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
         self.direct_matrices = {}
+        self.normal_targets = {}
         self.vertex_counts = {}
         self.pose_bones = {0, 1}
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
@@ -84,8 +85,13 @@ class Replay:
                 self.register(data, src, chest_contacts, model)
         else:
             raise ValueError('Missing end of secondary directory')
+        if self.ultimate and any(b >= 128 for b in self.pose_bones):
+            self.call(0x283730)
+            self.call(0x2841a0)
         self.expected = {oid: {32*v+i for v in targets for i in range(12)}
                          for oid, targets in self.targets.items()}
+        for oid, vertices in self.normal_targets.items():
+            self.expected[oid].update(32*v+i for v in vertices for i in range(12, 24))
 
     def write(self, address, *values):
         self.cpu.mem_write(address, struct.pack(f'<{len(values)}I', *values))
@@ -153,6 +159,33 @@ class Replay:
             if offset:
                 assert offset < len(data)
                 self.write(self.section+at, self.section+offset)
+        if self.ultimate:
+            for block in (src+0x4c, sibling):
+                if block:
+                    normals, = struct.unpack_from('<I', data, block+0x10)
+                    if normals:
+                        resource, = struct.unpack_from('<I', data, block)
+                        _, oid = struct.unpack_from('<2H', data, resource)
+                        count, = struct.unpack_from('<H', data, normals)
+                        destinations = self.normal_targets.setdefault(oid, set())
+                        for side in (16, 20):
+                            cursor, = struct.unpack_from('<I', data, normals+side)
+                            if not cursor:
+                                continue
+                            for _ in range(count):
+                                copies, = struct.unpack_from('<I', data, cursor)
+                                assert copies <= self.vertex_counts[oid]
+                                cursor += 4
+                                for offset, in struct.iter_unpack('<I', data[cursor:cursor+4*copies]):
+                                    vertex, component = divmod(offset, 32)
+                                    assert component == 12 and vertex < self.vertex_counts[oid]
+                                    destinations.add(vertex)
+                                cursor += 4*copies
+                        for field in (4, 8, 12, 16, 20):
+                            rel, = struct.unpack_from('<I', data, normals+field)
+                            if rel:
+                                assert rel < len(data)
+                                self.write(self.section+normals+field, self.section+rel)
         if not chest_contacts:
             # Counterfactual: only omit bone 0. Preserve the head contacts and their order.
             pos, = struct.unpack_from('<I', data, src+0x48)
@@ -177,7 +210,13 @@ class Replay:
         self.chains.append(record)
 
     def frame(self, tick, worlds):
+        if self.ultimate and any(b >= 128 for b in self.pose_bones):
+            # Use the retail builder, including its original bone remapping and rotations.
+            self.cpu.mem_write(0x875c20, b''.join(struct.pack('<16f', *m) for m in worlds))
+            self.call(0x4b920, 0)
         for bone in self.pose_bones:
+            if self.ultimate and bone >= 128:
+                continue
             matrix = worlds[bone]
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
             self.cpu.mem_write(self.inverses+64*bone, struct.pack('<16f', *inverse_affine(matrix)))
@@ -252,6 +291,12 @@ def compare_frame(replay, actor, native, actual):
         assert actual[oid].keys() == replay.targets[oid]
         for vertex, expected in zip(sorted(replay.targets[oid]), rows, strict=True):
             vertex_error = max(vertex_error, math.dist(actual[oid][vertex], expected))
+    for obj, surface in actor.surfaces.items():
+        normals = surface.normals(actual[obj])
+        assert normals.keys() == replay.normal_targets[obj]
+        buffer = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
+        normal_error = max(math.dist(n, struct.unpack_from('<3f', buffer, 32*v+12)) for v,n in normals.items())
+        assert normal_error < 1e-5, ('hair normal', obj, normal_error)
     for chain, links in enumerate(actor.links):
         raw = replay.cpu.mem_read(replay.states+0x1000*chain, 64*len(links))
         for i, states in enumerate(links):

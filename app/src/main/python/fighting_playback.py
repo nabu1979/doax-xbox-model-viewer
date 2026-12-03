@@ -1,4 +1,5 @@
 """Display the two fighting games using compact glTF skins and the original MOT clocks."""
+import math
 import struct
 
 from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
@@ -106,13 +107,17 @@ class FightingSkin:
                 if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
                     if bone != 1:
                         raise ValueError("Hair target is not attached to the head bone")
-                    # Both games move only XYZ of these head vertices. Keep each authored
-                    # normal in head space even while the hair point moves independently.
+                    # Most hair follows the head normal even as its position changes.
                     for strand in self.hair.strands:
                         for ring in strand.copies.get(obj, ()):
                             for vertex in ring:
                                 positions[vertex] = (0., 0., 0.)
                                 influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
+                    if surface := self.hair.surfaces.get(obj):
+                        for vertex in surface.destinations:
+                            positions[vertex] = (0., 0., 0.)
+                            normals[vertex] = (0., 1., 0.)
+                            influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
                 if self.skirt and obj == self.skirt.obj:
                     for vertex, key in self.skirt.copies.items():
                         positions[vertex] = (0., 0., 0.)
@@ -205,6 +210,7 @@ class FightingSkin:
 
     def packet(self, worlds, points):
         skirt = self.skirt.points(worlds) if self.skirt else {}
+        hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)
         for key, j in self.bones.items():
@@ -231,7 +237,18 @@ class FightingSkin:
                     matrix = worlds[1].copy()
                     origin = self.hair.draw_offsets.get(a, (0., 0., 0.))
                     if kind == 'hair':
-                        origin = tuple(p+v for p,v in zip(origin, points[a][rest[0]]))
+                        vertex = rest[0]
+                        if vertex in hair_normals.get(a, {}):
+                            y = hair_normals[a][vertex]
+                            # The live vertex has a +Y normal. Use an orthonormal local frame.
+                            alt = (0., -y[2], y[1]) if abs(y[0]) < .9 else (-y[1], y[0], 0.)
+                            length = math.hypot(*alt)
+                            x = tuple(v/length for v in alt)
+                            z = (x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0])
+                            matrix = multiply([*x,0.,*y,0.,*z,0.,0.,0.,0.,1.], worlds[1])
+                            origin = points[a].get(vertex, self.hair.surfaces[a].rest[vertex])
+                        else:
+                            origin = tuple(p+v for p,v in zip(origin, points[a][vertex]))
                     matrix[12:15] = xyz(worlds[1], origin, True)
                 else:
                     b, p = rest

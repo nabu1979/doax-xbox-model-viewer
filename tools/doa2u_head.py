@@ -192,7 +192,7 @@ def primary_body_draws(model, companion, exe, joints):
             raise ValueError("Shared CAT object uses a distinct primary bone")
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_object=None, stem="kas00", select=5):
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, stem="kas00", select=5):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
@@ -209,7 +209,13 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_ob
         mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             has_hair = selector == 1 if hair_object is None else obj == hair_object
-            node = add_object(doc, stem, obj, materials, reflected(mesh),
+            mesh = reflected(mesh)
+            if has_hair and hair_normals:
+                normals = list(mesh.normals)
+                for index, normal in hair_normals.items():
+                    normals[index] = normal
+                mesh = Mesh(mesh.positions, normals, mesh.uvs, mesh.weights, mesh.subsets)
+            node = add_object(doc, stem, obj, materials, mesh,
                               position_overrides=hair_positions if has_hair else None)
             node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
         else:
@@ -241,14 +247,18 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     worlds = pose_matrices(prepared, clip.sample(tick), split_wrists=uses_split_wrists(companion))
     positions = None
     hair_object = None
+    normals = None
     if hair:
         actor = KasumiHair(model, companion, ultimate=True)
         for frame in range(tick):
             actor.step(hair_worlds(prepared, clip.sample(frame), actor.world_count), emit_vertices=False)
         heads = actor.step(worlds)
         hair_object = actor.head
-        positions = {v: mirror(point) for v,point in heads[actor.head].items()}
-    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, hair_object=hair_object, stem=stem, select=select)
+        points = heads[actor.head]
+        positions = {v: mirror(point) for v,point in points.items()}
+        if actor.head in actor.surfaces:
+            normals = {v: mirror(n) for v,n in actor.surfaces[actor.head].normals(points).items()}
+    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, hair_normals=normals, hair_object=hair_object, stem=stem, select=select)
 
 
 def export(iso, output, *, bust=False, torso=False, body=False, motion=None, tick=0, hair=False):
