@@ -131,6 +131,9 @@ def neutral_neck(mesh, frame_data, targets, head_translation):
 
 
 def bend_vertices(mesh, frame_data, targets, allow_overwrite):
+    # A joint may contain only seam copies. Its bend list is the zero terminator.
+    if len(frame_data) == 160 and targets == bytes(4):
+        return
     touched = set()
     sample = 160
     cursor = 0

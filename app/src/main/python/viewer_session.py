@@ -67,9 +67,9 @@ class FightingPose:
         }
         supported["ein"] = (3, "ein" if self.ultimate else "kte", "アイン")
         supported["leon"] = (8, "leo" if self.ultimate else "bay", "レオン")
+        supported.update(tina=(1, "tin", "ティナ"), hika=(7, "hel" if self.ultimate else "hik", "エレナ"))
         if self.ultimate:
-            supported.update(tina=(1, "tin", "ティナ"), hika=(7, "hel", "エレナ"),
-                             bayman=(24, "bay", "バイマン"))
+            supported["bayman"] = (24, "bay", "バイマン")
             supported["hitomi"] = (21, "kor", "ヒトミ")
         else:
             supported.update(brad=(19, "sui", "ブラッド・ウォン"), christie=(20, "gok", "クリスティ"))

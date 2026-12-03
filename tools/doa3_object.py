@@ -6,7 +6,7 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
-from model_format import Mesh
+from model_format import DiffuseMaterial, Mesh
 from disc import Disc
 from fighting_hair import sample_hair
 from rig import Rig
@@ -81,17 +81,25 @@ def read_object(model, ordinal, *, base_color_only=False):
             raise ValueError("Unsupported material record")
         record = struct.unpack_from(f'<{words}I', model, cursor)
         stages, texture = record[26:28]
+        material = texture
         if stages == 3 and base_color_only:
             # Three-stage cloth pass. Only its authored base color is portable
             # in this inspection mode. Validate the two ancillary stage records.
-            if (len(record) < 41 or record[28:31] != (0, 3, 1024)
+            if (len(record) < 41 or record[28] not in (0, 1) or record[29:31] != (3, 0x400)
                     or record[31] >= textures or record[32:34] != (1, 4)
                     or record[34] not in (0x400, 0x1000400)
                     or record[35:39] != (0x888, 0, 5, 1024)):
                 raise ValueError("Unsupported three-stage material")
         elif stages != 1:
             raise ValueError("Requires a single base color texture")
-        if texture >= textures:
+        if stages == 1 and record[27:31] == (0x888, 0, 5, 0x400):
+            # Retail registers a null texture and combines DIFFUSE and CURRENT.
+            # +0x24 is the diffuse field passed to the material setter.
+            rgba = struct.unpack_from('<4f', model, cursor + 0x24)
+            if rgba != (1., 1., 1., 1.):
+                raise ValueError("Unsupported diffuse-only material")
+            material = DiffuseMaterial(rgba)
+        elif texture >= textures:
             raise ValueError("Missing base color texture")
         draw_header = 27 + 4*stages
         draws = record[draw_header]
@@ -118,7 +126,7 @@ def read_object(model, ordinal, *, base_color_only=False):
                 raise ValueError("Strip outside index buffer")
             faces.extend(strip_faces(indices[start:next_index], positions, normals))
         if faces:
-            subsets.append((texture, tuple(faces)))
+            subsets.append((material, tuple(faces)))
         cursor += words*4
     else:
         raise ValueError("Missing material terminator")

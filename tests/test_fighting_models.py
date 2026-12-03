@@ -72,6 +72,30 @@ class FightingModelsTest(unittest.TestCase):
         mesh = read_object(model, 0)
         self.assertEqual(mesh.subsets, ((0, (0, 1, 2, 4, 3, 5)),))
 
+    def test_null_texture_uses_verified_diffuse_stage(self):
+        from model_format import DiffuseMaterial
+
+        model, _, mat = two_strip_model()
+        struct.pack_into('<4I', model, mat + 27 * 4, 0x888, 0, 5, 0x400)
+        white = (1., 1., 1., 1.)
+        struct.pack_into('<4f', model, mat + 0x24, *white)
+        self.assertEqual(read_object(model, 0).subsets, ((DiffuseMaterial(white), (0, 1, 2, 4, 3, 5)),))
+        struct.pack_into('<f', model, mat + 0x24, .5)
+        with self.assertRaisesRegex(ValueError, "diffuse-only"):
+            read_object(model, 0)
+        struct.pack_into('<I', model, mat + 29 * 4, 3)
+        with self.assertRaisesRegex(ValueError, "Missing base color"):
+            read_object(model, 0)
+
+    def test_empty_joint_bend_requires_exact_terminator(self):
+        from doa3_neck import bend_vertices
+
+        self.assertEqual(list(bend_vertices(None, bytes(160), bytes(4), False)), [])
+        for frame_size, target_size in ((160, 8), (192, 4)):
+            with self.subTest(frame_size=frame_size, target_size=target_size):
+                with self.assertRaisesRegex(ValueError, "Unconsumed"):
+                    list(bend_vertices(None, bytes(frame_size), bytes(target_size), False))
+
     def test_parity_connector_consumes_one_extra_repeated_index(self):
         model, index_offset, _ = two_strip_model(parity=True)
         self.assertEqual(read_object(model, 0).subsets, ((0, (0, 1, 2, 4, 3, 5)),))
