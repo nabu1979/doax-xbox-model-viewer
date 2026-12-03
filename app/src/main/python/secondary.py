@@ -90,7 +90,7 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
         shapes = []
         while data[contacts+1] != 255:
             joint, typ, _, _, *args = struct.unpack_from('<4B6f',data,contacts)
-            if typ not in (1,3,4) or joint >= 32:
+            if typ not in (1,3,4,7) or joint >= 32:
                 raise ValueError('Unsupported strand contact')
             shapes.append((joint,typ,args))
             contacts += 28
@@ -113,6 +113,10 @@ def spica_strands(model, cat):
 
 
 def project(p, kind, a):
+    if kind == 7:
+        # This CAT volume contains the link endpoint in the joint's local box.
+        bounded = tuple(clamp(v, a[2*i], a[2*i+1]) for i, v in enumerate(p))
+        return p if bounded == p else bounded
     if kind == 4:
         center, radius = a[:3],a[3]
     elif kind == 3:
@@ -227,11 +231,13 @@ class HeadHair:
     """The native FFFE draw updates positions only; keep the head transform for normals."""
     object_id = 2
 
-    def __init__(self, body, strands):
+    def __init__(self, body, strands, compact=False):
         self.strands = strands
         obj, = struct.unpack_from('<I', body, 40 + 4*self.object_id)
         self.buffer, = struct.unpack_from('<I', body, obj+36)
         nodes = [row for strand in self.strands for row in strand.nodes]
+        self.direct_nodes = {node for node, rows in enumerate(nodes)
+                             if compact and len(set(rows.values())) < 4}
         span = max(abs(v) for rows in nodes for p in rows.values() for v in p)
         # Four translations interpolate each link's affine displacement while retaining
         # the game's undeformed normals. All authored source points lie in this tetrahedron.
@@ -245,8 +251,7 @@ class HeadHair:
                 weights = tuple((v+span)/(6*span) for v in point)
                 self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
 
-    def skin_matrix(self, head, link, index):
-        corner = self.corners[index]
+    def skin_matrix(self, head, link, corner):
         offset = sub(transform(link, corner), corner)
         matrix = list(head)
         matrix[12:15] = transform(head, offset)
@@ -398,14 +403,14 @@ TIE_OUTFITS = frozenset((*range(1, 10), *range(24, 31), *range(121, 124),
 # Single rigid attachment and four CAT chains, verified on each wearer.
 COMMON_SINGLE_TIES = frozenset((53, 54, 55, 56, 57,))
 SINGLE_TIES = {
-    "hitomi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 326, 327},
+    "hitomi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
     "ayane": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
-    "kasumi": COMMON_SINGLE_TIES | {214},
+    "kasumi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
     "tina": COMMON_SINGLE_TIES,
-    "helena": COMMON_SINGLE_TIES,
-    "leifang": COMMON_SINGLE_TIES,
     "lisa": COMMON_SINGLE_TIES,
     "christie": COMMON_SINGLE_TIES,
+    "helena": COMMON_SINGLE_TIES | {214, 215, 216, 217},
+    "leifang": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 326, 327},
 }
 
 

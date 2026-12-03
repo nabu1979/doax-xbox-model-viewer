@@ -25,11 +25,11 @@ def gl_matrix(m):
 # Primary head-buffer chains verified against the retail CAT writer. Sibling
 # buffers in these records belong to the alternate, undisplayed head mesh.
 HEAD_HAIR_SLOTS = {
-    "hitomi": (24, 28, 29, 32, 33, 34, 35, 36, 37),
-    "ayane": (0, 1, 2, 4, 5, 6, 7, 8, 9),
-    "kasumi": (4, 5, 8, 9, 10, 11, 12),
-    "tina": (0, 3, 4, 5, 6, 9, 10, 11, 12),
-    "christie": (0, 1),
+    "hitomi": (4, 8, 24, 28, 29, 30, 32, 33, 34, 35, 36, 37),
+    "ayane": (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+    "kasumi": (4, 5, 6, 7, 8, 9, 10, 11, 12),
+    "tina": (0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+    "christie": tuple(range(11)),
 }
 
 
@@ -112,7 +112,7 @@ class Playback:
             self.hair = HeadHair(body, read_strands(body, cat, range(6), 0xfffe, 2, 1))
         elif self.split_head_skin:
             slots = HEAD_HAIR_SLOTS[key]
-            self.hair = HeadHair(body, read_strands(body, cat, slots, 0xfffe, 2, 1))
+            self.hair = HeadHair(body, read_strands(body, cat, slots, 0xfffe, 2, 1), compact=True)
         self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"], key)
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
@@ -216,8 +216,14 @@ class Playback:
             start = next(start for start, address, _, _ in mesh.streams if address == self.hair.buffer)
             for vertex, (node, source, barycentric) in self.hair.vertices.items():
                 pos[start+vertex] = source
-                ids[start+vertex] = tuple(self.recipe(('strand',node,i)) for i in range(4))
-                weights[start+vertex] = barycentric
+                if node in self.hair.direct_nodes:
+                    # One translation per distinct source point costs less than
+                    # four interpolation joints for a sparsely populated link.
+                    ids[start+vertex] = (self.recipe(('strand',node,source)), 0, 0, 0)
+                    weights[start+vertex] = (1., 0., 0., 0.)
+                else:
+                    ids[start+vertex] = tuple(self.recipe(('strand',node,p)) for p in self.hair.corners)
+                    weights[start+vertex] = barycentric
         if self.costume and model is self.assets[2] and oid in self.costume.streams:
             stream = self.costume.streams[oid]
             start = next(i for i, address, _, _ in mesh.streams if address == stream.buffer)
