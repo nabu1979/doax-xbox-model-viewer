@@ -274,12 +274,17 @@ def next_links(strand, last, worlds, inverses, ultimate):
             denom = f32(1.-strand.damping) if ultimate else 1.-strand.damping
             vy = -gravity/denom if 0. <= strand.damping < 1. else -gravity
             velocity = (0., f32(vy), 0.)
-            initial = vec32(add(bias, velocity))
+            initial = add(bias, velocity)
             prior = updated[-1][1] if i else bias
-            difference = sub(prior, initial)
             if ultimate:
-                difference = vec32(difference)
-            candidate = vec32(add(initial, vec32(scale(difference, strand.bend))))
+                initial = vec32(initial)
+                bend = vec32(scale(vec32(sub(prior, initial)), strand.bend))
+            else:
+                # DOA3 reset (0x3beac) keeps the vertical sum and its bend
+                # product on the x87 stack until it stores the candidate.
+                dx, dy, dz = sub(prior, initial)
+                bend = (f32(dx*strand.bend), dy*strand.bend, f32(f32(dz)*strand.bend))
+            candidate = vec32(add(initial, bend))
         else:
             old_anchor, old_dir, old_velocity, old_shift = last[i]
             shift = vec32(sub(old_anchor, anchor))
