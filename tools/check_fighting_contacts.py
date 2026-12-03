@@ -1,4 +1,4 @@
-"""Compare isolated kas00 contact projections and a complete motion against each title's XBE."""
+"""Compare isolated hair contact projections and one motion against the original XBE."""
 import argparse
 from itertools import product
 import math
@@ -36,6 +36,8 @@ def sample_volume(kind, args):
         return [(lo+hi)/2 for lo,hi in pairs], [(hi-lo)/2 for lo,hi in pairs]
     if kind == 2 and args[0] == 1.:
         return (args[1], (args[4]+args[5])/2, args[2]), (args[3], args[3]+(args[5]-args[4])/2, args[3])
+    if kind == 2 and args[0] == 0.:
+        return ((args[4]+args[5])/2, args[2], args[1]), (args[3]+(args[5]-args[4])/2, args[3], args[3])
     if kind == 4:
         return args[:3], args[3:]
     raise ValueError('Unsupported contact volume')
@@ -91,8 +93,17 @@ def substitute_contacts(replay):
         replay.cpu.mem_write(ip, bytes((0xc3,)))
 
 
-def main(iso, motion):
-    edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
+def main(iso, motion, costume=None):
+    if costume is None:
+        edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
+    else:
+        from viewer_session import FightingPose, open_session
+        with iso.open('rb') as file:
+            session = open_session(file.fileno(), 'kasumi', -1, costume, 'kasumi')
+        if not isinstance(session, FightingPose):
+            raise ValueError('Select a supported fighting-game ISO')
+        edition, ultimate, rig = session.edition, session.ultimate, session.rig
+        model, cat, clip = bytes(session.model), bytes(session.cat), session.clips[motion]
     reference = Replay(ultimate, rig, model, cat)
     print(edition, 'isolated samples and max component error by contact type', sample_grid(reference, cat), flush=True)
     portable = Replay(ultimate, rig, model, cat)
@@ -112,5 +123,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
     parser.add_argument('--motion', type=int, default=12)
+    parser.add_argument('--costume', type=int, help='Use the wardrobe entry selected by the viewer')
     args = parser.parse_args()
-    main(args.iso, args.motion)
+    main(args.iso, args.motion, args.costume)

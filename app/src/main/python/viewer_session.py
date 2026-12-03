@@ -16,6 +16,28 @@ PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
 DOA3_DEFAULT_OUTFITS = {"hitomi": 5}
 
 
+# Verified Disc 2 wardrobe IDs, intersected with the original character menu.
+DOA2U_OUTFITS = {
+    "ayane": range(20),
+    "bass": range(8),
+    "bayman": (0, 1, 2, 3, 5, 6),
+    "ein": range(7),
+    "genfu": range(8),
+    "hika": (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13),
+    "hitomi": (*range(7), *range(8, 12), 14, 15),
+    "janlee": (0, 1, 3, 4, 5, 6, 7),
+    "kasumi": (
+        *range(11), *range(14, 18), *range(40, 51), *range(54, 58),
+        *range(60, 64), *range(66, 71), *range(74, 78),
+    ),
+    "leifan": range(47),
+    "leon": range(7),
+    "ryu": range(9),
+    "tina": (*range(7), 8, 9, 10, *range(12, 17)),
+    "zack": range(8),
+}
+
+
 def personal_bank(fighter):
     return PERSONAL_BANKS.get(fighter, fighter) + ".mot"
 
@@ -101,35 +123,32 @@ class FightingPose:
             names = {path:{i:{'name':e.name} for i,e in enumerate(data[1])} for path,data in archives.items()}
             actor, = wardrobe(self.rig, names, edition, only_select=self.select)
             base_stems = {key: stem + '00' for key, (_, stem, _) in supported.items()}
-            # These HDD pairs have byte-identical namesakes. Use the verified first pair.
-            first_hdd_pair = {'bayman': 274, 'ein': 288, 'hitomi': 312}.get(fighter)
-            allowed = {"kasumi": (0, 1, 2, 3), "ayane": (0, 1, 2, 3),
-                       "hitomi": (0, 1, 2, 3)}.get(fighter, (0,))
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
-                if idx not in allowed:
+                if idx not in DOA2U_OUTFITS[fighter] or idx in choices:
                     continue
-                stem = f'{prefix}{idx:02d}'
-                eligible = ('doa2/datadvd.afs',) if fighter == 'kasumi' and idx == 0 else tuple(archives)
-                candidates = [dict(archive=path,xpr=i,cat=i+1) for path in eligible
-                              for i,e in enumerate(archives[path][1][:-1])
-                              if e.name.lower() == stem+'.xpr' and archives[path][1][i+1].name.lower() == stem+'.cat']
-                if idx == 0 and first_hdd_pair is not None:
-                    candidates = [v for v in candidates if v['archive'] == 'doa2/datahdd2.afs' and
-                                  v['xpr'] == first_hdd_pair]
-                if len(candidates) != 1:
+                path, xpr, cat = variant['archive'], variant['xpr'], variant['cat']
+                entries = archives[path][1]
+                if max(xpr, cat) >= len(entries):
                     continue
-                v, = candidates
-                entries = archives[v['archive']][1]
-                if entries[v['xpr']].size >= 40 and entries[v['cat']].size >= 20:
-                    choices[idx] = v
+                if fighter == 'kasumi' and idx == 0 and (entries[xpr].size < 40 or entries[cat].size < 20):
+                    # Earlier partial test discs keep only the byte-identical DVD copy of kas00.
+                    path, xpr, cat = 'doa2/datadvd.afs', 24, 25
+                    entries = archives[path][1]
+                    if cat >= len(entries):
+                        continue
+                model, companion = entries[xpr], entries[cat]
+                name = model.name.lower()
+                if (model.size >= 40 and companion.size >= 20 and name.startswith(prefix)
+                        and name.endswith('.xpr') and companion.name.lower() == name[:-4]+'.cat'):
+                    choices[idx] = dict(archive=path, xpr=xpr, cat=cat, stem=name[:-4])
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i in sorted(choices)]
             if fighting_outfit not in choices:
                 raise ValueError("この衣装はまだ表示できません。")
             chosen = choices[fighting_outfit]
             self.outfit = fighting_outfit
-            self.stem = f'{prefix}{self.outfit:02d}'
+            self.stem = chosen['stem']
             archive_data = archives[chosen['archive']]
             self.model = restore_member(read(archive_data, chosen['xpr'], self.stem+'.xpr'), companion=False)
             self.cat = restore_member(read(archive_data, chosen['cat'], self.stem+'.cat'), companion=True)

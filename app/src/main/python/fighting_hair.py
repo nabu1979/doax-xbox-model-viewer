@@ -1,4 +1,4 @@
-"""Local vertex update for Kasumi kas00 hair on a flat, still stage in DOA2U and DOA3."""
+"""Local vertex updates for verified Kasumi hairstyles on a flat, still stage in DOA2U and DOA3."""
 from dataclasses import dataclass
 from itertools import groupby
 import math
@@ -29,7 +29,7 @@ def ultimate_inverse_length(squared):
 
 
 def project_contact(kind, args, point, *, ultimate):
-    """Project a kas00 hair endpoint in bone space. Return the native contact flag too."""
+    """Project a hair endpoint in bone space. Return the native contact flag too."""
     if kind == 1:
         if any(not args[2*i] < v < args[2*i+1] for i,v in enumerate(point)):
             return point, False
@@ -44,9 +44,13 @@ def project_contact(kind, args, point, *, ultimate):
         center_z = args[4]+radius
         center.append(f32(center_z) if ultimate else center_z)
     elif kind == 2:
-        if args[0] != 1.:
-            raise ValueError('Only the kas00 Y-axis capsules are verified')
-        center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
+        if args[0] == 1.:
+            center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
+        elif ultimate and args[0] == 0.:
+            # Disc 2's X-axis capsule stores its fixed coordinates in Z, Y order.
+            center = [max(args[4], min(args[5], point[0])), args[2], args[1]]
+        else:
+            raise ValueError('Unsupported hair capsule axis')
         radius = args[3]
     elif kind == 4 and ultimate:
         radii = args[3:6]
@@ -61,7 +65,8 @@ def project_contact(kind, args, point, *, ultimate):
     delta = [v-c for v,c in zip(point,center)]
     if ultimate:
         delta = [f32(v) for v in delta]
-        distance = ultimate_length(delta)
+        # The X-axis branch accumulates squared components in X, Y, Z order.
+        distance = ultimate_length(delta[::-1] if kind == 2 and args[0] == 0. else delta)
         if distance >= radius:
             return point, False
         scale = f32(f32(radius-distance)/distance) if distance else 1.
@@ -298,8 +303,8 @@ class KasumiHair:
         self.ultimate = ultimate
         self.head = 1 if ultimate else 5
         self.strands = list(read_head_strands(model, cat, ultimate))
-        if len(self.strands) != (13 if ultimate else 16):
-            raise ValueError('Expected the verified Kasumi kas00 head chains')
+        if len(self.strands) not in ((6, 13) if ultimate else (16,)):
+            raise ValueError('Unsupported Kasumi head chain count')
         self.links = [None]*len(self.strands)
 
     def step(self, worlds, *, emit_vertices=True):
