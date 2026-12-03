@@ -438,8 +438,8 @@ DOA3_CHEST_MODELS = (
     'kas00', 'kas01', 'kas02', 'kas03', 'kas04', 'kas05', 'kas06', 'kas07', 'kas08', 'kas11',
     'kas12', 'kas13', 'kas14', 'kas15', 'kas16',
     'kor02', 'kor04', 'kor05', 'kor09', 'kor10', 'kor11',
-    'lei00', 'lei01', 'lei02', 'lei04', 'lei05', 'lei06',
-    'tin00', 'tin01', 'tin02',
+    'lei00', 'lei01', 'lei02', 'lei03', 'lei04', 'lei05', 'lei06',
+    'tin00', 'tin01', 'tin02', 'tin03',
 )
 
 
