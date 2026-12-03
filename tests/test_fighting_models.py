@@ -189,6 +189,14 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
+    def test_disc2_cloth_uses_particle_in_unspecified_triangle_source(self):
+        from doa2u_hair_normals import SecondarySurface
+        surface = SecondarySurface((1, 2, None), ((0, 1, 2, 0),), {9:(2, 1)},
+                                   {1:(0., 0., 0.), 2:(1., 0., 0.)}, {})
+        particles = ((8., 8., 8.), (9., 9., 9.), (0., 1., 0.))
+        self.assertEqual(surface.normals({}, particles)[9], (0., 0., 1.))
+        self.assertEqual(surface.normals({}, (*particles[:2], (0., 0., 1.)))[9], (0., -1., 0.))
+
     def test_cloth_on_one_mesh_rejects_cross_panel_normal_inputs(self):
         from types import SimpleNamespace
         from fighting_cloth import ClothMesh

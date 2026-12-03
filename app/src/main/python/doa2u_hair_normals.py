@@ -73,7 +73,7 @@ class SecondarySurface:
     seeds: dict
 
     @classmethod
-    def read(cls, data, at, model, stream, vertex_count, *, solo_scratch=False):
+    def read(cls, data, at, model, stream, vertex_count, *, solo_scratch=False, particle_count=0):
         count, sources, constants, strips, front, back = struct.unpack_from('<6I', data, at)
         if not sources or not 0 < count <= (len(data) - sources) // 4:
             raise ValueError('Unsupported secondary normal source table')
@@ -106,7 +106,7 @@ class SecondarySurface:
                 raise ValueError('Invalid secondary strip length')
             for j in range(length):
                 c, = struct.unpack_from('<I', data, strips)
-                if max(a, b, c) >= count or (not solo_scratch and any(ids[i] is None for i in (a, b, c))):
+                if max(a, b, c) >= count or (not solo_scratch and any(ids[i] is None and i >= particle_count for i in (a, b, c))):
                     raise ValueError('Invalid secondary surface triangle')
                 faces.append((a, b, c, (parity+j)%2))
                 a, b = b, c
@@ -131,8 +131,11 @@ class SecondarySurface:
         rest = {v: struct.unpack_from('<3f', model, stream+32*v) for v in (set(ids) - {None}) | dest.keys()}
         return cls(ids, tuple(faces), dest, rest, seeds)
 
-    def normals(self, positions):
-        points = [positions.get(i, self.rest[i]) if i is not None else None for i in self.sources]
+    def normals(self, positions, particles=()):
+        # In the Disc 2 cloth writer, an empty source retains the corresponding
+        # parent-local particle left in the same working vector by the position pass.
+        points = [positions.get(v, self.rest[v]) if v is not None else
+                  particles[i] if i < len(particles) else None for i, v in enumerate(self.sources)]
         accum = [self.seeds.get(i, (0., 0., 0.)) for i in range(len(points))]
         for a, b, c, flipped in self.faces:
             u = [f32(y-x) for x,y in zip(points[a],points[b])]

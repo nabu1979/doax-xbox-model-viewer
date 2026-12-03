@@ -44,6 +44,7 @@ class Disc2Cloth:
         section = cat[start:end]
         assert len(section) <= n.records - n.section
         self.draw_matrix = None
+        self.normal_work = None
         if entry is None:
             pos = skirt_record(section, parent, obj)
         else:
@@ -92,7 +93,17 @@ class Disc2Cloth:
         if check_normals:
             header, = struct.unpack_from('<I', model, 40+4*self.obj)
             size, stream = struct.unpack_from('<II', model, header+32)
-            self.surface = SecondarySurface.read(section, relations, model, stream, size)
+            particle_count = 0
+            if self.separate and not (struct.unpack_from('<I', section, pos+8)[0] & 0x180):
+                from unicorn import UC_HOOK_CODE
+                cols, levels = section[pos+5:pos+7]
+                particle_count = cols*levels
+
+                def capture_work(cpu, ip, instruction_size, user):
+                    self.normal_work = list(struct.iter_unpack('<3f4x', cpu.mem_read(0x84a348, 16*particle_count)))
+
+                n.cpu.hook_add(UC_HOOK_CODE, capture_work, begin=0x4fd00, end=0x4fd00)
+            self.surface = SecondarySurface.read(section, relations, model, stream, size, particle_count=particle_count)
         self.normal_sources = set()
         if relations:
             count, start = struct.unpack_from('<2I', section, relations)
@@ -125,6 +136,9 @@ class Disc2Cloth:
             offset = 64 * (column*(self.binding.levels+1) + level + 1)
             point = struct.unpack('<3f', n.cpu.mem_read(particles + offset, 12))
             points.append(bone_transform(inverse, point, True, True))
+        if self.normal_work is not None:
+            assert len(points) == len(self.normal_work)
+            assert max(math.dist(a, b) for a, b in zip(points, self.normal_work)) < 1e-5
         for v, expected in self.binding.positions(points).items():
             observed = struct.unpack_from('<3f', raw, 32*v)
             diff = math.dist(expected, observed)
@@ -171,7 +185,7 @@ class Disc2Cloth:
         # the cloth step. 0x82 and 0x86 use rotated thigh bones 6 and 12.
         n.call(0x4b920, 0)
         n.call(0x4e450, 0)
-        self.draw_matrix = None
+        self.draw_matrix = self.normal_work = None
         n.writes[self.obj].clear()
         if tick == 0:
             n.call(0x51110, n.records)
@@ -194,7 +208,8 @@ class Disc2Cloth:
                for v in vertices):
             raise ValueError('Invalid cloth vertex output')
         if self.check_normals and tick > 0:
-            portable = self.surface.normals({v: struct.unpack_from('<3f', raw, 32*v) for v in positions})
+            portable = self.surface.normals({v: struct.unpack_from('<3f', raw, 32*v) for v in positions},
+                                            self.normal_work or ())
             normal_bytes = {32*v+i for v in portable for i in range(12, 24)}
             assert normal_bytes == {i for i in writes if 12 <= i % 32 < 24}
             diff = max(math.dist(normal, struct.unpack_from('<3f', raw, 32*v+12)) for v,normal in portable.items())

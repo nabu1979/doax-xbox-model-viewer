@@ -287,7 +287,12 @@ class PelvisCloth:
         count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
         self.record_offset = pos
         self.binding = self.binding_type.read(section, pos, count)
-        self.surface = self.surface_type.read(section, normals, model, self.stream, count) if normals else None
+        self.particle_normals = self.ultimate and bool(section[pos+3]) and not (self.flags & 0x180)
+        if normals and self.particle_normals:
+            self.surface = self.surface_type.read(section, normals, model, self.stream, count,
+                                                  particle_count=len(self.binding.copies))
+        else:
+            self.surface = self.surface_type.read(section, normals, model, self.stream, count) if normals else None
         self.rest_normals = ({v: struct.unpack_from('<3f', model, self.stream+32*v+12)
                               for v in self.surface.destinations} if self.surface else {})
         # Position copies can share a skin joint. Split it when rest or animated
@@ -329,7 +334,10 @@ class PelvisCloth:
                 points.append(bone_transform(inverse, ring[i][0], True, self.ultimate))
             points.append(bone_transform(inverse, hem, True, self.ultimate))
         positions = self.binding.positions(points)
-        normals = self.surface.normals(positions) if self.surface and not self.initial else self.rest_normals
+        normals = self.rest_normals
+        if self.surface and not self.initial:
+            normals = (self.surface.normals(positions, points) if self.particle_normals
+                       else self.surface.normals(positions))
         return positions, normals
 
     def bake(self, model, worlds):
