@@ -26,6 +26,8 @@ def closest_on_edge(origin, edge):
 
 def project_edge(kind, args, a, b):
     """Apply the original collision response to both ends of one cloth-ring edge."""
+    if kind == 8:
+        return a, b, False
     delta = [f32(y-x) for x, y in zip(a, b)]
     if kind == 4:
         center, radii = args[:3], args[3:]
@@ -158,10 +160,13 @@ class Disc2Skirt(PelvisCloth):
         'tin06',
     }
     open_panels = {
+        "aya04": ((17, 0, 0),),
         "aya05": ((16, 2, 1), (17, 2, 1)),
         "aya18": ((0, 1, 1), (1, 1, 1)),
         "bay00": ((6, 0, 0),),
         "bay02": ((6, 0, 0),),
+        "ein00": ((12, 0, 1),),
+        "ein01": ((12, 0, 4),),
         "ein04": ((13, 2, 5), (14, 2, 5), (15, 2, 5)),
         "gen00": ((3, 2, 2), (4, 2, 2)),
         "gen01": ((3, 2, 2), (4, 2, 2)),
@@ -174,8 +179,14 @@ class Disc2Skirt(PelvisCloth):
         "hel01": ((9, 2, 1), (10, 2, 1), (17, 0, 0), (18, 0, 0)),
         "hel02": ((16, 0, 0), (17, 0, 0)),
         "hel03": ((9, 2, 1), (10, 2, 1), (17, 0, 0), (18, 0, 0)),
+        "hel06": ((10, 0, 0),),
         "hel08": ((9, 2, 1), (10, 2, 1)),
         "hel12": ((10, 2, 1), (11, 2, 1), (12, 0, 0)),
+        "jan00": ((0, 0, 0), (1, 0, 0)),
+        "jan01": ((0, 0, 0), (1, 0, 0)),
+        "jan02": ((2, 0, 0), (3, 0, 0)),
+        "kor00": ((16, 0, 0),),
+        "kor02": ((17, 2, 3), (18, 2, 3)),
     }
     # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
     panels = {
@@ -224,12 +235,12 @@ class Disc2Skirt(PelvisCloth):
         sine, cosine = sine_cosine(column_angle(angle, root))
         return f32(cosine*radial), -vertical, f32(sine*radial)
 
-    def apply_contacts(self, ends, worlds, inverses):
+    def apply_contacts(self, ends, worlds, inverses, open_level):
         # Open strips omit the edge connecting the last column to the first.
         # Adjacent edges share a point, so each projection sees the previous correction.
         for bone, kind, args in self.contacts:
             local = [bone_transform(inverses[bone], p, True, True) for p in ends]
-            for i in range(int(self.open_strip), len(local)):
+            for i in range(int(open_level), len(local)):
                 local[i-1], local[i], _ = project_edge(kind, args, local[i-1], local[i])
             ends = [bone_transform(worlds[bone], p, True, True) for p in local]
         return ends
@@ -255,8 +266,13 @@ class Disc2Skirt(PelvisCloth):
         updated = []
         floor = f32(.002)
         for level, rest_width in enumerate(self.rings):
+            joined = level < self.joined_levels
+            open_level = self.open_strip and not joined
+            edges = self.joined_edges if joined else self.edges
+            if joined:
+                root = root[:-1]
             ring, velocities, shifts = [], [], []
-            for i, length in enumerate(self.lengths):
+            for i, length in enumerate(self.lengths[:len(root)]):
                 if self.initial:
                     shift = (0., 0., 0.)
                     vy = -self.gravity/f32(1.-self.damping) if 0. <= self.damping < 1. else -self.gravity
@@ -282,7 +298,7 @@ class Disc2Skirt(PelvisCloth):
                 velocities.append(velocity)
                 shifts.append(shift)
 
-            for i, j in self.edges:
+            for i, j in edges:
                 delta = subtract(add(root[i], ring[i]), add(root[j], ring[j]))
                 distance = ultimate_length(delta)
                 if self.flags & 0x10 or distance > rest_width:
@@ -292,21 +308,19 @@ class Disc2Skirt(PelvisCloth):
                     ring[i] = subtract(ring[i], correction)
                     ring[j] = add(ring[j], correction)
             if heights is not None:
-                for i, column in enumerate(self.limit_columns):
+                for i, column in enumerate(self.limit_columns[:len(root)]):
                     local = bone_transform(inverse_parent, root[i], True, True)
                     direction = bone_transform(inverse_parent, ring[i], False, True)
                     direction, heights[i] = self.column_limit.direction(column, local, direction, heights[i])
                     root[i] = bone_transform(worlds[self.parent], local, True, True)
                     ring[i] = bone_transform(worlds[self.parent], direction, False, True)
-            if self.open_strip and self.flags & 4 and self.point_contacts:
+            if open_level and self.flags & 4 and self.point_contacts:
                 for i in (0, len(ring)-1):
                     ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], self.lengths[i],
                                                 poses, inverse, True)
-            ends = self.apply_contacts([add(a, d) for a, d in zip(root, ring)], poses, inverse)
+            ends = self.apply_contacts([add(a, d) for a, d in zip(root, ring)], poses, inverse, open_level)
             ring = [subtract(p, a) for p, a in zip(ends, root)]
-            updated.append(list(zip(root, ring, velocities, shifts)))
-            root = [add(a, d) for a, d in zip(root, ring)]
-            bias = [scale(p, self.decay) for p in bias]
+            root, bias = self.store_level(updated, root, ring, velocities, shifts, bias, joined)
             if not self.initial:
                 floor = f32(floor-f32(.001))
         self.history = updated

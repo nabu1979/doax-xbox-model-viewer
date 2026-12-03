@@ -20,6 +20,9 @@ def ultimate_length(delta):
 
 def project_contact(kind, args, point, *, ultimate):
     """Project a hair endpoint in bone space. Return the native contact flag too."""
+    if ultimate and kind == 8:
+        # The Disc 2 dispatch table maps this entry to a no-contact return.
+        return point, False
     if kind == 0:
         distances = [d for value, low, high in zip(point, args[::2], args[1::2], strict=True)
                      for d in (f32(value-low), f32(high-value))]
@@ -60,6 +63,17 @@ def project_contact(kind, args, point, *, ultimate):
         else:
             raise ValueError('Unsupported hair capsule axis')
         radius = args[3]
+    elif ultimate and kind == 7:
+        cx, cy, bottom, top, low, high = args
+        height = point[2]
+        center = cx, cy, max(low, min(height, high))
+        if height < low:
+            radius = bottom
+        elif height > high:
+            radius = top
+        else:
+            fraction = f32(f32(height-low)/f32(high-low))
+            radius = f32(bottom+f32(fraction*f32(top-bottom)))
     elif kind == 3:
         center, radius = args[:3], args[3]
     elif kind == 4:

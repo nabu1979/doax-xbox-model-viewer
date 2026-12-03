@@ -132,6 +132,8 @@ class Disc3Skirt(PelvisCloth):
     }
 
     open_panels = {
+        "aya00": ((0, 2, 3),),
+        "aya01": ((0, 2, 3),),
         "aya02": ((15, 0, 1), (16, 0, 1), (17, 0, 1)),
         "aya03": ((16, 0, 1),),
         "aya04": ((16, 0, 1),),
@@ -170,6 +172,7 @@ class Disc3Skirt(PelvisCloth):
         "sui02": ((13, 2, 9),),
         "sui03": ((13, 2, 2), (14, 2, 2)),
         "sui04": ((13, 2, 2), (14, 2, 2)),
+        "zac01": ((0, 0, 0),),
     }
 
     @classmethod
@@ -220,8 +223,13 @@ class Disc3Skirt(PelvisCloth):
         updated = []
         floor = f32(.002)
         for level, width in enumerate(self.rings):
+            joined = level < self.joined_levels
+            open_level = self.open_strip and not joined
+            edges = self.joined_edges if joined else self.edges
+            if joined:
+                root = root[:-1]
             ring, velocities, shifts = [], [], []
-            for i, length in enumerate(self.lengths):
+            for i, length in enumerate(self.lengths[:len(root)]):
                 if self.initial:
                     vy = -self.gravity/(1.-self.damping) if 0. <= self.damping < 1. else -self.gravity
                     velocity, shift = (0., f32(vy), 0.), (0., 0., 0.)
@@ -239,21 +247,19 @@ class Disc3Skirt(PelvisCloth):
                 ring.append((x, y, z))
                 velocities.append(velocity)
                 shifts.append(shift)
-            constrain_ring(root, ring, width, self.flags & 0x10, self.edges)
-            if self.open_strip and self.flags & 4 and self.point_contacts:
+            constrain_ring(root, ring, width, self.flags & 0x10, edges)
+            if open_level and self.flags & 4 and self.point_contacts:
                 for i in (0, len(ring)-1):
                     ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], self.lengths[i],
                                                 poses, inverses, False)
             ends = [add(a, d) for a, d in zip(root, ring)]
             for bone, project, args in self.volumes:
                 local = [bone_transform(inverses[bone], p, True, False) for p in ends]
-                for i in range(int(self.open_strip), len(local)):
+                for i in range(int(open_level), len(local)):
                     local[i-1], local[i] = project(args, local[i-1], local[i])
                 ends = [bone_transform(poses[bone], p, True, False) for p in local]
             ring = [subtract(p, a) for p, a in zip(ends, root)]
-            updated.append(list(zip(root, ring, velocities, shifts)))
-            root = [add(a, d) for a, d in zip(root, ring)]
-            bias = [scale(p, self.decay) for p in bias]
+            root, bias = self.store_level(updated, root, ring, velocities, shifts, bias, joined)
             if not self.initial:
                 floor = f32(floor - f32(.001))
         self.history, self.hem = updated, root

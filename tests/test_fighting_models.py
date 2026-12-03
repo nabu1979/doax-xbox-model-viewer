@@ -222,6 +222,42 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertAlmostEqual(direction[2], 0., places=6)
         self.assertEqual((direction[1], height), (-.25, .25))
 
+    def test_disc2_tapered_endpoint_and_inactive_contact(self):
+        from doa2u_skirt import project_edge
+        from fighting_hair import project_contact
+
+        shape = (0., 0., 1., 2., -1., 1.)
+        for z, expected in ((-1., 1.), (0., 1.5), (1., 2.)):
+            point, hit = project_contact(7, shape, (.5, 0., z), ultimate=True)
+            self.assertTrue(hit)
+            self.assertAlmostEqual(point[0], expected)
+            self.assertEqual(point[1:], (0., z))
+        outside = (0., 0., 4.)
+        self.assertEqual(project_contact(7, shape, outside, ultimate=True), (outside, False))
+        a, b = (.5, 0., 0.), (-.5, 0., 0.)
+        self.assertEqual(project_contact(8, shape, a, ultimate=True), (a, False))
+        self.assertEqual(project_edge(8, shape, a, b), (a, b, False))
+
+    def test_open_strip_shares_only_the_matching_seam_vertex(self):
+        from fighting_cloth import SkirtBinding
+
+        section = bytearray(144)
+        section[0] = 1
+        section[5:7] = bytes((3, 2))
+        struct.pack_into('<I', section, 8, 2)
+        struct.pack_into('<I', section, 0x44, 96)
+        struct.pack_into('<6I', section, 96, 0, 32, 64, 96, 0, 128)
+        binding = SkirtBinding.read(section, 0, 5)
+        points = [(float(i), 0., 0.) for i in range(6)]
+        self.assertEqual(binding.positions(points)[0], points[4])
+        struct.pack_into('<I', section, 112, 32)
+        with self.assertRaises(ValueError):
+            SkirtBinding.read(section, 0, 5)
+        section[8] = 0
+        struct.pack_into('<I', section, 112, 0)
+        with self.assertRaises(ValueError):
+            SkirtBinding.read(section, 0, 5)
+
     def test_doa3_x_capsule_keeps_second_coordinate_until_projection(self):
         from fighting_hair import project_contact
         from model_skeleton import f32

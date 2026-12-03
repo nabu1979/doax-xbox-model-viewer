@@ -41,7 +41,8 @@ class SkirtBinding:
         tangent_offsets = offset_draw and bool(flags & 0x100)
         targets = set()
         copies_by_point = []
-        for _ in range(columns * levels):
+        seam_vertices = {}
+        for particle in range(columns * levels):
             displacements = []
             if offset_draw:
                 while True:
@@ -63,8 +64,15 @@ class SkirtBinding:
                         break
                     dest += 4
                     vertex, more = divmod(entry, 32)
-                    if vertex >= vertex_count or vertex in targets or more > 1:
+                    if vertex >= vertex_count or more > 1:
                         raise ValueError('Unexpected cloth vertex list')
+                    if vertex in targets:
+                        # A joined strip can map its first and last columns onto one seam.
+                        level = particle - (columns-1)*levels
+                        if seam_vertices.pop(vertex, None) != level:
+                            raise ValueError('Unexpected overlapping cloth vertex')
+                    elif section[pos] == 1 and flags & 2 and not offset_draw and particle < levels:
+                        seam_vertices[vertex] = particle
                     targets.add(vertex)
                     vertices.append(vertex)
                     if not more:
@@ -225,6 +233,14 @@ class PelvisCloth:
         else:
             self.edges = [(i, i-1) for i in range(columns)]
         self.flags, = struct.unpack_from('<I', section, pos+8)
+        # The two titles stitch different numbers of rows before the fabric splits.
+        self.joined_levels = 0
+        self.joined_edges = []
+        if self.open_strip and self.flags & 2:
+            self.joined_levels = 1 + (self.flags >> 28 if self.ultimate else 0)
+            if columns < 3 or self.joined_levels >= levels:
+                raise ValueError('Invalid joined cloth dimensions')
+            self.joined_edges = [(i, i-1) for i in range(columns-1)]
         default, gravity, self.follow, self.damping, radial, vertical, self.decay, self.bend, _, self.limit = struct.unpack_from('<10f', section, pos+12)
         self.gravity = f32(gravity*.5)
         horizontal, lengths, angles, roots, _, contacts, normals = struct.unpack_from('<7I', section, pos+0x34)
@@ -271,6 +287,19 @@ class PelvisCloth:
         self.history = None
         self.hem = None
         self.initial = True
+
+    def store_level(self, updated, root, ring, velocities, shifts, bias, joined):
+        next_bias = [scale(p, self.decay) for p in bias[:len(ring)]]
+        if joined:
+            # The duplicate inherits only position and direction. Its velocity and
+            # displacement stay zero, and its bias is first used where the strip opens.
+            root.append(root[0])
+            ring.append(ring[0])
+            velocities.append((0., 0., 0.))
+            shifts.append((0., 0., 0.))
+            next_bias.append(bias[-1])
+        updated.append(list(zip(root, ring, velocities, shifts)))
+        return [add(a, d) for a, d in zip(root, ring)], next_bias
 
     def vertices(self, worlds):
         inverse = vec32(inverse_affine(worlds[self.parent]))
