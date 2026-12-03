@@ -298,7 +298,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
 
 def retail_pose_frames(iso, session, actor, slot, count):
     from check_fighting_action_chains import action_sources
-    from viewer_session import personal_bank
+    from viewer_session import action_bank
 
     motions = session.clips
     if slot >= motions.TAG_BASE:
@@ -310,7 +310,7 @@ def retail_pose_frames(iso, session, actor, slot, count):
         return
     if slot >= motions.ACTION_BASE:
         _, _, archives = catalog_from_iso(iso)
-        filename = Path(personal_bank(session.fighter)).with_suffix('.bin').name
+        filename = action_bank(session.fighter)
         entry, = (e for e in archives['doa2/datahdd.afs'].values() if e['name'].lower() == filename)
         with iso.open('rb') as disc:
             commands = Disc(disc.fileno()).read(entry['offset'], entry['size'])

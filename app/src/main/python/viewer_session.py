@@ -102,6 +102,12 @@ def personal_bank(fighter):
     return PERSONAL_BANKS.get(fighter, fighter) + ".mot"
 
 
+def action_bank(fighter):
+    # Both fighting discs spell Lei Fang's action and motion filenames differently.
+    stem = "leifang" if fighter == "leifan" else PERSONAL_BANKS.get(fighter, fighter)
+    return stem + ".bin"
+
+
 def personal_bank_entries(entries, *, ultimate):
     by_name = {}
     for i, entry in enumerate(entries):
@@ -254,7 +260,7 @@ class FightingPose:
         if 'comon.mot' in banks:
             data = read(mot_archive, banks['comon.mot'], 'comon.mot')
             common = PersonalMotionBank(data, self.ultimate, keep_aliases=())
-        action_name = filename[:-4] + '.bin'
+        action_name = action_bank(fighter)
         action_index = banks[filename] - 1
         action_entry = mot_archive[1][action_index] if action_index >= 0 else None
         actions = None

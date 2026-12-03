@@ -8,7 +8,7 @@ from disc import Disc
 from doa3_motion import read_clip
 from fighting_costumes import catalog_from_iso
 from unicorn.x86_const import UC_X86_REG_ESI
-from viewer_session import open_session, personal_bank
+from viewer_session import action_bank, open_session
 
 
 def action_sources(session, bank, action):
@@ -65,7 +65,7 @@ def audit(iso):
             if not session.clips.actions:
                 continue
             people += 1
-            name = personal_bank(who)[:-4] + '.bin'
+            name = action_bank(who)
             entry, = (item for item in entries.values() if item['name'].lower() == name and item['size'])
             bank = disc.read(entry['offset'], entry['size'])
             for action in session.clips.actions:

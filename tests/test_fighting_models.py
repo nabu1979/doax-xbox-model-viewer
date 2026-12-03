@@ -176,12 +176,14 @@ class FightingModelsTest(unittest.TestCase):
 class PersonalBankTest(unittest.TestCase):
     def test_brad_uses_his_own_bank_when_names_repeat(self):
         from types import SimpleNamespace
-        from viewer_session import personal_bank, personal_bank_entries
+        from viewer_session import action_bank, personal_bank, personal_bank_entries
         entries = [SimpleNamespace(name=n, size=256) for n in
                    ("suiken.bin", "suiken.mot", "chin.bin", "suiken.mot")]
         self.assertEqual(personal_bank_entries(entries, ultimate=False), {personal_bank("brad"): 1})
         self.assertEqual(personal_bank_entries(entries, ultimate=True), {})
         entries.extend(SimpleNamespace(name=n, size=256) for n in ("leifang.bin", "leifan.mot"))
+        self.assertEqual(entries[4].name, action_bank("leifan"))
+        self.assertEqual(entries[5].name, personal_bank("leifan"))
         entries[1].size = 0
         self.assertEqual(personal_bank_entries(entries, ultimate=False), {"leifan.mot": 5})
 
