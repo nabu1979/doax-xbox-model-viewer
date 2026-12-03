@@ -8,7 +8,7 @@ from model_animation import Clip, Segment
 from model_skeleton import f32, identity, joint, solve_limb, translate
 
 
-def opening_motion(bank, action):
+def opening_motion(bank, action, *, include_common=False):
     """Resolve the first animation instruction of a personal DOA3 action."""
     if not 0 <= action < 1024 or len(bank) < 0x88:
         raise ValueError("Invalid DOA3 action or bank")
@@ -42,11 +42,14 @@ def opening_motion(bank, action):
     elif op != 0:
         raise ValueError("Unsupported action opening")
     reference, start = word(), word()
+    slot = reference & 0x3ff
     if reference >= 0x2000:
-        raise ValueError("Action opening requires the common MOT bank")
+        if not include_common:
+            raise ValueError("Action opening requires the common MOT bank")
+        slot += FighterMotions.COMMON_BASE
     if not 1 <= start <= 0x7fff:
         raise ValueError("Unsupported action start")
-    return reference & 0x3ff, start - 1
+    return slot, start - 1
 
 
 @dataclass(frozen=True)

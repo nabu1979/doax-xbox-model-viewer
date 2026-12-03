@@ -129,6 +129,7 @@ class FightingMotionTest(unittest.TestCase):
             opening_motion(bank, 0)
         with self.assertRaisesRegex(ValueError, 'common MOT'):
             opening_motion(bank, 1)
+        self.assertEqual(opening_motion(bank, 1, include_common=True), (0x2100, 0))
 
     def test_posed_limbs_meet_at_both_ends(self):
         from doa3_motion import pose_matrices

@@ -12,7 +12,7 @@ from fighting_hair import read_head_strands, sample_hair
 from doa3_skirt import SkirtContact
 from playback import mirror
 from rig import Rig
-from doa3_motion import opening_motion, pose_matrices, read_clip
+from doa3_motion import FighterMotions, opening_motion, pose_matrices, read_clip
 from doa3_neck import (neck_record, neutral_neck, joint_records, bind_matrices, bend_joint,
                        copy_joint_seams, normalize_companion)
 from joints import inverse_affine, xyz
@@ -413,8 +413,11 @@ def body_clip(disc, members, motion, action, tick):
         raise ValueError("Negative pose time")
     start = 0
     if action is not None:
-        motion, start = opening_motion(actor_file(310, 'kasumi.bin'), action)
-    clip = read_clip(actor_file(311, 'kasumi.mot'), motion)
+        motion, start = opening_motion(actor_file(310, 'kasumi.bin'), action, include_common=True)
+    if motion >= FighterMotions.COMMON_BASE:
+        clip = read_clip(actor_file(0, 'comon.mot'), motion - FighterMotions.COMMON_BASE)
+    else:
+        clip = read_clip(actor_file(311, 'kasumi.mot'), motion)
     return clip, start + tick
 
 
