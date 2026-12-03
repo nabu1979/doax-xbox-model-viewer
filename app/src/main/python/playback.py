@@ -11,7 +11,7 @@ from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
 from rig import Rig
-from secondary import HelenaHair, SEED_SCALE, StrandTimeline, garment_strands, transform
+from secondary import HeadHair, HelenaHair, read_strands, SEED_SCALE, StrandTimeline, garment_strands, transform
 
 
 def mirror(v):
@@ -93,7 +93,11 @@ class Playback:
         if len(self.eyelids) != 1 or self.eyelids.keys() & self.bindings[0].keys():
             raise ValueError("Unexpected eye binding in this character")
         self.blinks = eye_scripts(self.rig)
-        self.hair = HelenaHair(body, cat) if key == "helena" else None
+        self.hair = None
+        if key == "helena":
+            self.hair = HelenaHair(body, cat)
+        elif key == "leifang":
+            self.hair = HeadHair(body, read_strands(body, cat, range(6), 0xfffe, 2, 1))
         self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"])
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
@@ -133,7 +137,7 @@ class Playback:
         def world_at(frame):
             return self.rig.evaluate(self.prepared, self.clip, frame)
         links = self.strand_timeline.at(tick, world_at, world)
-        if self.hair:
+        if isinstance(self.hair, HelenaHair):
             self.hair.clear_body(links[:self.hair_nodes], world)
         return links
 

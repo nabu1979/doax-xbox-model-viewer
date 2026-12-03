@@ -15,7 +15,7 @@ from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
 from playback import Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import Chain, TIE_OUTFITS, add, helena_strands, read_strands, local_frames, transform
+from secondary import Chain, TIE_OUTFITS, add, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -72,8 +72,8 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     kind, offset = entries[ordinal]
     assert kind == 1
     selector, obj = struct.unpack_from('<2H', section, struct.unpack_from('<I', section, offset+76)[0])
-    strand = (helena_strands(body,body_cat)[ordinal-8] if hair else
-              read_strands(suit, suit_cat, (ordinal,), selector, obj, 0)[0])
+    strand = read_strands(body if hair else suit, body_cat if hair else suit_cat,
+                          (ordinal,), selector, obj, 1 if hair else 0)[0]
     attachment = selector == 0xfff8
     stride = 32 if hair or attachment else 44
     cpu = Uc(UC_ARCH_X86,UC_MODE_32)
@@ -124,14 +124,16 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
                 (0x10a0024,0x10b0000)]:
         write(a,v)
     written = set()
-    if not hair:
-        def remember(cpu, access, address, size, value, _):
-            written.add(address)
-        cpu.hook_add(UC_HOOK_MEM_WRITE, remember, begin=buffer,end=buffer+0xffff)
+    def remember(cpu, access, address, size, value, _):
+        written.add(address)
+    model = body if hair else suit
+    mesh, = struct.unpack_from('<I', model, 40+4*obj)
+    vertices, = struct.unpack_from('<I', model, mesh+32)
+    assert 0 < vertices*stride < 0x100000
+    cpu.hook_add(UC_HOOK_MEM_WRITE, remember, begin=buffer, end=buffer+vertices*stride-1)
     samples = {}
-    if not hair:
-        destinations = set(strand.fixed).union(*strand.nodes)
-        expected = {buffer + stride*v + axis for v in destinations for axis in (0,4,8)}
+    destinations = set(strand.fixed).union(*strand.nodes)
+    expected = {buffer + stride*v + axis for v in destinations for axis in (0,4,8)}
     for slot in slots:
         clip = parse_clip(motion,slot)
         count = clip.count if hair or key == "hitomi" else min(121, clip.count)
@@ -163,11 +165,11 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
                 for vertex,point in row.items():
                     native = struct.unpack('<3f',cpu.mem_read(buffer+stride*vertex,12))
                     worst = max(worst,*(abs(x-y) for x,y in zip(native,transform(matrix,point))))
-            if not hair and tick in (0,count-1):
+            if tick in ((0,count//2,count-1) if hair else (0,count-1)):
                 samples[slot,tick] = {v: struct.unpack('<3f',cpu.mem_read(buffer+stride*v,12))
                                       for v in destinations}
+            assert written == expected
             if not hair:
-                assert written == expected
                 if outfit == 18 and ordinal == 0 and key == 'hitomi' and slot == 61:
                     values = [struct.unpack('<f',cpu.mem_read(a,4))[0] for a in sorted(written)]
                     if tick == 0:
@@ -260,6 +262,39 @@ def verify_costume(fd, key, outfit, native, worlds, path):
         print(key,outfit,slot,tick,'native vs frozen',worst,flush=True)
 
 
+def check_leifang_hair(fd, path):
+    """Compare the six head chains with the original writer, backwards seeks and frozen GLBs."""
+    cache, results = {}, {}
+    for record in range(6):
+        _, samples = trace(fd, 'leifang', -1, record, (61, 62), cache)
+        for pose, vertices in samples.items():
+            results.setdefault(pose, {}).update(vertices)
+    for outfit in (-1, 18):
+        session = Playback(fd, 'leifang', outfit)
+        live = Glb(session.preview(61, 0))
+        body, cat, *_ = session.assets
+        head = read_mesh(body, 2)
+        start = next(i for i, address, _, _ in head.streams if address == session.hair.buffer)
+        draws, _ = companion_draws(cat)
+        from playback import joint_meshes
+        assert 0 not in {d['object'] for d in draws} | {r[0] for r in joint_meshes(cat)}
+        for (slot, tick), vertices in sorted(results.items(), reverse=True):
+            assert len(vertices) == len(session.hair.vertices) == 792
+            session.save(slot, tick, path)
+            frozen = Glb(path.read_bytes())
+            label = session.char['stem'] + '_obj_2'
+            node = next(n for n in frozen.doc['nodes'] if n.get('name') == label)
+            attrs = frozen.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
+            positions = rows(frozen, attrs['POSITION'], '3f')
+            head_matrix = cache[slot, tick][0][1]
+            error = max(abs(a-b) for v, p in vertices.items() for a,b in
+                        zip(positions[start+v], mirror(transform(head_matrix, p)), strict=True))
+            assert error < 1e-5, (outfit, slot, tick, error)
+            matrices = list(struct.iter_unpack('<16f', session.matrices(slot, tick)))
+            compare_pose(live, matrices, frozen, session.chest_weight(slot,tick))
+            print('leifang',outfit,slot,tick,'head GLB maximum error',error,flush=True)
+
+
 def tie_families(fd, key):
     """Every section with two identity draws and eight matching chains is a candidate."""
     disc = Disc(fd)
@@ -326,10 +361,14 @@ def check_family(fd,key,outfit,path,variants=()):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
+    parser.add_argument('--leifang-hair', action='store_true', help='Verify the two motions and both wardrobe selections')
     parser.add_argument('--character', choices=list(roster()))
     parser.add_argument('--outfit', type=int, choices=(1,18,19,20))
     args = parser.parse_args()
     with args.iso.open('rb') as iso, TemporaryDirectory() as tmp:
+        if args.leifang_hair:
+            check_leifang_hair(iso.fileno(), Path(tmp)/'frozen.glb')
+            raise SystemExit(0)
         if args.outfit is None:
             inventory(iso.fileno())
             for entry in (8,9,10):

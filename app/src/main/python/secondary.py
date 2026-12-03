@@ -223,12 +223,12 @@ class StrandTimeline:
         return matrices
 
 
-class HelenaHair:
+class HeadHair:
     """The native FFFE draw updates positions only; keep the head transform for normals."""
     object_id = 2
 
-    def __init__(self, body, cat):
-        self.strands = helena_strands(body, cat)
+    def __init__(self, body, strands):
+        self.strands = strands
         obj, = struct.unpack_from('<I', body, 40 + 4*self.object_id)
         self.buffer, = struct.unpack_from('<I', body, obj+36)
         nodes = [row for strand in self.strands for row in strand.nodes]
@@ -237,6 +237,32 @@ class HelenaHair:
         # the game's undeformed normals. All authored source points lie in this tetrahedron.
         self.corners = [(-span, -span, -span), (5*span, -span, -span),
                         (-span, 5*span, -span), (-span, -span, 5*span)]
+        self.vertices = {}
+        for node, rows in enumerate(nodes):
+            for vertex, point in rows.items():
+                if vertex in self.vertices:
+                    raise ValueError("Overlapping strand destinations")
+                weights = tuple((v+span)/(6*span) for v in point)
+                self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
+
+    def skin_matrix(self, head, link, index):
+        corner = self.corners[index]
+        offset = sub(transform(link, corner), corner)
+        matrix = list(head)
+        matrix[12:15] = transform(head, offset)
+        return matrix
+
+    def bake(self, body, matrices):
+        result = bytearray(body)
+        for vertex, (node, point, _) in self.vertices.items():
+            struct.pack_into('<3f', result, self.buffer+32*vertex, *transform(matrices[node],point))
+        return result
+
+
+class HelenaHair(HeadHair):
+    def __init__(self, body, cat):
+        super().__init__(body, helena_strands(body, cat))
+        nodes = [row for strand in self.strands for row in strand.nodes]
         self.clearance_shapes = [s for s in self.strands[0].contacts if s[0] != 1]
         # The primary CAT contacts stop at the arms. Include the two visible distal
         # hand meshes when a motion brings the hand behind the actor.
@@ -246,13 +272,6 @@ class HelenaHair:
             self.clearance_shapes.append((bone, None, bounds))
         self.sections = [tuple(set(rows.values())) for rows in nodes]
         self.section_radii = [max(math.hypot(*point) for point in points) for points in self.sections]
-        self.vertices = {}
-        for node, rows in enumerate(nodes):
-            for vertex, point in rows.items():
-                if vertex in self.vertices:
-                    raise ValueError("Overlapping strand destinations")
-                weights = tuple((v+span)/(6*span) for v in point)
-                self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
 
     def clear_body(self, links, world):
         # Native contacts keep the link center out of the body. The authored ponytail and
@@ -285,18 +304,6 @@ class HelenaHair:
             link[12:15] = add(link[12:15], scale(head_back,clearance))
         return links
 
-    def skin_matrix(self, head, link, index):
-        corner = self.corners[index]
-        offset = sub(transform(link, corner), corner)
-        matrix = list(head)
-        matrix[12:15] = transform(head, offset)
-        return matrix
-
-    def bake(self, body, matrices):
-        result = bytearray(body)
-        for vertex, (node, point, _) in self.vertices.items():
-            struct.pack_into('<3f', result, self.buffer+32*vertex, *transform(matrices[node],point))
-        return result
 
 
 def inside_contact(point, kind, args, padding):
