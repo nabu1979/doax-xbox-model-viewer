@@ -43,16 +43,18 @@ class Disc2Chest:
         self.offsets = prepare(rig, select)[0]
         base, end = struct.unpack_from('<II', cat, 12)
         apv = memoryview(cat)[base:end]
-        if apv[:4] != b'apv\0' or struct.unpack_from('<I', apv, 4)[0] != 5:
-            raise ValueError('Unexpected kas00 APV directory')
+        if apv[:4] != b'apv\0' or not 5 <= struct.unpack_from('<I', apv, 4)[0] <= 7:
+            raise ValueError('Unexpected Disc 2 chest APV directory')
         record, = struct.unpack_from('<I', apv, 8+4*4)
         count, self.obj, vertices, normals, table, destinations, _ = struct.unpack_from('<7I', apv, record)
-        if (count, self.obj, vertices, normals) != (3, 11, 625, 0):
-            raise ValueError('Unexpected kas00 chest shape')
+        if any(struct.unpack_from('<I', apv, 8+4*i)[0] for i in range(5, struct.unpack_from('<I', apv, 4)[0])):
+            raise ValueError('Unexpected secondary chest set')
+        if count != 3 or self.obj > 255 or vertices == 0 or normals:
+            raise ValueError('Unsupported Disc 2 chest shape')
         obj, = struct.unpack_from('<I', model, 40+4*self.obj)
         total, self.start = struct.unpack_from('<II', model, obj+32)
         if struct.unpack_from('<II', model, obj+4) != (0, 4):
-            raise ValueError('Unsupported kas00 chest stream')
+            raise ValueError('Unsupported Disc 2 chest stream')
         forms = struct.unpack_from('<6I', apv, table)[::2]
         self.shapes = {}
         for i, (offset,) in enumerate(struct.iter_unpack('<I', apv[destinations:destinations+4*vertices])):

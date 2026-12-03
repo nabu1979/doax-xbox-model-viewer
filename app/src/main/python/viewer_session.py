@@ -390,6 +390,9 @@ def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
     return FightingPose(disc, executable, edition, fighting_outfit, fighter)
 
 
+DOA2U_CHEST_MODELS = ('kas00', 'kas01', 'kas02', 'kor01', 'kor02')
+
+
 class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
     def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
@@ -558,7 +561,7 @@ class FightingPose:
                     key = FighterMotions.TAG_BASE + partner*FighterMotions.TAG_SLOTS + slot
                     self.paired_tags[key] = other_slot
         self.chest = None
-        if self.ultimate and self.stem == 'kas00':
+        if self.ultimate and self.stem in DOA2U_CHEST_MODELS:
             from doa2u_chest import Disc2Chest
             self.chest = Disc2Chest(self.model, self.cat, self.rig, self.select)
         self.clips = FighterMotions(personal, common, actions, tags)

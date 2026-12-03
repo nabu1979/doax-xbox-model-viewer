@@ -1,4 +1,4 @@
-"""Compare the Disc 2 controller and the original APV vertex writes for Kasumi 00."""
+"""Compare the Disc 2 controller and the original APV vertex writes for a registered outfit."""
 import argparse
 from pathlib import Path
 import struct
@@ -15,7 +15,8 @@ class NativeChest:
         begin, end = struct.unpack_from('<2I', session.cat, 12)
         apv = 0x1e00000
         n.cpu.mem_write(apv, bytes(session.cat[begin:end]))
-        self.obj = 11
+        descriptor = apv + n.read(apv+8+4*4)
+        self.obj = n.read(descriptor+4) & 255
         n.install_buffer(bytes(session.model), self.obj)
         n.write(0xeb34a0+4*self.obj, n.read(n.objects+4*self.obj))
         n.call(0x60360, 0, apv, apv)
@@ -40,12 +41,12 @@ class NativeChest:
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
 
 
-def check(iso):
+def check(iso, character='kasumi', outfit=0):
     from check_doa2u_body import NativeActor, retail_pose_frames
     from doa2u_chest import Disc2Chest
     from viewer_session import open_session
     with iso.open('rb') as f:
-        session = open_session(f.fileno(), 'kasumi', -1, 0, 'kasumi')
+        session = open_session(f.fileno(), character, -1, outfit, character)
     assert session.ultimate
     port = Disc2Chest(session.model, session.cat, session.rig, session.select)
     for slot in (0, 1, 12, 60, 61):
@@ -67,4 +68,7 @@ def check(iso):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    check(parser.parse_args().iso)
+    parser.add_argument('--character', default='kasumi')
+    parser.add_argument('--costume', type=int, default=0)
+    args = parser.parse_args()
+    check(args.iso, args.character, args.costume)
