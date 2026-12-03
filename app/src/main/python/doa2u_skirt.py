@@ -2,7 +2,7 @@
 import struct
 
 from doa2u_hair_normals import CONTACT_FRAMES, SecondarySurface, contact_inverse, ultimate_inverse_length
-from doa2u_pose import rotate, sine_cosine
+from doa2u_pose import rotate, sine_cosine, strand_angle
 from fighting_cloth import PelvisCloth, SkirtBinding, add, subtract, scale
 from fighting_hair import bone_transform, normalized, ultimate_length, vec32
 from joints import inverse_affine
@@ -86,6 +86,53 @@ def limit_floor(direction, anchor_y, length, floor):
     return x, y, z
 
 
+def column_angle(angle, root):
+    return strand_angle(root[2], root[0]) if angle == -1 else angle + 16384
+
+
+class ColumnLimit:
+    """Angular and radial limits around the shin, measured in the parent's frame."""
+
+    def __init__(self, section, pos, levels):
+        axis, cx, cz, self.angle_limit, inner, outer = struct.unpack_from('<Iffi2f', section, pos)
+        twist_start, _, self.advance = struct.unpack_from('<3f', section, pos+0x20)
+        if axis != 1 or abs(f32(levels*self.advance)) > twist_start:
+            raise ValueError('Unsupported rotating cloth constraint')
+        self.radius = f32(outer-inner)
+        self.center = cx, cz
+        self.inner = inner
+
+    def column(self, angle, root):
+        angle = column_angle(angle, root)
+        sn, cs = sine_cosine(angle)
+        return angle, f32(self.center[0] + cs*self.inner), f32(self.center[1] + sn*self.inner)
+
+    def direction(self, column, root, direction, height):
+        x, dy, z = direction
+        end_height = f32(height+dy)
+        bound = f32(height+self.advance)
+        if (self.advance > 0 and end_height < bound) or (self.advance < 0 and end_height > bound):
+            dy = f32(f32(bound-end_height)+dy)
+            end_height = bound
+
+        angle, cx, cz = column
+        rx, rz = f32(x+root[0]-cx), f32(z+root[2]-cz)
+        delta = (strand_angle(rz, rx)-angle) & 0xffff
+        if delta > 32768:
+            delta -= 65536
+        correction = max(-self.angle_limit, min(self.angle_limit, delta))-delta
+        if correction:
+            sn, cs = sine_cosine(correction)
+            rx, rz = f32(f32(cs*rx)-sn*rz), f32(f32(sn*rx)+cs*rz)
+        distance = ultimate_length((rx, 0., rz))
+        if distance > self.radius:
+            factor = f32(self.radius/distance)
+            rx, rz = f32(rx*factor), f32(rz*factor)
+        if correction or distance > self.radius:
+            x, z = f32(f32(rx-root[0])+cx), f32(f32(rz-root[2])+cz)
+        return (x, dy, z), end_height
+
+
 class Disc2Skirt(PelvisCloth):
     ultimate = True
     vertex_header = 32
@@ -103,42 +150,31 @@ class Disc2Skirt(PelvisCloth):
     }
     # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
     panels = {
+        "aya19": ((7, 15), (13, 30)),
         "kas04": ((0, 4),),
         "kas05": ((0, 4),),
+        "kas11": ((0, 3),),
+        "kas24": ((0, 5),),
+        "kas25": ((0, 5),),
         "kor07": ((0, 2),),
+        "lei04": ((7, 12), (13, 26)),
+        "lei05": ((7, 11), (13, 24)),
+        "lei06": ((7, 13), (13, 26)),
     }
 
-    @classmethod
-    def for_actor(cls, model, cat, stem):
-        skirt = cls.for_costume(model, cat, stem)
-        result = {skirt.obj: skirt} if skirt else {}
-        required = set(cls.panels.get(stem.lower(), ()))
-        if not required:
-            return result
-        start, end = struct.unpack_from('<2I', cat, 8)
-        section = memoryview(cat)[start:end]
-        for at in range(0, len(section) - 7, 8):
-            kind, pos = struct.unpack_from('<2I', section, at)
-            if kind == 255:
-                break
-            if kind != 2:
-                continue
-            mode, space, parent, separate, obj = section[pos:pos+5]
-            if (parent, obj) in required:
-                if (mode, space, separate) != (0, 1, 0) or obj in result:
-                    raise ValueError('Unexpected Disc 2 garment binding')
-                result[obj] = cls(model, section, pos)
-        else:
-            raise ValueError('Unterminated Disc 2 secondary directory')
-        if any(obj not in result for _, obj in required):
-            raise ValueError('Missing Disc 2 garment record')
-        return result
+    def __init__(self, model, section, pos):
+        super().__init__(model, section, pos)
+        offset, = struct.unpack_from('<I', section, pos+0x54)
+        self.limit_columns = None
+        if offset:
+            self.column_limit = ColumnLimit(section, offset, len(self.rings))
+            start, = struct.unpack_from('<I', section, pos+0x3c)
+            angles = struct.unpack_from(f'<{len(self.roots)}i', section, start) if start else [-1]*len(self.roots)
+            self.limit_columns = [self.column_limit.column(angle, root) for angle, root in zip(angles, self.roots, strict=True)]
 
     @staticmethod
     def column_bias(angle, root, radial, vertical):
-        if angle == -1:
-            raise ValueError('Unsupported implicit Disc 2 cloth direction')
-        sine, cosine = sine_cosine(angle+16384)
+        sine, cosine = sine_cosine(column_angle(angle, root))
         return f32(cosine*radial), -vertical, f32(sine*radial)
 
     def apply_contacts(self, ends, worlds, inverses):
@@ -165,6 +201,10 @@ class Disc2Skirt(PelvisCloth):
 
         root = [bone_transform(worlds[self.parent], p, True, True) for p in self.roots]
         bias = [bone_transform(worlds[self.parent], p, False, True) for p in self.bias]
+        heights = None
+        if self.limit_columns and not self.initial:
+            heights = [r[1] for r in self.roots]
+            inverse_parent = vec32(inverse_affine(worlds[self.parent]))
         updated = []
         floor = f32(.002)
         for level, rest_width in enumerate(self.rings):
@@ -204,6 +244,13 @@ class Disc2Skirt(PelvisCloth):
                     correction = scale(delta, amount)
                     ring[i] = subtract(ring[i], correction)
                     ring[i-1] = add(ring[i-1], correction)
+            if heights is not None:
+                for i, column in enumerate(self.limit_columns):
+                    local = bone_transform(inverse_parent, root[i], True, True)
+                    direction = bone_transform(inverse_parent, ring[i], False, True)
+                    direction, heights[i] = self.column_limit.direction(column, local, direction, heights[i])
+                    root[i] = bone_transform(worlds[self.parent], local, True, True)
+                    ring[i] = bone_transform(worlds[self.parent], direction, False, True)
             ends = self.apply_contacts([add(a, d) for a, d in zip(root, ring)], poses, inverse)
             ring = [subtract(p, a) for p, a in zip(ends, root)]
             updated.append(list(zip(root, ring, velocities, shifts)))

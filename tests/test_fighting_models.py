@@ -189,6 +189,20 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
+    def test_shin_cloth_limits_angle_radius_and_descent_in_parent_space(self):
+        from doa2u_skirt import ColumnLimit, column_angle
+
+        record = bytearray(52)
+        struct.pack_into('<Iffi2f', record, 0, 1, 0., 0., 0, 0., 1.)
+        struct.pack_into('<3f', record, 0x20, 1., 1., -.25)
+        limit = ColumnLimit(record, 0, 3)
+        self.assertEqual(column_angle(-1, (1., 0., 0.)), 0)
+        column = limit.column(-1, (1., 0., 0.))
+        direction, height = limit.direction(column, (0., 0., 0.), (0., 0., 2.), .5)
+        self.assertAlmostEqual(direction[0], 1., places=6)
+        self.assertAlmostEqual(direction[2], 0., places=6)
+        self.assertEqual((direction[1], height), (-.25, .25))
+
     def test_doa3_x_capsule_keeps_second_coordinate_until_projection(self):
         from fighting_hair import project_contact
         from model_skeleton import f32

@@ -102,6 +102,14 @@ class Disc3Skirt(PelvisCloth):
     vertex_header = 16
     surface_type = Disc3Surface
     stems = {'aya03', 'aya04', 'lei05', 'gok03', 'gok04'}
+    panels = {
+        "kas11": ((0, 1),),
+        "kas12": ((0, 1),),
+        "kas13": ((0, 1),),
+        "kas14": ((0, 1),),
+        "kas15": ((0, 1),),
+        "kas16": ((0, 1),),
+    }
 
     @staticmethod
     def column_bias(angle, root, radial, vertical):

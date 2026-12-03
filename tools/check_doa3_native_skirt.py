@@ -18,7 +18,7 @@ from check_reference import Glb
 
 class Disc3Cloth:
     """Original cloth registration, particle buffers and render writes on a flat stage."""
-    def __init__(self, session):
+    def __init__(self, session, *, parent=2, obj=None):
         if session.edition != 'DOA3 Japan 3.1':
             raise ValueError('Expected DOA3 Japan 3.1')
         model, cat = bytes(session.model), bytes(session.cat)
@@ -26,7 +26,7 @@ class Disc3Cloth:
         start, end = struct.unpack_from('<II', cat, 8)
         data = cat[start:end]
         assert len(data) <= n.records - n.section
-        at = skirt_record(data)
+        at = skirt_record(data, parent, obj)
         self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
         header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
         count, self.stream = struct.unpack_from('<2I', model, header+16)
@@ -48,6 +48,24 @@ class Disc3Cloth:
                 relocate(normals+field)
             self.surface = Disc3Surface.read(data, normals, model, self.stream, count)
         self.binding = SkirtBinding.read(data, at, count)
+        # Kasumi also has an open strip in the same rigid mesh. Check that
+        # its position and normal updates cannot feed or replace this panel.
+        for offset in range(0, len(data)-7, 8):
+            kind, other = struct.unpack_from('<II', data, offset)
+            if kind == 255:
+                break
+            if kind != 2 or other == at or data[other+2:other+5] != data[at+2:at+5]:
+                continue
+            sibling = SkirtBinding.read(data, other, count)
+            assert self.binding.targets.isdisjoint(sibling.targets)
+            if self.surface:
+                assert sibling.targets.isdisjoint(self.surface.sources)
+            related, = struct.unpack_from('<I', data, other+0x4c)
+            if related:
+                sibling_surface = Disc3Surface.read(data, related, model, self.stream, count)
+                assert self.binding.targets.isdisjoint(sibling_surface.sources)
+                if self.surface:
+                    assert self.surface.destinations.keys().isdisjoint(sibling_surface.destinations)
         n.install_buffer(model, self.obj)
         n.cpu.reg_write(UC_X86_REG_EAX, n.section+at)
         n.cpu.reg_write(UC_X86_REG_ESI, n.records)
@@ -68,6 +86,21 @@ class Disc3Cloth:
         else:
             n.call(0x3ec90, n.records, 1)
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+
+    def with_strands(self, raw, strands):
+        """Overlay disjoint writes from the retail strand update to the same draw buffer."""
+        obj = self.obj
+        assert obj in strands.embedded_parents and strands.embedded_parents[obj] == self.parent
+        hair_writes = strands.writes[obj]
+        assert not hair_writes.intersection(self.native.writes[obj])
+        if self.surface:
+            assert not strands.targets[obj].intersection(self.surface.sources)
+        assert obj not in strands.normal_targets, 'Check cloth inputs to the strand normal table'
+        original = strands.cpu.mem_read(strands.buffers[obj], len(raw))
+        merged = bytearray(raw)
+        for offset in hair_writes:
+            merged[offset] = original[offset]
+        return merged
 
     def check_surface(self, tick, raw):
         n = self.native
@@ -137,15 +170,18 @@ def compare_saved(glb, stem, cloth, raw):
     return errors
 
 
-def check(iso, character, costume, motion, tick, *, simulation=False, candidate=None):
+def check(iso, character, costume, motion, tick, *, simulation=False, candidate=None, parent=2, obj=None):
     with iso.open('rb') as source:
         session = open_session(source.fileno(), character, -1, costume, character)
-    cloth = Disc3Cloth(session)
+    cloth = Disc3Cloth(session, parent=parent, obj=obj)
+    strands = None
+    if candidate and (cloth.parent, cloth.obj) in session.body_strands:
+        strands = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
     offsets = upper_offsets(False, session.rig, 17, session.select)
     clip = session.clips[motion]
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
-    portable = Disc3Skirt.for_costume(session.model, session.cat, session.stem) if simulation else None
+    portable = Disc3Skirt.for_actor(session.model, session.cat, session.stem).get(cloth.obj) if simulation else None
     if simulation and portable is None:
         raise ValueError('This costume has no portable DOA3 cloth simulation')
     maxima = (0., 0.)
@@ -153,6 +189,8 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
         raw = cloth.step(frame, worlds)
+        if strands:
+            strands.frame(frame, worlds)
         if portable:
             portable.step(worlds)
             state_error = max(state_error, compare_state(cloth, portable, raw, worlds))
@@ -161,6 +199,8 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     if portable:
         print('Maximum particle state and rendered vertex distance', state_error)
     if candidate:
+        if strands:
+            raw = cloth.with_strands(raw, strands)
         print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, cloth, raw))
     print(session.stem, motion, tick+1, 'frames, maximum position / normal distances', *maxima)
 
@@ -172,7 +212,9 @@ if __name__ == '__main__':
     parser.add_argument('--costume', type=int, default=3)
     parser.add_argument('--motion', type=int, default=12)
     parser.add_argument('--tick', type=int, default=34)
+    parser.add_argument('--parent', type=int, default=2)
+    parser.add_argument('--object', type=int)
     parser.add_argument('--check-simulation', action='store_true')
     parser.add_argument('--compare-glb', type=Path)
     args = parser.parse_args()
-    check(args.iso, args.character, args.costume, args.motion, args.tick, simulation=args.check_simulation, candidate=args.compare_glb)
+    check(args.iso, args.character, args.costume, args.motion, args.tick, simulation=args.check_simulation, candidate=args.compare_glb, parent=args.parent, obj=args.object)

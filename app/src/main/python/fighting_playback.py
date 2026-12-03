@@ -72,8 +72,7 @@ class FightingSkin:
             self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
         else:
-            cloth = Disc3Skirt.for_costume(session.model, session.cat, session.stem)
-            self.cloths = {cloth.obj: cloth} if cloth else {}
+            self.cloths = Disc3Skirt.for_actor(session.model, session.cat, session.stem)
             self.draws = rigid_draws(session.cat)
             self.primary_draw_count = len(self.draws)
             self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,

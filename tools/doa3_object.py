@@ -359,7 +359,11 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=()):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=(), cloth_surfaces=None):
+    surfaces = dict(cloth_surfaces or {})
+    if cloth_surface:
+        obj, cloth_positions, cloth_normals = cloth_surface
+        surfaces[obj] = cloth_positions, cloth_normals
     parts = rigid_draws(companion)
     strand_start = len(parts)
     animated_hair = hair_objects is not None
@@ -401,11 +405,14 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         rigid[ordinal] = mesh
         positions = hair_objects.get(ordinal)
         normals = hair_normals.get(ordinal) if hair_normals else None
-        if cloth_surface and ordinal == cloth_surface[0]:
+        if ordinal in surfaces:
             # Strip winding and seam copies come from the authored mesh. Apply
             # the cloth after decoding the strip, as the retail draw does.
-            positions = {v: mirror(point) for v, point in cloth_surface[1].items()}
-            normals = {v: mirror(normal) for v, normal in cloth_surface[2].items()}
+            cloth_positions, cloth_normals = surfaces[ordinal]
+            positions = dict(positions or {})
+            positions.update((v, mirror(p)) for v, p in cloth_positions.items())
+            normals = dict(normals or {})
+            normals.update((v, mirror(n)) for v, n in cloth_normals.items())
         node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=positions, normal_overrides=normals)
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.

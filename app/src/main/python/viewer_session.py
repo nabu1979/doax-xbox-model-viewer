@@ -160,7 +160,7 @@ BODY_STRANDS = {
         "lei37": (24, 25, 8, 9),
         "lei38": (24, 25, 8, 9),
         "lei39": (24, 25, 8, 9),
-        "lei43": (23, 24),
+        "lei43": (23, 24, 8, 9),
         "lei45": (28, 29),
         "lei46": (0, 1),
         "lei50": (28, 29),
@@ -196,6 +196,9 @@ BODY_MESH_STRANDS = {
         "kas05": ((2, 6), (4, 18), (10, 33), (7, 25), (13, 40)),
         "kas11": ((0, 1),),
         "kas12": ((0, 1),),
+        "kas13": ((0, 1),),
+        "kas14": ((0, 1),),
+        "kas15": ((0, 1),),
         "kor02": ((2, 3),),
         "kor09": ((0, 1),),
         "kor10": ((0, 1),),
@@ -203,6 +206,8 @@ BODY_MESH_STRANDS = {
     True: {
         "kas01": ((2, 4),),
         "kas07": ((0, 11),),
+        "kas13": ((2, 4),),
+        "kas15": ((0, 10), (8, 19), (14, 29), (3, 15), (9, 25)),
         "kor02": ((2, 3),),
         "kor03": ((0, 2),),
         "kor04": ((0, 2),),
@@ -210,6 +215,8 @@ BODY_MESH_STRANDS = {
         "kor09": ((2, 7), (0, 6)),
         "kor10": ((3, 11), (9, 24), (0, 2)),
         "kor11": ((0, 6),),
+        "kor14": ((3, 7), (9, 20)),
+        "kor15": ((3, 7), (9, 20)),
     },
 }
 
@@ -524,16 +531,17 @@ class FightingPose:
             hair_normals = {}
             hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
                                                all_objects=True, select=self.select, normals_out=hair_normals, body_objects=self.body_strands) if self.has_hair else (None, None))
-            cloth = Disc3Skirt.for_costume(self.model, self.cat, self.stem)
-            cloth_surface = None
-            if cloth:
+            cloths = Disc3Skirt.for_actor(self.model, self.cat, self.stem)
+            surfaces = {}
+            if cloths:
                 offsets = upper_offsets(False, self.rig, 17, self.select)
                 for frame in range(tick+1):
                     worlds = pose_matrices(self.rig, offsets, clip.sample(frame))
-                    cloth.step(worlds)
-                cloth_surface = (cloth.obj, *cloth.vertices(worlds))
+                    for cloth in cloths.values():
+                        cloth.step(worlds)
+                surfaces = {obj: cloth.vertices(worlds) for obj, cloth in cloths.items()}
             blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
-                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surface=cloth_surface)
+                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surfaces=surfaces)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

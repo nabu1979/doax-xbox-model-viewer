@@ -109,6 +109,33 @@ class PelvisCloth:
     """Read a single registered closed cloth record on the actor's pelvis."""
     contact_frames = {}
     parent = 2
+    panels = {}
+
+    @classmethod
+    def for_actor(cls, model, cat, stem):
+        skirt = cls.for_costume(model, cat, stem)
+        result = {skirt.obj: skirt} if skirt else {}
+        required = set(cls.panels.get(stem.lower(), ()))
+        if not required:
+            return result
+        start, end = struct.unpack_from('<2I', cat, 8)
+        section = memoryview(cat)[start:end]
+        for at in range(0, len(section) - 7, 8):
+            kind, pos = struct.unpack_from('<2I', section, at)
+            if kind == 255:
+                break
+            if kind != 2:
+                continue
+            mode, space, parent, separate, obj = section[pos:pos+5]
+            if (mode, space, separate) == (0, 1, 0) and (parent, obj) in required:
+                if obj in result:
+                    raise ValueError('Unexpected garment binding')
+                result[obj] = cls(model, section, pos)
+        else:
+            raise ValueError('Unterminated secondary directory')
+        if any(obj not in result for _, obj in required):
+            raise ValueError('Missing garment record')
+        return result
 
     @classmethod
     def for_costume(cls, model, cat, stem):

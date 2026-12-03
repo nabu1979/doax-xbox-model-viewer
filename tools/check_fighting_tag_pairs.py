@@ -49,8 +49,14 @@ class PairDispatch:
         # Flat ground at zero, returned in ST(0). Capture both action assignments
         # during a single dispatch, without advancing either participant's clock.
         n.cpu.mem_write(0xf52d0 if ultimate else 0xa29f0, bytes.fromhex('d9 ee c3'))
-        for address, capture in ((actor, self.actor_event), (partner, self.partner_event)):
+        # Keep the partner's setup path intact through action initialization.
+        # The remaining calls prepare skeleton resources and stage effects.
+        init = 0xf12c0 if ultimate else 0x9c4d0
+        resources = (0xf08e0, 0xef0d0) if ultimate else (0x9e3e0, 0x4f520)
+        for address in (actor, init, *resources):
             n.cpu.mem_write(address, b'\xc3')
+        for address, capture in ((actor, self.actor_event), (partner, self.partner_event),
+                                 (init, self.partner_setup)):
             n.cpu.hook_add(UC_HOOK_CODE, capture, begin=address, end=address)
 
     def actor_event(self, cpu, address, size, data):
@@ -67,6 +73,15 @@ class PairDispatch:
         assert all(map(math.isfinite, self.partner_position))
         self.events.append(('partner', role, self.native.read(argument)))
 
+    def partner_setup(self, cpu, address, size, data):
+        sp = cpu.reg_read(UC_X86_REG_ESP)
+        record = self.native.read(sp+4) if self.ultimate else cpu.reg_read(UC_X86_REG_ESI)
+        position, yaw, flip = (0x10, 0x38, 0xb) if self.ultimate else (0xc, 0x34, 0xa)
+        side, character, _, model_slot = cpu.mem_read(record+5, 4)
+        location = struct.unpack('<3f', cpu.mem_read(record+position, 12))
+        heading, = struct.unpack('<H', cpu.mem_read(record+yaw, 2))
+        self.setup = side, character, model_slot, location, heading, tuple(cpu.mem_read(record+flip, 2))
+
     def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank, *, placement=None):
         n = self.native
         base, = struct.unpack_from('<I', partner_bank)
@@ -74,6 +89,7 @@ class PairDispatch:
         for side in (0, 1):
             self.events.clear()
             self.partner_position = None
+            self.setup = None
             if placement is not None:
                 yaw, mirrored, lateral, forward = placement
                 actor_base = 0x87ae30 + 0x94*side if self.ultimate else 0x59cf58 + 0x68*side
@@ -97,7 +113,10 @@ class PairDispatch:
                 n.cpu.reg_write(UC_X86_REG_EAX, side)
                 n.call(entry)
             assert self.events == [('actor', side, actor_row), ('partner', side, partner_action)], self.events
+            setup_side, character, model_slot, location, heading, flips = self.setup
+            assert (setup_side, character, model_slot, location) == (side, partner, side^2, self.partner_position)
             if placement is not None:
+                assert heading == (yaw + 16384) & 0xffff and flips == (mirrored, mirrored)
                 angle = yaw * math.tau / 65536
                 across = angle + (-math.pi/2 if mirrored else math.pi/2)
                 expected = (1.25 + math.cos(angle)*forward + math.cos(across)*lateral, 0.,
@@ -169,7 +188,7 @@ def audit(iso):
     expected = {key: next(iter(values)) for key, values in verified.items() if len(values) == 1}
     assert expected and published == expected, (set(published.items()) ^ set(expected.items()))
     print(edition, len(expected), 'ordered tag starts match both original player sides and both source clocks,',
-          positions, 'partner placements on flat ground')
+          positions, 'partner placements, heading and mirror settings at action initialization')
 
 
 if __name__ == '__main__':
