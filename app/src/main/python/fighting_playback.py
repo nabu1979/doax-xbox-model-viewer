@@ -6,6 +6,7 @@ from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_skirt import SkirtContact
+from doa3_cloth import Disc3Skirt
 from doa2u_skirt import Disc2Skirt
 from doa3_neck import bend_vertices, joint_records, seam_vertices
 from doa3_object import accessory_draws, hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
@@ -58,17 +59,17 @@ class FightingSkin:
         self.secondary_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
         self.skirt = None
-        self.disc2_skirt = None
         self.accessories = {}
         self.seams = {}
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
         if session.ultimate:
-            self.disc2_skirt = Disc2Skirt.for_costume(session.model, session.cat, session.stem)
+            self.cloth = Disc2Skirt.for_costume(session.model, session.cat, session.stem)
             self.prepared = prepare(rig, session.select)
             self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
         else:
+            self.cloth = Disc3Skirt.for_costume(session.model, session.cat, session.stem)
             self.draws = rigid_draws(session.cat)
             self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,
                                                  session.select, session.stem)
@@ -134,11 +135,11 @@ class FightingSkin:
                             positions[vertex] = (0., 0., 0.)
                             normals[vertex] = (0., 1., 0.)
                             influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
-                if self.disc2_skirt and obj == self.disc2_skirt.obj:
-                    for v, key in self.disc2_skirt.representatives.items():
+                if self.cloth and obj == self.cloth.obj:
+                    for v, key in self.cloth.representatives.items():
                         positions[v] = (0., 0., 0.)
-                        influences[v] = (self.bone('disc2_skirt', key), 0, 0, 0)
-                        if v in self.disc2_skirt.rest_normals:
+                        influences[v] = (self.bone('cloth', key), 0, 0, 0)
+                        if v in self.cloth.rest_normals:
                             normals[v] = (0., 1., 0.)
                 if self.skirt and obj == self.skirt.obj:
                     for vertex, key in self.skirt.copies.items():
@@ -212,26 +213,26 @@ class FightingSkin:
             worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
                       else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
             points = {}
-            if self.hair or self.disc2_skirt:
+            if self.hair or self.cloth:
                 if self.secondary_slot != slot or tick <= self.secondary_tick:
                     if self.hair:
                         self.hair.links = [None]*len(self.hair.strands)
-                    if self.disc2_skirt:
-                        self.disc2_skirt.history = None
+                    if self.cloth:
+                        self.cloth.history = None
                     self.secondary_tick = -1
-                world_count = max(self.hair.world_count if self.hair else 0, self.disc2_skirt.world_count if self.disc2_skirt else 0)
+                world_count = max(self.hair.world_count if self.hair else 0, self.cloth.world_count if self.cloth else 0)
                 for i in range(self.secondary_tick+1, tick):
                     motion = clip.sample(i)
                     partial = (hair_worlds(self.prepared, motion, world_count) if self.session.ultimate
                                else doa3_hair_worlds(self.session.rig, self.offsets, motion, world_count))
                     if self.hair:
                         self.hair.step(partial, emit_vertices=False)
-                    if self.disc2_skirt:
-                        self.disc2_skirt.step(partial)
+                    if self.cloth:
+                        self.cloth.step(partial)
                 if self.hair:
                     points = self.hair.step(worlds)
-                if self.disc2_skirt:
-                    self.disc2_skirt.step(worlds)
+                if self.cloth:
+                    self.cloth.step(worlds)
                 self.secondary_slot, self.secondary_tick = slot, tick
             packet = self.packet(worlds, points)
             if (len(self.frames) + 1) * len(packet) > 8 * 1024 * 1024 and self.frames:
@@ -242,8 +243,8 @@ class FightingSkin:
     def packet(self, worlds, points):
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
-        if self.disc2_skirt:
-            cloth_points, cloth_normals = self.disc2_skirt.vertices(worlds)
+        if self.cloth:
+            cloth_points, cloth_normals = self.cloth.vertices(worlds)
         rigid_hair = self.hair.rigid_matrices(worlds) if self.hair else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)
@@ -257,11 +258,11 @@ class FightingSkin:
                 bone, offset = self.accessories[a]
                 matrix = worlds[bone].copy()
                 matrix[12:15] = xyz(matrix, offset, True)
-            elif kind == 'disc2_skirt':
-                parent = worlds[self.disc2_skirt.parent]
+            elif kind == 'cloth':
+                parent = worlds[self.cloth.parent]
                 if a in cloth_normals:
                     matrix = normal_frame(parent, cloth_normals[a])
-                    point = cloth_points.get(a, self.disc2_skirt.surface.rest[a])
+                    point = cloth_points.get(a, self.cloth.surface.rest[a])
                 else:
                     matrix = parent.copy()
                     point = cloth_points[a]

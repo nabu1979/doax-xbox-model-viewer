@@ -1,0 +1,178 @@
+"""Compare a DOA3 pelvis cloth's rendered vertices with the original Japanese 3.1 update."""
+import argparse
+import math
+from pathlib import Path
+import struct
+
+from check_doa2u_native_skirt import skirt_record
+from check_fighting_hair import Replay
+from doa3_cloth import Disc3Skirt, Disc3Surface
+from fighting_cloth import SkirtBinding
+from doa3_motion import pose_matrices
+from fighting_hair import bone_transform, upper_offsets
+from joints import inverse_affine
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ESI
+from viewer_session import open_session
+from check_reference import Glb
+
+
+class Disc3Cloth:
+    """Original cloth registration, particle buffers and render writes on a flat stage."""
+    def __init__(self, session):
+        if session.edition != 'DOA3 Japan 3.1':
+            raise ValueError('Expected DOA3 Japan 3.1')
+        model, cat = bytes(session.model), bytes(session.cat)
+        n = self.native = Replay(False, session.rig, model, cat, register_hair=False)
+        start, end = struct.unpack_from('<II', cat, 8)
+        data = cat[start:end]
+        assert len(data) <= n.records - n.section
+        at = skirt_record(data)
+        self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
+        header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
+        count, self.stream = struct.unpack_from('<2I', model, header+16)
+        n.cpu.mem_write(n.section, data)
+
+        def relocate(field):
+            offset, = struct.unpack_from('<I', data, field)
+            if offset:
+                assert offset < len(data)
+                n.write(n.section+field, n.section+offset)
+            return offset
+
+        for field in range(0x34, 0x5c, 4):
+            relocate(at+field)
+        normals, = struct.unpack_from('<I', data, at+0x4c)
+        self.surface = None
+        if normals:
+            for field in range(4, 24, 4):
+                relocate(normals+field)
+            self.surface = Disc3Surface.read(data, normals, model, self.stream, count)
+        self.binding = SkirtBinding.read(data, at, count)
+        n.install_buffer(model, self.obj)
+        n.cpu.reg_write(UC_X86_REG_EAX, n.section+at)
+        n.cpu.reg_write(UC_X86_REG_ESI, n.records)
+        n.call(0x3e1f0, n.states)
+        assert n.cpu.reg_read(UC_X86_REG_EAX) == self.columns*(self.levels+1)
+        for col in range(self.columns):
+            assert n.read(n.records + 0x58 + 0x1c*col) == n.states + 64*col*(self.levels+1)
+
+    def step(self, tick, worlds):
+        n = self.native
+        for slot, world in enumerate(worlds):
+            n.cpu.mem_write(n.worlds+64*slot, struct.pack('<16f', *world))
+            n.cpu.mem_write(n.inverses+64*slot, struct.pack('<16f', *inverse_affine(world)))
+        n.writes[self.obj].clear()
+        if tick == 0:
+            n.cpu.reg_write(UC_X86_REG_EAX, n.records)
+            n.call(0x3e520)
+        else:
+            n.call(0x3ec90, n.records, 1)
+        return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+
+    def check_surface(self, tick, raw):
+        n = self.native
+        inverse = struct.unpack('<16f', n.cpu.mem_read(n.inverses + 64*self.parent, 64))
+        points = []
+        for col in range(self.columns):
+            root = n.read(n.records + 0x58 + 0x1c*col)
+            for level in range(1, self.levels+1):
+                world = struct.unpack('<3f', n.cpu.mem_read(root+64*level, 12))
+                points.append(bone_transform(inverse, world, True, False))
+        positions = self.binding.positions(points)
+        normals = self.surface.normals(positions) if self.surface and tick else {}
+        writes = n.writes[self.obj]
+        expected = {32*v+i for v in positions for i in range(12)}
+        expected.update(32*v+i for v in normals for i in range(12,24))
+        assert writes == expected, (tick, len(writes), len(expected))
+        errors = []
+        for values, component in ((positions, 0), (normals, 12)):
+            worst = 0.
+            for vertex, vector in values.items():
+                error = math.dist(vector, struct.unpack_from('<3f', raw, 32*vertex+component))
+                assert math.isfinite(error) and error < 1e-5, (tick, vertex, component, error)
+                worst = max(worst, error)
+            errors.append(worst)
+        return errors
+
+
+def compare_state(cloth, portable, raw, worlds):
+    n = cloth.native
+    states = bytes(n.cpu.mem_read(n.states, 64*cloth.columns*(cloth.levels+1)))
+    worst = 0.
+    for col, hem in enumerate(portable.hem):
+        root = 64*col*(cloth.levels+1)
+        # Each particle stores position, direction, velocity and the preceding displacement.
+        for level, ring in enumerate(portable.history):
+            for index, value in enumerate(ring[col]):
+                expected = struct.unpack_from('<3f', states, root+64*level+16*index)
+                error = math.dist(value, expected)
+                assert math.isfinite(error) and error < 1e-5, (col, level, index, error)
+                worst = max(worst, error)
+        error = math.dist(hem, struct.unpack_from('<3f', states, root+64*cloth.levels))
+        assert math.isfinite(error) and error < 1e-5, (col, 'hem', error)
+        worst = max(worst, error)
+    for values, offset in zip(portable.vertices(worlds), (0, 12)):
+        for vertex, value in values.items():
+            error = math.dist(value, struct.unpack_from('<3f', raw, 32*vertex+offset))
+            assert math.isfinite(error) and error < 1e-5, (vertex, offset, error)
+            worst = max(worst, error)
+    return worst
+
+
+def compare_saved(glb, stem, cloth, raw):
+    node, = (n for n in glb.doc['nodes'] if n.get('name') == f'{stem}_obj_{cloth.obj}')
+    primitives = glb.doc['meshes'][node['mesh']]['primitives']
+    errors = []
+    for key, component in (('POSITION', 0), ('NORMAL', 12)):
+        index, = {p['attributes'][key] for p in primitives}
+        accessor = glb.doc['accessors'][index]
+        assert accessor['count'] == len(raw)//32 and accessor['type'] == 'VEC3'
+        worst = 0.
+        for vertex, point in enumerate(struct.iter_unpack('<3f', glb.view(accessor['bufferView']))):
+            x, y, z = struct.unpack_from('<3f', raw, 32*vertex+component)
+            error = math.dist(point, (x, y, -z))
+            assert math.isfinite(error) and error < 1e-5, (key, vertex, error)
+            worst = max(worst, error)
+        errors.append(worst)
+    return errors
+
+
+def check(iso, character, costume, motion, tick, *, simulation=False, candidate=None):
+    with iso.open('rb') as source:
+        session = open_session(source.fileno(), character, -1, costume, character)
+    cloth = Disc3Cloth(session)
+    offsets = upper_offsets(False, session.rig, 17, session.select)
+    clip = session.clips[motion]
+    if not 0 <= tick < clip.count:
+        raise ValueError(f'Frame must be in 0..{clip.count-1}')
+    portable = Disc3Skirt.for_costume(session.model, session.cat, session.stem) if simulation else None
+    if simulation and portable is None:
+        raise ValueError('This costume has no portable DOA3 cloth simulation')
+    maxima = (0., 0.)
+    state_error = 0.
+    for frame in range(tick+1):
+        worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
+        raw = cloth.step(frame, worlds)
+        if portable:
+            portable.step(worlds)
+            state_error = max(state_error, compare_state(cloth, portable, raw, worlds))
+        errors = cloth.check_surface(frame, raw)
+        maxima = tuple(map(max, maxima, errors))
+    if portable:
+        print('Maximum particle state and rendered vertex distance', state_error)
+    if candidate:
+        print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, cloth, raw))
+    print(session.stem, motion, tick+1, 'frames, maximum position / normal distances', *maxima)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('iso', type=Path)
+    parser.add_argument('--character', default='ayane')
+    parser.add_argument('--costume', type=int, default=3)
+    parser.add_argument('--motion', type=int, default=12)
+    parser.add_argument('--tick', type=int, default=34)
+    parser.add_argument('--check-simulation', action='store_true')
+    parser.add_argument('--compare-glb', type=Path)
+    args = parser.parse_args()
+    check(args.iso, args.character, args.costume, args.motion, args.tick, simulation=args.check_simulation, candidate=args.compare_glb)

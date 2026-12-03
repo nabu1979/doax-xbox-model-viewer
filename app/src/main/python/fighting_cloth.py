@@ -1,0 +1,194 @@
+"""CAT bindings, particle surfaces and GLB vertex baking shared by the fighting games."""
+from dataclasses import dataclass
+import math
+import struct
+
+from fighting_hair import bone_transform, normalized, vec32
+from joints import inverse_affine
+from model_skeleton import f32
+
+
+def add(a, b):
+    return (f32(a[0]+b[0]), f32(a[1]+b[1]), f32(a[2]+b[2]))
+
+
+def subtract(a, b):
+    return (f32(a[0]-b[0]), f32(a[1]-b[1]), f32(a[2]-b[2]))
+
+
+def scale(a, s):
+    return (f32(a[0]*s), f32(a[1]*s), f32(a[2]*s))
+
+
+@dataclass
+class SkirtBinding:
+    levels: int
+    targets: set
+    copies: list
+    offset_draw: bool
+    tangent_offsets: bool
+
+    @classmethod
+    def read(cls, section, pos, vertex_count):
+        columns, levels = section[pos+5:pos+7]
+        if not columns or not levels:
+            raise ValueError('Empty cloth particle grid')
+        dest, = struct.unpack_from('<I', section, pos + 0x44)
+        flags, = struct.unpack_from('<I', section, pos+8)
+        offsets, = struct.unpack_from('<I', section, pos+0x58)
+        offset_draw = bool(flags & 0x180 and offsets)
+        tangent_offsets = offset_draw and bool(flags & 0x100)
+        targets = set()
+        copies_by_point = []
+        for _ in range(columns * levels):
+            displacements = []
+            if offset_draw:
+                while True:
+                    xyz = struct.unpack_from('<3f', section, offsets)
+                    offsets += 16
+                    if xyz[0] == 999.:
+                        break
+                    if not all(math.isfinite(x) for x in xyz):
+                        raise ValueError('Invalid cloth vertex offset')
+                    displacements.append(xyz)
+            else:
+                displacements.append((0., 0., 0.))
+            copies = []
+            for delta in displacements:
+                vertices = []
+                while True:
+                    entry, = struct.unpack_from('<I', section, dest)
+                    if entry == 0xffffffff:
+                        break
+                    dest += 4
+                    vertex, more = divmod(entry, 32)
+                    if vertex >= vertex_count or vertex in targets or more > 1:
+                        raise ValueError('Unexpected cloth vertex list')
+                    targets.add(vertex)
+                    vertices.append(vertex)
+                    if not more:
+                        break
+                if vertices:
+                    copies.append((delta, vertices))
+            copies_by_point.append(copies)
+        if tangent_offsets and levels < 2:
+            raise ValueError('Tangent-based skirt requires at least two levels')
+        return cls(levels, targets, copies_by_point, offset_draw, tangent_offsets)
+
+    def positions(self, points):
+        if len(points) != len(self.copies):
+            raise ValueError('Incorrect cloth particle count')
+        if self.offset_draw and not self.tangent_offsets:
+            raise ValueError('Unsupported cloth offset orientation')
+        positions = {}
+        for i, copies in enumerate(self.copies):
+            local = points[i]
+            if self.tangent_offsets:
+                level = i % self.levels
+                # Intermediate levels accumulate the forward differences from
+                # the first free point. The hem takes the final segment alone.
+                if level < self.levels-1:
+                    segment = subtract(points[i+1], local)
+                    tangent = add(tangent, segment) if level else segment
+                else:
+                    tangent = segment
+                yaxis = normalized(tuple(-v for v in tangent), 1., True)
+                zaxis = normalized((0., tangent[2], -tangent[1]), 1., True)
+                xaxis = (f32(f32(yaxis[1]*zaxis[2])-f32(yaxis[2]*zaxis[1])),
+                         f32(-yaxis[0]*zaxis[2]), f32(yaxis[0]*zaxis[1]))
+            for delta, vertices in copies:
+                point = local
+                if any(delta):
+                    point = add(local, add(scale(xaxis, delta[0]), add(scale(yaxis, delta[1]), scale(zaxis, delta[2]))))
+                for v in vertices:
+                    positions[v] = point
+        return positions
+
+
+class PelvisCloth:
+    """Read a single registered closed cloth record on the actor's pelvis."""
+    contact_frames = {}
+    parent = 2
+
+    @classmethod
+    def for_costume(cls, model, cat, stem):
+        if stem.lower() not in cls.stems:
+            return None
+        start, end = struct.unpack_from('<2I', cat, 8)
+        section = memoryview(cat)[start:end]
+        records = []
+        for at in range(0, len(section)-7, 8):
+            kind, pos = struct.unpack_from('<2I', section, at)
+            if kind == 255:
+                break
+            if kind == 2 and section[pos:pos+4] == bytes((0, 1, 2, 0)):
+                records.append(pos)
+        else:
+            raise ValueError('Unterminated cloth directory')
+        if len(records) != 1:
+            raise ValueError('Expected one pelvis-attached skirt')
+        return cls(model, section, records[0])
+
+    def __init__(self, model, section, pos):
+        self.obj, columns, levels = section[pos+4:pos+7]
+        self.flags, = struct.unpack_from('<I', section, pos+8)
+        default, gravity, self.follow, self.damping, radial, vertical, self.decay, self.bend, _, self.limit = struct.unpack_from('<10f', section, pos+12)
+        self.gravity = f32(gravity*.5)
+        horizontal, lengths, angles, roots, _, contacts, normals = struct.unpack_from('<7I', section, pos+0x34)
+        self.rings = struct.unpack_from(f'<{levels}f', section, horizontal) if horizontal else (default,)*levels
+        self.lengths = list(struct.unpack_from(f'<{columns}f', section, lengths)) if lengths else [default]*columns
+        self.roots = [struct.unpack_from('<3f', section, roots+16*i) for i in range(columns)]
+        self.lengths = [default if length == 99. else length for length in self.lengths]
+        self.bias = []
+        for i, root in enumerate(self.roots):
+            angle = struct.unpack_from('<i', section, angles+4*i)[0] if angles else -1
+            self.bias.append(self.column_bias(angle, root, radial, vertical))
+        self.contacts = []
+        while section[contacts+1] != 255:
+            bone, kind, *args = struct.unpack_from('<BBxx6f', section, contacts)
+            self.contacts.append((bone, kind, args))
+            contacts += 28
+        self.bones = {bone for bone, _, _ in self.contacts}
+        self.extended = {bone: self.contact_frames[bone] for bone in self.bones if bone >= 128}
+        ordinary = {bone for bone in self.bones if bone < 128}
+        parents = {parent for parent, _ in self.extended.values()}
+        self.world_count = max(ordinary | parents | {self.parent}) + 1
+        header, = struct.unpack_from('<I', model, 40+4*self.obj)
+        count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
+        self.binding = SkirtBinding.read(section, pos, count)
+        self.surface = self.surface_type.read(section, normals, model, self.stream, count) if normals else None
+        self.rest_normals = ({v: struct.unpack_from('<3f', model, self.stream+32*v+12)
+                              for v in self.surface.destinations} if self.surface else {})
+        # Position copies can share a skin joint. Split it when rest or animated
+        # normals differ across a seam, including destinations with fixed positions.
+        keys = {v: (i, delta) for i, groups in enumerate(self.binding.copies)
+                for delta, copies in groups for v in copies}
+        self.representatives = {}
+        seen = {}
+        for v in sorted(keys.keys() | self.rest_normals.keys()):
+            origin = keys[v] if v in keys else self.surface.rest[v]
+            normal = (self.surface.destinations[v], self.rest_normals[v]) if v in self.rest_normals else None
+            self.representatives[v] = seen.setdefault((origin, normal), v)
+        self.history = None
+        self.hem = None
+        self.initial = True
+
+    def vertices(self, worlds):
+        inverse = vec32(inverse_affine(worlds[self.parent]))
+        points = []
+        for i, hem in enumerate(self.hem):
+            for ring in self.history[1:]:
+                points.append(bone_transform(inverse, ring[i][0], True, self.ultimate))
+            points.append(bone_transform(inverse, hem, True, self.ultimate))
+        positions = self.binding.positions(points)
+        normals = self.surface.normals(positions) if self.surface and not self.initial else self.rest_normals
+        return positions, normals
+
+    def bake(self, model, worlds):
+        positions, normals = self.vertices(worlds)
+        result = bytearray(model)
+        for v, point in positions.items():
+            struct.pack_into('<3f', result, self.stream+32*v, *point)
+        for v, normal in normals.items():
+            struct.pack_into('<3f', result, self.stream+32*v+12, *normal)
+        return result

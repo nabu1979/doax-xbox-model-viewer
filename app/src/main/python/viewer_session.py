@@ -283,7 +283,9 @@ class FightingPose:
     def preview(self, slot, tick):
         from doa2u_head import posed_body_glb
         from doa3_object import body_glb
-        from fighting_hair import sample_hair_pose
+        from doa3_cloth import Disc3Skirt
+        from doa3_motion import pose_matrices
+        from fighting_hair import sample_hair_pose, upper_offsets
 
         clip = self.clips[slot]
         if self.ultimate:
@@ -292,8 +294,16 @@ class FightingPose:
             pose = clip.sample(tick)
             hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
                                                all_objects=True, select=self.select) if self.has_hair else (None, None))
+            cloth = Disc3Skirt.for_costume(self.model, self.cat, self.stem)
+            cloth_surface = None
+            if cloth:
+                offsets = upper_offsets(False, self.rig, 17, self.select)
+                for frame in range(tick+1):
+                    worlds = pose_matrices(self.rig, offsets, clip.sample(frame))
+                    cloth.step(worlds)
+                cloth_surface = (cloth.obj, *cloth.vertices(worlds))
             blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
-                            hair_objects=hair, hair_matrices=matrices)
+                            hair_objects=hair, hair_matrices=matrices, cloth_surface=cloth_surface)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

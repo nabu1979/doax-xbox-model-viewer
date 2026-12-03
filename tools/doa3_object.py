@@ -185,7 +185,7 @@ def read_object(model, ordinal, *, base_color_only=False):
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
-def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None):
+def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, normal_overrides=None):
     positions = mesh.positions
     if position_overrides:
         positions = list(positions)
@@ -193,8 +193,13 @@ def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None):
             if not 0 <= index < len(positions):
                 raise ValueError('Invalid secondary vertex index')
             positions[index] = xyz
+    normals = mesh.normals
+    if normal_overrides:
+        normals = list(normals)
+        for index, value in normal_overrides.items():
+            normals[index] = value
     attrs = dict(POSITION=doc.accessor(positions, 'VEC3', target=34962, bounds=True),
-                 NORMAL=doc.accessor(mesh.normals, 'VEC3', target=34962),
+                 NORMAL=doc.accessor(normals, 'VEC3', target=34962),
                  TEXCOORD_0=doc.accessor(mesh.uvs, 'VEC2', target=34962))
     emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
     return doc.json['nodes'][-1]
@@ -344,7 +349,7 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, cloth_surface=None):
     parts = rigid_draws(companion)
     animated_hair = hair_objects is not None
     if hair_objects is None:
@@ -380,7 +385,14 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     for slot, ordinal in parts:
         mesh = read_object(model, ordinal, base_color_only=True)
         rigid[ordinal] = mesh
-        node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=hair_objects.get(ordinal))
+        positions = hair_objects.get(ordinal)
+        normals = None
+        if cloth_surface and ordinal == cloth_surface[0]:
+            # Strip winding and seam copies come from the authored mesh. Apply
+            # the cloth after decoding the strip, as the retail draw does.
+            positions = {v: mirror(point) for v, point in cloth_surface[1].items()}
+            normals = {v: mirror(normal) for v, normal in cloth_surface[2].items()}
+        node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=positions, normal_overrides=normals)
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         world = worlds[slot]
