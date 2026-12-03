@@ -282,23 +282,33 @@ def hair_layer_draws(companion):
     raise ValueError("Missing end of secondary directory")
 
 
-def accessory_draws(companion):
-    """Normal type-3 attachments drawn directly with their parent bone."""
+def accessory_records(companion, *, disc2_layers=False):
+    """Return bone-attached draws in CAT order, including repeated submissions."""
     start, end = struct.unpack_from('<2I', companion, 8)
     section = memoryview(companion)[start:end]
-    result = {}
-    for at in range(0,len(section)-7,8):
+    result = []
+    transforms = {}
+    for at in range(0, len(section)-7, 8):
         kind, record = struct.unpack_from('<2I', section, at)
         if kind == 255:
-            break
+            return result
         if kind != 3:
             continue
         obj, mode, bone = struct.unpack_from('<HBB', section, record)
-        if mode == 1:
-            if bone >= 17 or any(struct.unpack_from('<3H', section, record+20)) or obj in result:
-                raise ValueError('Unsupported accessory transform')
-            result[obj] = (bone, struct.unpack_from('<3f', section, record+4))
-    return result
+        if mode != 1 and not (disc2_layers and mode == 2):
+            continue
+        transform = bone, struct.unpack_from('<3f', section, record+4)
+        if bone >= 17 or any(struct.unpack_from('<3H', section, record+20)):
+            raise ValueError('Unsupported accessory transform')
+        if obj in transforms and (mode != 2 or transform != transforms[obj]):
+            raise ValueError('Conflicting accessory draws')
+        transforms[obj] = transform
+        result.append((obj, transform))
+    raise ValueError("Missing end of secondary directory")
+
+
+def accessory_draws(companion):
+    return dict(accessory_records(companion))
 
 
 def rigid_objects(companion):

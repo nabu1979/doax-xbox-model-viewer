@@ -17,7 +17,7 @@ from model_format import palette_matrices, palette_operations, read_mesh
 from model_pose import identity, multiply
 from playback import mirror
 from exporter import apply
-from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_ESP
 
 
 class NativeActor:
@@ -181,7 +181,7 @@ class NativeActor:
 
 
 def retail_accessories(native, worlds):
-    """Capture normal-view CAT type-3 mode-1 draws from the retail Disc 2 renderer."""
+    """Run the Disc 2 attachment registration and both normal-view draw paths."""
     from unicorn import UC_HOOK_CODE
 
     replay = native.native
@@ -192,40 +192,57 @@ def retail_accessories(native, worlds):
         kind, pos = struct.unpack_from('<II', section, at)
         if kind == 255:
             break
-        if kind == 3 and section[pos+2] == 1:
+        if kind == 3 and section[pos+2] in (1, 2):
             records.append(section[pos:pos+28])
     if not records:
-        return {}
-    # Host supplies the mesh buffers and intercepts the final device draw.
+        return []
     replay.write(replay.game.worlds, replay.worlds)
     replay.write(replay.game.objects, replay.objects)
     for bone, world in enumerate(worlds):
         replay.cpu.mem_write(replay.worlds + 64*bone, struct.pack('<16f', *world))
     draws = []
     def capture(cpu, address, size, user):
-        handle = cpu.reg_read(UC_X86_REG_ECX)
-        draws.append((handle, struct.unpack('<16f', cpu.mem_read(0xea6080, 64))))
-    replay.cpu.mem_write(0x288aa0, b'\xc3')
-    hook = replay.cpu.hook_add(UC_HOOK_CODE, capture, begin=0x288aa0, end=0x288aa0)
-    result = {}
+        if address == 0x288e40:
+            assert cpu.reg_read(UC_X86_REG_EDX) == 0x100
+            assert replay.read(cpu.reg_read(UC_X86_REG_ESP)+4) == 0x3f800000
+        draws.append((address, cpu.reg_read(UC_X86_REG_ECX),
+                      struct.unpack('<16f', cpu.mem_read(0xea6080, 64))))
+
+    hooks = []
+    for routine, ret in ((0x288aa0, b'\xc3'), (0x288e40, b'\xc2\x04\x00')):
+        replay.cpu.mem_write(routine, ret)
+        hooks.append(replay.cpu.hook_add(UC_HOOK_CODE, capture, begin=routine, end=routine))
+    result = []
     try:
         for record in records:
-            obj, = struct.unpack_from('<H', record)
-            replay.install_buffer(native.model, obj)
+            obj, mode = struct.unpack_from('<HB', record)
+            if obj in replay.vertex_counts:
+                # Read the same buffer the original hair solver just wrote.
+                handle = replay.read(replay.objects+4*obj)
+                buffer, vertices = replay.buffers[obj], replay.vertex_counts[obj]
+            else:
+                handle, buffer = 0x1200000, 0x1210000
+                pointer, = struct.unpack_from('<I', native.model, 40+4*obj)
+                vertices, source = struct.unpack_from('<2I', native.model, pointer+32)
+                assert 0 < vertices*32 <= 0x40000
+                replay.write(replay.objects+4*obj, handle)
+                replay.write(handle+0x24, buffer)
+                replay.cpu.mem_write(buffer, native.model[source:source+32*vertices])
             replay.cpu.mem_write(0x1100000, record)
             replay.call(0x4e0f0, 0x1101000, 0x1100000)
             draws.clear()
             replay.write(0x8504ec, 0)
             replay.call(0x56750, 0x1101000)
-            (handle, matrix), = draws
-            assert handle == replay.read(replay.objects+4*obj)
-            replay.write(0x8504ec, 0x8000)
-            replay.call(0x56750, 0x1101000)
-            assert len(draws) == 1
-            raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
-            result[obj] = (matrix, raw)
+            (entry, actual_handle, matrix), = draws
+            assert entry == (0x288aa0 if mode == 1 else 0x288e40) and actual_handle == handle
+            for mask in ((0x8000,) if mode == 1 else (0x8000, 0x0800)):
+                replay.write(0x8504ec, mask)
+                replay.call(0x56750, 0x1101000)
+                assert len(draws) == 1
+            result.append((obj, matrix, replay.cpu.mem_read(buffer, 32*vertices)))
     finally:
-        replay.cpu.hook_del(hook)
+        for hook in hooks:
+            replay.cpu.hook_del(hook)
         replay.write(0x8504ec, 0)
     return result
 
@@ -262,6 +279,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
             matrices = palette_matrices(palette_operations(rig.data[at:at+16]), offsets,worlds)
             expected[obj] = [(apply(matrices,w,v,True),apply(matrices,w,n,False))
                              for w,v,n in zip(mesh.weights,mesh.positions,mesh.normals,strict=True)]
+    accessories = retail_accessories(native, worlds)
     for (a,b),(obj,samples,targets) in native.records.items():
         relative = multiply(worlds[b],inverse_affine(worlds[a]))
         rows = native.joint_vertices(obj,samples,targets,relative)
@@ -272,11 +290,14 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
             expected[obj] = [rigid(row[:3], row[3:], world) for row in struct.iter_unpack('<3f3f8x', data)]
     if native.select_id == 5:
         assert len(expected) == 31  # Original primary and joint meshes.
-    for obj, (matrix, raw) in retail_accessories(native, worlds).items():
+    # Keep each submission. Lei Fang 24 queues the same translucent OBJ twice.
+    by_object = {obj: [rows] for obj, rows in expected.items()}
+    for obj, matrix, raw in accessories:
         assert obj not in expected
-        expected[obj] = [rigid(row[:3], row[3:], matrix) for row in struct.iter_unpack('<6f8x', raw)]
+        by_object.setdefault(obj, []).append([rigid(row[:3], row[3:], matrix)
+                                             for row in struct.iter_unpack('<6f8x', raw)])
     nodes = [node for node in actual.doc['nodes'] if 'mesh' in node]
-    assert len(expected) == len(nodes)
+    assert sum(map(len, by_object.values())) == len(nodes)
     pos_error = normal_error = 0.
     for node in nodes:
         obj = int(node['name'].removeprefix(stem+'_obj_'))
@@ -289,10 +310,10 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
         def vectors(name):
             accessor = actual.doc['accessors'][attrs[name]]
             return struct.iter_unpack('<3f',actual.view(accessor['bufferView']))
-        for (pos,normal),v,n in zip(expected.pop(obj),vectors('POSITION'),vectors('NORMAL'),strict=True):
+        for (pos,normal),v,n in zip(by_object[obj].pop(0),vectors('POSITION'),vectors('NORMAL'),strict=True):
             pos_error = max(pos_error,math.dist(pos,xyz(matrix,v,True)))
             normal_error = max(normal_error,math.dist(normal,xyz(matrix,n)))
-    assert not expected
+    assert not any(by_object.values())
     return pos_error, normal_error
 
 

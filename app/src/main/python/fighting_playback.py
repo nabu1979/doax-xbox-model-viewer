@@ -11,7 +11,7 @@ from doa3_skirt import SkirtContact
 from doa3_cloth import Disc3Skirt
 from doa2u_skirt import Disc2Skirt
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import accessory_draws, hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
+from doa3_object import accessory_records, hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, doa3_hair_worlds
 from joints import blended, frames, inverse_affine, xyz
@@ -61,7 +61,8 @@ class FightingSkin:
         self.secondary_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
         self.skirt = None
-        self.accessories = accessory_draws(session.cat)
+        self.attachment_records = accessory_records(session.cat, disc2_layers=session.ultimate)
+        self.accessories = dict(self.attachment_records)
         self.seams = {}
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
@@ -92,7 +93,7 @@ class FightingSkin:
         meshes = {}
         if session.ultimate:
             primary = primary_body_draws(model, cat, rig, self.joints)
-            attachments = ((1, bone, obj) for obj, (bone, _) in self.accessories.items())
+            attachments = ((1, bone, obj) for obj, (bone, _) in self.attachment_records)
             draws = chain(primary, attachments)
         else:
             draws = ((1, bone, obj) for bone, obj in self.draws)
@@ -126,7 +127,7 @@ class FightingSkin:
                     rigid = self.bone('world', bone)
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
-                if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
+                if self.hair and obj in self.hair.targets:
                     if bone != 1:
                         raise ValueError("Hair target is not attached to the head bone")
                     # Most hair follows the head normal even as its position changes.

@@ -12,7 +12,7 @@ from doa2u_pose import pose_matrices, prepare, hair_worlds
 from doa2u_skirt import Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
-from doa3_object import accessory_draws, add_object
+from doa3_object import accessory_records, add_object
 from exporter import Document, add_materials, apply, pack
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_pose import euler, inverse_rigid, multiply
@@ -193,7 +193,7 @@ def primary_body_draws(model, companion, exe, joints):
             raise ValueError("Shared CAT object uses a distinct primary bone")
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, stem="kas00", select=5):
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, layer_positions=None, layer_normals=None, stem="kas00", select=5):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
@@ -210,14 +210,9 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
         mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             has_hair = selector == 1 if hair_object is None else obj == hair_object
-            mesh = reflected(mesh)
-            if has_hair and hair_normals:
-                normals = list(mesh.normals)
-                for index, normal in hair_normals.items():
-                    normals[index] = normal
-                mesh = Mesh(mesh.positions, normals, mesh.uvs, mesh.weights, mesh.subsets)
-            node = add_object(doc, stem, obj, materials, mesh,
-                              position_overrides=hair_positions if has_hair else None)
+            node = add_object(doc, stem, obj, materials, reflected(mesh),
+                              position_overrides=hair_positions if has_hair else None,
+                              normal_overrides=hair_normals if has_hair else None)
             node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
         else:
             at = exe.pos(0x64c8b0+16*selector)
@@ -228,11 +223,14 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
             pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
             normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
-    for obj, (bone, offset) in accessory_draws(companion).items():
+    for obj, (bone, offset) in accessory_records(companion, disc2_layers=True):
         mesh = reflected(read_mesh(model, obj, ultimate=True))
         world = worlds[bone].copy()
         world[12:15] = xyz(world, offset, True)
-        add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(world)
+        node = add_object(doc, stem, obj, materials, mesh,
+                          position_overrides=layer_positions.get(obj) if layer_positions else None,
+                          normal_overrides=layer_normals.get(obj) if layer_normals else None)
+        node['matrix'] = gl_matrix(world)
     for (a,b), (obj, samples, targets) in joints.items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
         mesh = bend_joint(reflected(read_mesh(model, obj, ultimate=True)), samples, targets, relative, allow_overwrite=True)
@@ -251,9 +249,8 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
     prepared = prepare(exe, select)
     worlds = pose_matrices(prepared, clip.sample(tick), split_wrists=uses_split_wrists(companion))
-    positions = None
+    positions, normals = {}, {}
     hair_object = None
-    normals = None
     actor = KasumiHair(model, companion, ultimate=True) if hair else None
     cloth = Disc2Skirt.for_costume(model, companion, stem) if skirt else None
     if actor or cloth:
@@ -271,11 +268,13 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     if actor:
         heads = actor.step(worlds)
         hair_object = actor.head
-        points = heads[actor.head]
-        positions = {v: mirror(point) for v,point in points.items()}
-        if actor.head in actor.surfaces:
-            normals = {v: mirror(n) for v,n in actor.surfaces[actor.head].normals(points).items()}
-    return full_body_glb(model, companion, exe, worlds, hair_positions=positions, hair_normals=normals, hair_object=hair_object, stem=stem, select=select)
+        for obj, points in heads.items():
+            positions[obj] = {v: mirror(point) for v, point in points.items()}
+            if obj in actor.surfaces:
+                normals[obj] = {v: mirror(n) for v, n in actor.surfaces[obj].normals(points).items()}
+    return full_body_glb(model, companion, exe, worlds, hair_positions=positions.get(hair_object),
+                         hair_normals=normals.get(hair_object), hair_object=hair_object,
+                         layer_positions=positions, layer_normals=normals, stem=stem, select=select)
 
 
 def export(iso, output, *, bust=False, torso=False, body=False, motion=None, tick=0, hair=False):
