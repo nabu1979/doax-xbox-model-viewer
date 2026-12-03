@@ -11,7 +11,8 @@ from doa3_skirt import SkirtContact
 from doa3_cloth import Disc3Skirt
 from doa2u_skirt import Disc2Skirt
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import accessory_records, hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
+from doa3_object import (accessory_records, cull_skirt_backfaces, hair_layer_draws, lined_skirt_mesh,
+                         read_object, rigid_draws, uses_wrist_matrices)
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, doa3_hair_worlds
 from joints import blended, frames, inverse_affine, xyz
@@ -108,7 +109,7 @@ class FightingSkin:
                 mesh = Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
                             mesh.uvs, mesh.weights, mesh.subsets)
             else:
-                mesh = read_object(model, obj, base_color_only=True)
+                mesh = lined_skirt_mesh(read_object(model, obj, base_color_only=True), session.stem, obj)
             meshes[obj] = mesh
             positions, normals = list(mesh.positions), list(mesh.normals)
             secondary_positions = set()
@@ -239,6 +240,8 @@ class FightingSkin:
                         primitive['targets'] = targets
                 palettes.append(palette)
         add_materials(doc, self.session.stem, self.session.model, materials)
+        if not self.session.ultimate:
+            cull_skirt_backfaces(doc, self.session.stem, materials)
         matrix_nodes = []
         nodes = doc.json['nodes']
         packet = self.frame(slot,tick)

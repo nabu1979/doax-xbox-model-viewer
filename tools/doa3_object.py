@@ -23,6 +23,70 @@ from model_skeleton import multiply
 KASUMI_BODY_COSTUMES = {0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16}
 
 
+# Separate exterior and lining draws in the retail pelvis object. Indices
+# identify authored textures, including the distinct dress colors.
+LINED_SKIRTS = {
+    'aya00': (3, (55,), 56), 'aya01': (3, (54,), 55),
+    'lei00': (2, (19, 20), 48), 'lei01': (2, (17, 18), 46),
+    'lei02': (2, (17, 18), 46), 'lei03': (2, (17, 18), 46),
+}
+
+
+def lined_skirt_mesh(mesh, stem, obj):
+    spec = LINED_SKIRTS.get(stem)
+    if spec is None or obj != spec[0]:
+        return mesh
+    _, exterior, lining = spec
+    positions = mesh.positions
+    def face_normal(a, b, c):
+        u = [y-x for x,y in zip(positions[a], positions[b])]
+        v = [y-x for x,y in zip(positions[a], positions[c])]
+        return (u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0])
+    # The same skirt panel has UV seams and can use different diagonals on
+    # its two sides. Compare their geometry in the undeformed model.
+    outward = {}
+    for texture, indices in mesh.subsets:
+        if texture in exterior:
+            for a,b,c in zip(indices[::3], indices[1::3], indices[2::3]):
+                n = face_normal(a,b,c)
+                for vertex in (a,b,c):
+                    total = outward.setdefault(positions[vertex], [0., 0., 0.])
+                    for axis in range(3):
+                        total[axis] += n[axis]
+    subsets = []
+    for texture, indices in mesh.subsets:
+        if texture == lining:
+            aligned = []
+            for a,b,c in zip(indices[::3], indices[1::3], indices[2::3]):
+                n = face_normal(a,b,c)
+                orientation = sum(sum(x*y for x,y in zip(n, outward.get(positions[v], ())))
+                                  for v in (a,b,c))
+                aligned.extend((a,c,b) if orientation > 0 else (a,b,c))
+            indices = tuple(aligned)
+        subsets.append((texture,indices))
+    return replace(mesh, subsets=tuple(subsets))
+
+
+def cull_skirt_backfaces(doc, stem, materials):
+    spec = LINED_SKIRTS.get(stem)
+    if spec is None:
+        return
+    obj, exterior, lining = spec
+    nodes = [n for n in doc.json['nodes'] if n.get('name') == f'{stem}_obj_{obj}']
+    if not nodes:
+        return
+    clones = {}
+    for texture in (*exterior, lining):
+        source = materials[texture]
+        clones[source] = len(doc.json['materials'])
+        doc.json['materials'].append(dict(doc.json['materials'][source], doubleSided=False))
+    for node in nodes:
+        for primitive in doc.json['meshes'][node['mesh']]['primitives']:
+            source = primitive['material']
+            if source in clones:
+                primitive['material'] = clones[source]
+
+
 def strip_faces(strip, positions, normals):
     # Xbox strips occur in both winding orders in a single material.
     # Orient the strip using the authored normals. emit_mesh reverses each
@@ -408,6 +472,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
             # indices, winding and authored shading stay fixed as the body moves.
             rest = authored_meshes[ordinal]
             mesh = replace(mesh, subsets=rest.subsets, normals=rest.normals)
+        mesh = lined_skirt_mesh(mesh, stem, ordinal)
         rigid[ordinal] = mesh
         positions = hair_objects.get(ordinal)
         normals = hair_normals.get(ordinal) if hair_normals else None
@@ -440,6 +505,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         add_object(doc, stem, ordinal, materials, mesh)
         nodes[a].setdefault('children', []).append(doc.json['nodes'][0]['children'].pop())
     add_materials(doc, stem, model, materials)
+    cull_skirt_backfaces(doc, stem, materials)
     return pack(doc)
 
 
