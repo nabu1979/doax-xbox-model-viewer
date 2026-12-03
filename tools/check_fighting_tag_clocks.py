@@ -58,7 +58,7 @@ def partner_frames(dispatch, bank, motion):
     return trace
 
 
-def audit(iso):
+def clock_assets(iso):
     _, _, archives = catalog_from_iso(iso)
     with iso.open('rb') as file:
         disc = Disc(file.fileno())
@@ -74,6 +74,12 @@ def audit(iso):
                 names[session.select] = name
                 actors[session.select] = session
                 banks[session.select] = disc.read(item['offset'], item['size'])
+    return roster, banks, actors, names
+
+
+def audit(iso):
+    roster, banks, actors, names = clock_assets(iso)
+    ultimate = roster.ultimate
     rows = {}
     for actor, session in actors.items():
         paired = session.paired_tags
