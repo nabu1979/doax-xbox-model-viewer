@@ -186,6 +186,8 @@ BODY_STRANDS = {
 # Garment chains that update vertices inside an existing (bone, object) draw.
 BODY_MESH_STRANDS = {
     False: {
+        "aya00": ((0, 1),),
+        "aya01": ((0, 1),),
         "gok00": ((2, 3),),
         "hik00": ((0, 2),),
         "hik01": ((0, 1),),
@@ -214,7 +216,10 @@ BODY_MESH_STRANDS = {
     },
     True: {
         "aya00": ((0, 0),),
+        "aya01": ((0, 0),),
         "aya02": ((2, 2),),
+        "bay00": ((0, 0),),
+        "bay02": ((0, 0),),
         "kas01": ((2, 4),),
         "kas07": ((0, 11),),
         "kas13": ((2, 4),),
@@ -252,6 +257,7 @@ BODY_MESH_STRANDS = {
         "ryu02": ((0, 3),),
         "ryu03": ((0, 3),),
         "tin02": ((2, 3),),
+        "tin03": ((2, 5),),
     },
 }
 

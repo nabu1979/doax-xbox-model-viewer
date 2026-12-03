@@ -347,3 +347,5 @@ DOA2Uはレイファン07・08の布計6枚が各766フレームで原作と一�
 ```sh
 PYTHONPATH=tools:app/src/main/python python tools/check_fighting_cloth_coverage.py DOA2U.iso DOA3.iso > cloth.csv
 ```
+
+DOA2Uのレイファン15・17・18では腰・胸元の開いた布計10枚が各766フレームで原作と一致した。2Uのあやね01・バイマン00/02、3のあやね00/01は、個別に検証していた装飾と布を同時に動かして全身を再照合した。2Uティナ03の小物を含め、今回の9モデルすべてで全身各15姿勢、巻き戻し、停止したGLBのBlender読み込みに合格した。
