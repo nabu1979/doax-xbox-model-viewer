@@ -35,6 +35,20 @@ def kasumi_pairs(archives):
     return result
 
 
+def ultimate_pair(exe, select, costume):
+    # Disc 2's 0xd3570 returns two global file IDs. 0xf6f10 and 0xf6f20
+    # resolve each to an archive number and a member within that archive.
+    table = exe.word(exe.pos(0x693b54 + 8 * select))
+    model, companion = struct.unpack_from("<2H", exe.data, exe.pos(table + 4 * costume))
+    def member(file_id):
+        return struct.unpack_from("<BxH", exe.data, exe.pos(0x69f120 + 4 * file_id))
+    archive, xpr = member(model)
+    cat_archive, cat = member(companion)
+    if archive != cat_archive or archive not in (0, 2):
+        raise ValueError("Unexpected Disc 2 costume archive")
+    return ("doa2/datadvd.afs" if archive == 0 else "doa2/datahdd2.afs"), xpr, cat
+
+
 def wardrobe(exe, archives, edition, *, only_select=None):
     if edition == "DOA3 Japan 3.1":
         selects = 25
@@ -85,8 +99,12 @@ def wardrobe(exe, archives, edition, *, only_select=None):
                     if not names[0].lower().endswith(".xpr") or names[1].lower() != names[0][:-4].lower()+".cat":
                         raise ValueError(f"Costume {select}/{costume} has unexpected asset references")
                     variant.update(archive="loadfile.afs", xpr=xpr, cat=cat, stem=names[0][:-4])
-                elif select == 5:
-                    variant["filename_candidates"] = candidates.get(costume, [])
+                elif select in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 21, 24):
+                    path, xpr, cat = ultimate_pair(exe, select, costume)
+                    member = archives.get(path, {}).get(xpr, {})
+                    variant.update(archive=path, xpr=xpr, cat=cat, stem=member.get('name', '')[:-4])
+                    if select == 5:
+                        variant["filename_candidates"] = candidates.get(costume, [])
         if sum(shape) > count:
             entry["fallback_columns"] = sum(shape) - count
     return catalog
