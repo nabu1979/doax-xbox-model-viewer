@@ -26,11 +26,11 @@ def dispatch_rows(rig, actor, ultimate):
         address = rig.word(rig.pos(table + actor*4))
         seen = set()
         while True:
-            partner, remote, local = struct.unpack_from('<BxHH', rig.data, rig.pos(address))
+            partner, remote, local, lateral, forward = struct.unpack_from('<BxHH2xff', rig.data, rig.pos(address))
             if partner == 255 or local == 65535:
                 break
             if partner not in seen:
-                yield function, partner, local, remote
+                yield function, partner, local, remote, (lateral, forward)
                 seen.add(partner)
             address += 16
 
@@ -40,6 +40,7 @@ class PairDispatch:
         self.ultimate = ultimate
         self.native = n = Replay(ultimate, rig, b'', b'', register_hair=False)
         self.events = []
+        self.partner_position = None
         actor, partner = (0x10cce0, 0xf1a00) if ultimate else (0xade30, 0x9bf60)
         if ultimate:
             n.call(0x283730)
@@ -62,15 +63,23 @@ class PairDispatch:
         role = self.native.read(sp+4) if self.ultimate else cpu.reg_read(UC_X86_REG_ECX)
         argument = sp + (8 if self.ultimate else 4)
         position = self.native.read(argument+4)
-        assert all(map(math.isfinite, struct.unpack('<3f', cpu.mem_read(position, 12))))
+        self.partner_position = struct.unpack('<3f', cpu.mem_read(position, 12))
+        assert all(map(math.isfinite, self.partner_position))
         self.events.append(('partner', role, self.native.read(argument)))
 
-    def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank):
+    def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank, *, placement=None):
         n = self.native
         base, = struct.unpack_from('<I', partner_bank)
         partner_action, = struct.unpack_from('<H', partner_bank, base + 8*partner_row)
         for side in (0, 1):
             self.events.clear()
+            self.partner_position = None
+            if placement is not None:
+                yaw, mirrored, lateral, forward = placement
+                actor_base = 0x87ae30 + 0x94*side if self.ultimate else 0x59cf58 + 0x68*side
+                n.cpu.mem_write(actor_base+4, struct.pack('<3f', 1.25, .5, -2.375))
+                n.write(actor_base+0x14, yaw)
+                n.cpu.mem_write(actor_base+(0x3e if self.ultimate else 0x3a), bytes([mirrored]))
             if self.ultimate:
                 n.cpu.mem_write(0x87ae31 + 0x94*side, bytes([actor]))
                 n.cpu.mem_write(0x87ae51 + 0x94*side, bytes([side]))
@@ -88,6 +97,12 @@ class PairDispatch:
                 n.cpu.reg_write(UC_X86_REG_EAX, side)
                 n.call(entry)
             assert self.events == [('actor', side, actor_row), ('partner', side, partner_action)], self.events
+            if placement is not None:
+                angle = yaw * math.tau / 65536
+                across = angle + (-math.pi/2 if mirrored else math.pi/2)
+                expected = (1.25 + math.cos(angle)*forward + math.cos(across)*lateral, 0.,
+                            -2.375 - math.sin(angle)*forward - math.sin(across)*lateral)
+                assert math.dist(self.partner_position, expected) < 1e-6, (self.partner_position, expected)
         return partner_action
 
     def opening(self, bank, action):
@@ -135,9 +150,10 @@ def audit(iso):
             tags[actor] = {partner: set(bank.frame_counts) for partner, bank in session.clips.tags.items()}
     dispatch = PairDispatch(rig, ultimate)
     verified = defaultdict(set)
+    positions = 0
     for actor, bank in banks.items():
         base, = struct.unpack_from('<I', bank)
-        for entry, partner, local, remote in dispatch_rows(rig, actor, ultimate):
+        for entry, partner, local, remote, offsets in dispatch_rows(rig, actor, ultimate):
             if partner not in banks:
                 continue
             action, = struct.unpack_from('<H', bank, base + 8*local)
@@ -146,9 +162,14 @@ def audit(iso):
             opposite, other_start = dispatch.opening(banks[partner], other)
             if start == other_start == 1 and slot in tags[actor].get(partner, ()) and opposite in tags[partner].get(actor, ()):
                 verified[actor, partner, slot].add(opposite)
+                for angle, mirrored in ((0, 0), (0, 1), (16384, 0), (16384, 1), (8192, 0), (24576, 1)):
+                    dispatch.check_roles(entry, actor, partner, local, remote, banks[partner],
+                                         placement=(angle, mirrored, *offsets))
+                    positions += 2
     expected = {key: next(iter(values)) for key, values in verified.items() if len(values) == 1}
     assert expected and published == expected, (set(published.items()) ^ set(expected.items()))
-    print(edition, len(expected), 'ordered tag starts match both original player sides and both source clocks')
+    print(edition, len(expected), 'ordered tag starts match both original player sides and both source clocks,',
+          positions, 'partner placements on flat ground')
 
 
 if __name__ == '__main__':

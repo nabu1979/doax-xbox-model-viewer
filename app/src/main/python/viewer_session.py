@@ -471,6 +471,7 @@ class FightingPose:
             slot, tick = 0, 0
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
                                commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
+                               actionSwitches=sorted(self.clips.switches),
                                tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
                                slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 

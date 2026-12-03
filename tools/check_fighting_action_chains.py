@@ -24,15 +24,16 @@ def action_sources(session, bank, action):
     native.write(cursor, base+start)
     native.write(clock + 0x14, 1, 1, 1)  # source frame, next wait, next command
     clip = session.clips[session.clips.ACTION_BASE + action]
-    for tick in range(clip.count + 1):
+    switches_at_end = action in session.clips.switches
+    release_tick = clip.count - 1 if switches_at_end else clip.count
+    for tick in range(release_tick + 1):
         native.cpu.reg_write(UC_X86_REG_ESI, 0)
         native.call(update)
         slot, = struct.unpack('<H', native.cpu.mem_read(selection, 2))
         frame = native.read(clock+0x14)
+        assert native.read(clock+0x30) == int(tick == release_tick), (action, tick, 'release clock')
         if tick == clip.count:
-            assert native.read(clock+0x30) == 1, (action, tick, 'expected action release')
             break
-        assert native.read(clock+0x30) == 0, (action, tick, 'premature release')
         yield slot, frame - 1
         # Advance one integer MOT sample. The retail scheduler decides whether
         # to resume the script and may replace BOTH the source slot and time.

@@ -340,8 +340,14 @@ class PersonalMotionBank(Mapping):
         return self.active_clip
 
 
-def timed_action(bank, begin, end, personal):
-    """Return only complete unit-speed chains ending in the game's release command."""
+@dataclass(frozen=True)
+class ActionSequence:
+    spans: tuple
+    switches_at_end: bool = False
+
+
+def read_action_sequence(bank, begin, end, personal, *, allow_script_end):
+    """Read a unit-speed action up to an explicit release or the end of its commands."""
     # The original command handlers consume these operands without selecting
     # a new MOT or changing the source clock. Their other effects are separate.
     event_words = {3: 2, 46: 3, 56: 2, 66: 2, 76: 4, 81: 2}
@@ -359,7 +365,7 @@ def timed_action(bank, begin, end, personal):
             if slot is not None:
                 spans.append((slot, first - 1, until - first))
             slot, first = struct.unpack_from('<HH', bank, pos + 2)
-            if slot not in personal.frame_counts or first < 1:
+            if slot not in personal.frame_counts or not 1 <= first <= personal.frame_counts[slot]:
                 return None
             until = first
             pos += 6
@@ -378,14 +384,26 @@ def timed_action(bank, begin, end, personal):
         elif op == 15 and pos + 4 <= end and struct.unpack_from('<H', bank, pos + 2)[0] == 0xffff:
             if until > first and any(source != slot for source, _, _ in spans):
                 spans.append((slot, first - 1, until - first))
-                return tuple(spans)
+                return ActionSequence(tuple(spans))
             return None
+        elif op == 0xffff and allow_script_end and any(source != slot for source, _, _ in spans):
+            # With no wait after the last selection, the command clock releases
+            # on that very sample. Only the incoming pose is part of the switch.
+            switches_at_end = until == first
+            spans.append((slot, first - 1, 1 if switches_at_end else until - first))
+            return ActionSequence(tuple(spans), switches_at_end)
         else:
             return None
     return None
 
 
-def action_chains(bank, personal):
+def timed_action(bank, begin, end, personal):
+    """Return only chains with an explicit release instruction."""
+    sequence = read_action_sequence(bank, begin, end, personal, allow_script_end=False)
+    return sequence.spans if sequence else None
+
+
+def action_chains(bank, personal, *, switches=None):
     offsets, limit = action_directory(bank)
     bounds = sorted(set(offsets))
     ends = dict(zip(bounds, bounds[1:] + [limit]))
@@ -395,9 +413,11 @@ def action_chains(bank, personal):
         if start in seen:
             continue
         seen.add(start)
-        spans = timed_action(bank, start, ends[start], personal)
-        if spans:
-            actions[action] = spans
+        sequence = read_action_sequence(bank, start, ends[start], personal, allow_script_end=True)
+        if sequence:
+            actions[action] = sequence.spans
+            if sequence.switches_at_end and switches is not None:
+                switches.add(action)
     return actions
 
 
@@ -428,7 +448,8 @@ class FighterMotions(Mapping):
         self.personal = personal
         self.common = common
         self.tags = tags or {}
-        self.actions = action_chains(actions, personal) if actions is not None else {}
+        self.switches = set()
+        self.actions = action_chains(actions, personal, switches=self.switches) if actions is not None else {}
         self.active_action = self.action_clip = None
         self.frame_counts = dict(personal.frame_counts)
         if common is not None:

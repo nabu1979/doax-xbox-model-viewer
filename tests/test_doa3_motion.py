@@ -163,6 +163,19 @@ class FightingMotionTest(unittest.TestCase):
         self.assertIsNone(decode(pick + [76, 0, 1]))
         self.assertIsNone(decode(pick + tail[:-2] + [0xffff]))
 
+    def test_action_end_distinguishes_held_motion_from_a_final_switch(self):
+        from doa3_motion import action_chains
+        personal = SimpleNamespace(ultimate=False, frame_counts={5: 9, 7: 8})
+        common = (0, 5, 2, 2, 10, 1, 7, 0, 7, 3)
+        bank = action_bank(common + (1, 9, 0xffff), common + (0xffff,))
+        switches = set()
+        self.assertEqual(action_chains(bank, personal, switches=switches),
+                         {0: ((5, 1, 5), (7, 2, 6)), 1: ((5, 1, 5), (7, 2, 1))})
+        self.assertEqual(switches, {1})
+        for bad in [common[:-1] + (9, 0xffff), common + (0x4444, 0xffff), common]:
+            with self.subTest(bad=bad):
+                self.assertNotIn(0, action_chains(action_bank(bad, (0xffff,)), personal))
+
     def test_action_does_not_cross_into_next_record_or_substitute_common_motion(self):
         bank = action_bank((0x7777, 0, 3), (0, 0x2100, 1))
         with self.assertRaisesRegex(ValueError, 'Truncated'):
