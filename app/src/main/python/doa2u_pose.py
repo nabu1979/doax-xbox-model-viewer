@@ -161,3 +161,9 @@ def pose_matrices(prepared, pose, *, split_wrists=True):
         bones[forearm] = blend(bones[forearm],aligned,.5)
         bones[inner] = blend(bones[forearm],aligned,.5) if split_wrists else bones[forearm].copy()
     return bones
+
+
+def hair_worlds(prepared, pose, world_count):
+    if world_count <= 2:
+        return torso(pose, prepared[0])[1:]
+    return pose_matrices(prepared, pose)[:world_count]

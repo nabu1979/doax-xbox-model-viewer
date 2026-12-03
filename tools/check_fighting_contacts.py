@@ -10,7 +10,7 @@ from fighting_hair import project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
 
-ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0}}
+ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0}}
 
 
 def contacts(cat):
@@ -38,6 +38,8 @@ def sample_volume(kind, args):
         return (args[1], (args[4]+args[5])/2, args[2]), (args[3], args[3]+(args[5]-args[4])/2, args[3])
     if kind == 2 and args[0] == 0.:
         return ((args[4]+args[5])/2, args[2], args[1]), (args[3]+(args[5]-args[4])/2, args[3], args[3])
+    if kind == 3:
+        return args[:3], (args[3],)*3
     if kind == 4:
         return args[:3], args[3:]
     raise ValueError('Unsupported contact volume')
@@ -109,9 +111,14 @@ def main(iso, motion, costume=None):
     portable = Replay(ultimate, rig, model, cat)
     substitute_contacts(portable)
     offsets = upper_offsets(ultimate, rig)
+    if max(reference.pose_bones) > 1:
+        from doa2u_pose import pose_matrices, prepare
+        prepared = prepare(rig, session.select)
     worst = 0.
     for frame in range(clip.count):
-        worlds = upper_pose(ultimate, offsets, clip.sample(frame))
+        pose = clip.sample(frame)
+        worlds = (pose_matrices(prepared, pose) if max(reference.pose_bones) > 1
+                  else upper_pose(ultimate, offsets, pose))
         a, b = reference.frame(frame, worlds), portable.frame(frame, worlds)
         for oid in a:
             worst = max(worst, *(math.dist(p, q) for p,q in zip(a[oid], b[oid], strict=True)))

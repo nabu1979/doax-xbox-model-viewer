@@ -26,10 +26,7 @@ DOA2U_OUTFITS = {
     "hika": (0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13),
     "hitomi": (*range(7), *range(8, 12), 14, 15),
     "janlee": (0, 1, 3, 4, 5, 6, 7),
-    "kasumi": (
-        *range(11), *range(14, 18), *range(40, 51), *range(54, 58),
-        *range(60, 64), *range(66, 71), *range(74, 78),
-    ),
+    "kasumi": (*range(39), *range(40, 80)),
     "leifan": range(47),
     "leon": range(7),
     "ryu": range(9),

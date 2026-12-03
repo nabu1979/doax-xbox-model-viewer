@@ -109,8 +109,9 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
             points = list(mesh.positions)
             if sel >= 128:
                 sel = native.native.cpu.mem_read(0x64c930 + sel, 1)[0]
-            if sel == 1 and head is not None:
-                for i,v in zip(sorted(native.native.targets[1]),head,strict=True):
+            if head is not None and obj == native.native.head:
+                assert sel == 1
+                for i,v in zip(sorted(native.native.targets[obj]),head,strict=True):
                     points[i] = v
             expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,mesh.normals,strict=True)]
         else:
@@ -169,7 +170,7 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
         if tick is not None and session.has_hair:
-            head = native.native.frame(frame,worlds[:2])[1]
+            head = native.native.frame(frame,worlds)[native.native.head]
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:

@@ -2,7 +2,7 @@
 import struct
 
 from doa2u_head import draw_bone, primary_draws, uses_split_wrists
-from doa2u_pose import prepare, pose_matrices as ultimate_pose, torso
+from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
 from doa3_object import uses_wrist_matrices, read_object, rigid_draws
@@ -88,7 +88,9 @@ class FightingSkin:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
                 influences = [(self.bone('world', bone), 0, 0, 0)] * count
                 weights = [UNIT] * count
-                if bone == 1 and self.hair:
+                if self.hair and obj == self.hair.head:
+                    if bone != 1:
+                        raise ValueError("Hair target is not attached to the head bone")
                     # Both games move only XYZ of these head vertices. Keep each authored
                     # normal in head space even while the hair point moves independently.
                     for strand in self.hair.strands:
@@ -165,14 +167,13 @@ class FightingSkin:
                 if self.hair_slot != slot or tick <= self.hair_tick:
                     self.hair.links = [None]*len(self.hair.strands)
                     self.hair_tick = -1
-                # Advance only strand state on skipped frames. Geometry, limbs
-                # and Filament matrices are needed only for the displayed frame.
+                # On skipped frames, solve only the pose needed by the hair contacts.
                 for i in range(self.hair_tick+1, tick):
                     motion = clip.sample(i)
-                    upper = (torso(motion, self.offsets)[1:] if self.session.ultimate
+                    upper = (hair_worlds(self.prepared, motion, self.hair.world_count) if self.session.ultimate
                              else upper_pose(False, self.offsets[:2], motion))
                     self.hair.step(upper, emit_vertices=False)
-                points = self.hair.step(worlds[:2])[self.hair.head]
+                points = self.hair.step(worlds)[self.hair.head]
                 self.hair_slot, self.hair_tick = slot, tick
             self.frames[slot,tick] = self.packet(worlds, points)
         return self.frames[slot,tick]

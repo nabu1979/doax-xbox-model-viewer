@@ -59,12 +59,11 @@ class Replay:
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
         self.vertex_counts = {}
+        self.pose_bones = {0, 1}
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
         cpu.mem_write(self.game.lock, bytes((0xc2, 8 if ultimate else 20, 0)))
         if not register_hair:
             return
-        for oid in (0, self.head):
-            self.install_buffer(model, oid)
         start, end = struct.unpack_from('<2I', cat, 8)
         data = cat[start:end]
         assert len(data) <= self.records-self.section
@@ -75,7 +74,7 @@ class Replay:
             if kind == 255:
                 break
             if kind == 1 and data[src+1] == 1:
-                self.register(data, src, chest_contacts)
+                self.register(data, src, chest_contacts, model)
         else:
             raise ValueError('Missing end of secondary directory')
         self.expected = {oid: {32*v+i for v in targets for i in range(12)}
@@ -98,7 +97,7 @@ class Replay:
         obj, = struct.unpack_from('<I', model, 40+4*oid)
         count, start = struct.unpack_from('<2I', model, obj+(32 if self.ultimate else 16))
         assert 0 < count*32 <= 0x40000 and start+32*count <= len(model)
-        actor_obj, buffer = 0x1b00000+256*oid, 0x1900000+0x40000*(oid != 0)
+        actor_obj, buffer = 0x1b00000+256*oid, 0x1900000+0x40000*len(self.buffers)
         self.write(self.objects+4*oid, actor_obj)
         self.write(actor_obj+(36 if self.ultimate else 20), buffer)
         self.cpu.mem_write(buffer, model[start:start+32*count])
@@ -119,15 +118,30 @@ class Replay:
         else:
             self.write(self.read(stack+16), buffer)
 
-    def register(self, data, src, chest_contacts):
+    def register(self, data, src, chest_contacts, model):
         index = len(self.chains)
         record, state = self.records+0x68*index, self.states+0x1000*index
+        contact, = struct.unpack_from('<I', data, src+0x48)
+        while data[contact+1] != 255:
+            self.pose_bones.add(data[contact])
+            contact += 28
         sibling, = struct.unpack_from('<I', data, src+0x60)
-        for block, oid in ((src+0x4c, self.head), (sibling, 0)):
+        for block in (src+0x4c, sibling):
+            if not block:
+                continue
             target, points, copies = struct.unpack_from('<3I', data, block)
-            assert struct.unpack_from('<2H', data, target) == (0xfffe, oid)
+            selector, oid = struct.unpack_from('<2H', data, target)
+            assert selector == 0xfffe
+            if block == src+0x4c:
+                if index:
+                    assert oid == self.head
+                self.head = oid
+            if oid not in self.buffers:
+                assert len(self.buffers) < 2
+                self.install_buffer(model, oid)
             self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
-        for at in (*range(src+0x48, src+0x64, 4), *range(sibling, sibling+20, 4)):
+        secondary_fields = range(sibling, sibling+20, 4) if sibling else ()
+        for at in (*range(src+0x48, src+0x64, 4), *secondary_fields):
             offset, = struct.unpack_from('<I', data, at)
             if offset:
                 assert offset < len(data)
@@ -156,7 +170,8 @@ class Replay:
         self.chains.append(record)
 
     def frame(self, tick, worlds):
-        for bone, matrix in enumerate(worlds):
+        for bone in self.pose_bones:
+            matrix = worlds[bone]
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
             self.cpu.mem_write(self.inverses+64*bone, struct.pack('<16f', *inverse_affine(matrix)))
         for writes in self.writes.values():

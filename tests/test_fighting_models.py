@@ -176,6 +176,18 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
+    def test_ultimate_sphere_in_bone_space(self):
+        from fighting_hair import project_contact
+
+        sphere = (1., 2., 3., .5, 0., 0.)
+        self.assertEqual(project_contact(3, sphere, (1., 2., 3.25), ultimate=True),
+                         ((1., 2., 3.5), True))
+        self.assertEqual(project_contact(3, sphere, (1., 2., 3.5), ultimate=True),
+                         ((1., 2., 3.5), False))
+        self.assertEqual(project_contact(3, sphere, sphere[:3], ultimate=True), (sphere[:3], True))
+        with self.assertRaises(ValueError):
+            project_contact(3, sphere, sphere[:3], ultimate=False)
+
     def test_rigid_and_eye_slots_come_from_companion(self):
         from doa3_object import upper_objects
         script = bytes((0xfe, *range(15), 0xfd, 20, 21, 0xf9))

@@ -53,14 +53,15 @@ def check_ultimate_pairs(iso, rig):
 
 def check_ultimate_hair(session):
     from check_fighting_hair import Replay, compare_frame
-    from fighting_hair import KasumiHair, upper_offsets, upper_pose
+    from fighting_hair import KasumiHair
+    from doa2u_pose import pose_matrices, prepare
 
-    offsets = upper_offsets(True, session.rig)
+    prepared = prepare(session.rig, session.select)
     for clip in session.clips.values():
         original = Replay(True, session.rig, bytes(session.model), bytes(session.cat))
         hair = KasumiHair(session.model, session.cat, ultimate=True)
         for tick in range(clip.count):
-            worlds = upper_pose(True, offsets, clip.sample(tick))
+            worlds = pose_matrices(prepared, clip.sample(tick))
             compare_frame(original, hair, original.frame(tick, worlds), hair.step(worlds))
 
 
