@@ -326,15 +326,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
                 else:
                     points, normals = zip(*((r[:3], r[3:]) for r in struct.iter_unpack('<6f8x', raw)))
             if chest and obj == chest.obj:
-                source = chest.native
-                pose_writes = source.writes[obj]
-                replay = native.native
-                assert pose_writes.isdisjoint(replay.writes.get(obj, ())), 'Chest and strand write the same vertex component'
-                if cloth_frames and obj in cloth_frames:
-                    assert pose_writes.isdisjoint(cloth_frames[obj][2]), 'Chest and cloth write the same vertex component'
-                changed = {i//32 for i in pose_writes}
-                assert changed.isdisjoint(replay.anchor_sources.get(obj, ())), 'Strand anchor reads a chest vertex'
-                assert changed.isdisjoint(replay.normal_sources.get(obj, ())), 'Strand surface reads a chest vertex'
+                changed = {offset // 32 for offset in chest.native.writes[obj]}
                 raw = chest.stream()
                 points = list(points)
                 for vertex in changed:
@@ -461,6 +453,10 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     if session.chest and tick is not None:
         from check_doa2u_chest import NativeChest
         chest = NativeChest(session)
+    shared_writers = []
+    if chest:
+        engines = [native.native, *(p.actor.native for p in garments), *(submit.native for submit in shared.values())]
+        shared_writers = [NativeChest(session, engine) for engine in engines if chest.obj in engine.buffers]
     cloth_frames = {}
     matrix_error = center_error = 0.
     count = clip.count if tick is None else tick+1
@@ -478,15 +474,19 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         frames = [(garment, garment.step(frame, worlds)[0]) for garment in garments]
         if frame == tick:
             cloth_frames = mesh_buffers(frames)
-            if chest:
-                vertices = {i//32 for i in chest.native.writes[chest.obj]}
-                for piece in garments:
-                    if piece.obj == chest.obj:
-                        assert vertices.isdisjoint(piece.normal_sources), 'Cloth surface reads a chest vertex'
-
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds).get(native.native.head)
         shared_draws = {obj: submit.step(frame, worlds, native.native) for obj, submit in shared.items()}
+        # Preserve each preceding writer's trace, then use the real APV writer on the
+        # same GPU buffer, including the data seen when the next frame starts.
+        for writer in shared_writers:
+            n = writer.native
+            trace = n.writes[writer.obj].copy()
+            n.writes[writer.obj].clear()
+            assert writer.step(worlds) == session.chest.weight(clip, frame)
+            assert n.writes[writer.obj] == chest.native.writes[chest.obj]
+            n.writes[writer.obj] = trace
+
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:

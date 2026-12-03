@@ -159,7 +159,7 @@ class FightingSkin:
                         raise ValueError("Cloth and primary mesh bones do not match")
                     for v, key in cloth.representatives.items():
                         secondary_positions.add(v)
-                        if not session.ultimate and session.chest and session.chest.obj == obj and v in session.chest.shapes:
+                        if session.chest and session.chest.obj == obj and v in session.chest.shapes:
                             # A normal-only update may need this vertex's own deformed position.
                             key = v
                         positions[v] = (0., 0., 0.)
@@ -171,6 +171,15 @@ class FightingSkin:
                         secondary_positions.add(vertex)
                         positions[vertex] = (0., 0., 0.)
                         influences[vertex] = (self.bone('skirt', key), 0, 0, 0)
+                if session.ultimate and index < strand_start and session.chest and obj == session.chest.obj:
+                    hair_surface = self.hair.surfaces.get(obj) if self.hair else None
+                    for vertex in sorted(secondary_positions.intersection(session.chest.shapes)):
+                        if (hair_surface and vertex in hair_surface.destinations) or (cloth and vertex in cloth.rest_normals):
+                            influences[vertex] = (self.bone('chest_surface', obj, vertex, bone), 0, 0, 0)
+                        else:
+                            secondary_positions.remove(vertex)
+                            positions[vertex] = mirror(session.chest.shapes[vertex][0])
+                            influences[vertex] = (rigid, 0, 0, 0)
             yield obj, mesh, positions, normals, influences, weights, secondary_positions
 
         for (a,b), (obj, samples, targets) in self.joints.items():
@@ -222,7 +231,7 @@ class FightingSkin:
                     for side in (1, 2):
                         deltas = []
                         for vertex in vertices:
-                            forms = chest.shapes.get(vertex) if self.session.ultimate or vertex not in secondary_positions else None
+                            forms = chest.shapes.get(vertex) if vertex not in secondary_positions else None
                             delta = tuple(b-a for a,b in zip(forms[0], forms[side])) if forms else (0., 0., 0.)
                             deltas.append(mirror(delta))
                         targets.append(dict(POSITION=doc.accessor(deltas, 'VEC3', target=34962, bounds=True)))
@@ -269,10 +278,14 @@ class FightingSkin:
                     partial = (hair_worlds(self.prepared, motion, world_count, body_objects=self.session.body_strands) if self.session.ultimate
                                else doa3_hair_worlds(self.session.rig, self.offsets, motion, world_count))
                     if self.hair:
+                        if self.session.ultimate:
+                            self.hair.update_anchors(self.session.chest, clip, i)
                         self.hair.step(partial, emit_vertices=False)
                     for cloth in self.cloths.values():
                         cloth.step(partial)
                 if self.hair:
+                    if self.session.ultimate:
+                        self.hair.update_anchors(self.session.chest, clip, tick)
                     points = self.hair.step(worlds)
                 for cloth in self.cloths.values():
                     cloth.step(worlds)
@@ -288,7 +301,7 @@ class FightingSkin:
         chest = self.session.chest
 
         def rest_position(obj, vertex, rest):
-            if not self.session.ultimate and chest and obj == chest.obj and vertex in chest.shapes:
+            if chest and obj == chest.obj and vertex in chest.shapes:
                 neutral, positive, negative = chest.shapes[vertex]
                 side = positive if chest_weight >= 0. else negative
                 return tuple(a + abs(chest_weight)*(b-a) for a, b in zip(neutral, side))
@@ -310,6 +323,12 @@ class FightingSkin:
                 bone, offset = self.accessories[a]
                 matrix = worlds[bone].copy()
                 matrix[12:15] = xyz(matrix, offset, True)
+            elif kind == 'chest_surface':
+                vertex, bone = rest
+                surface = garments.get(a)
+                normal = surface[1][vertex] if surface and vertex in surface[1] else hair_normals[a][vertex]
+                matrix = normal_frame(worlds[bone], normal)
+                matrix[12:15] = xyz(worlds[bone], rest_position(a, vertex, None), True)
             elif kind == 'cloth':
                 vertex, = rest
                 cloth = self.cloths[a]

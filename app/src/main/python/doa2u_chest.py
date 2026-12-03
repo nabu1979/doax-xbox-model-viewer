@@ -77,12 +77,15 @@ class Disc2Chest:
             self.history.append(next(self.steps))
         return self.history[tick]
 
-    def bake(self, model, weight):
-        magnitude = abs(weight)
-        neutral = f32(1. - magnitude)
+    @staticmethod
+    def position(forms, weight):
+        amount = abs(weight)
+        remaining = f32(1. - amount)
         side = 1 if weight >= 0. else 2
+        return tuple(f32(f32(b*amount) + f32(a*remaining)) for a,b in zip(forms[0], forms[side]))
+
+    def bake(self, model, weight):
         out = bytearray(model)
         for vertex, forms in self.shapes.items():
-            point = [f32(f32(b*magnitude) + f32(a*neutral)) for a,b in zip(forms[0], forms[side])]
-            struct.pack_into('<3f', out, self.start+32*vertex, *point)
+            struct.pack_into('<3f', out, self.start+32*vertex, *self.position(forms, weight))
         return out

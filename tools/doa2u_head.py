@@ -248,7 +248,7 @@ def uses_split_wrists(companion):
     return (4,28) in pairs or (10,29) in pairs
 
 
-def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", select=5, skirt=True, body_objects=()):
+def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", select=5, skirt=True, body_objects=(), chest=None):
     if not 0 <= tick < clip.count:
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
     prepared = prepare(exe, select)
@@ -263,6 +263,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
             sample = clip.sample(frame)
             partial = hair_worlds(prepared, sample, count, body_objects=body_objects)
             if actor:
+                actor.update_anchors(chest, clip, frame)
                 actor.step(partial, emit_vertices=False)
             for cloth in cloths:
                 cloth.step(partial)
@@ -270,16 +271,23 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
         cloth.step(worlds)
         model = cloth.bake(model, worlds)
     if actor:
+        actor.update_anchors(chest, clip, tick)
         heads = actor.step(worlds)
         hair_object = actor.head
         for obj, points in heads.items():
             positions[obj] = {v: mirror(point) for v, point in points.items()}
             if obj in actor.surfaces:
                 normals[obj] = {v: mirror(n) for v, n in actor.surfaces[obj].normals(points).items()}
+    if chest:
+        # Disc 2 dispatches APV after its strand and cloth updates for the primary body draw.
+        model = chest.bake(model, chest.weight(clip, tick))
+        if chest.obj in positions:
+            for vertex in chest.shapes:
+                positions[chest.obj].pop(vertex, None)
     strand_layers = []
     if actor:
         matrices = actor.rigid_matrices(worlds)
-        strand_layers = [(obj, parent, root, matrices.get(index))
+        strand_layers = [(obj, parent, actor.draw_offsets.get(obj, root), matrices.get(index))
                          for index, (parent, obj, root) in enumerate(actor.direct_parts)]
     return full_body_glb(model, companion, exe, worlds, hair_positions=positions.get(hair_object),
                          hair_normals=normals.get(hair_object), hair_object=hair_object,

@@ -8,16 +8,17 @@ from unicorn.x86_const import UC_X86_REG_EDI
 
 
 class NativeChest:
-    def __init__(self, session):
-        n = self.native = Replay(True, session.rig, bytes(session.model), bytes(session.cat), register_hair=False)
+    def __init__(self, session, replay=None):
+        n = self.native = replay or Replay(True, session.rig, bytes(session.model), bytes(session.cat), register_hair=False)
         n.call(0x283730)
         n.call(0x2841a0)
         begin, end = struct.unpack_from('<2I', session.cat, 12)
-        apv = 0x1e00000
+        apv = 0x1350000
         n.cpu.mem_write(apv, bytes(session.cat[begin:end]))
         descriptor = apv + n.read(apv+8+4*4)
         self.obj = n.read(descriptor+4) & 255
-        n.install_buffer(bytes(session.model), self.obj)
+        if self.obj not in n.buffers:
+            n.install_buffer(bytes(session.model), self.obj)
         n.write(0xeb34a0+4*self.obj, n.read(n.objects+4*self.obj))
         n.call(0x60360, 0, apv, apv)
         self.state = 0x852d18

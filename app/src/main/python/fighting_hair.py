@@ -181,6 +181,7 @@ class Strand:
     surfaces: dict
     parent: int
     mode: int = 1
+    anchor_source: tuple | None = None
 
     @property
     def draw_objects(self):
@@ -291,7 +292,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                     surfaces[oid] = Disc3Surface.read(data, relation, model, stream, size, solo_scratch=True)
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_objects, surfaces, parent, mode)
+        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_objects, surfaces, parent, mode, (source, anchor_offset//32) if anchor is not None else None)
     raise ValueError('Missing end of secondary directory')
 
 
@@ -497,6 +498,21 @@ class KasumiHair:
         self.world_count = 1 + max({s.parent for s in self.strands} | {k for k in contact_bones if k < 128} | parents)
         self.surfaces = {oid: surface for s in self.strands for oid,surface in s.surfaces.items()}
         self.links = [None]*len(self.strands)
+        self.attached = [(s, s.root) for s in self.strands if s.anchor_source is not None]
+
+    def update_anchors(self, chest, clip, tick):
+        if not chest:
+            return
+        for strand, rest in self.attached:
+            obj, vertex = strand.anchor_source
+            if obj != chest.obj or vertex not in chest.shapes:
+                continue
+            # Disc 2 simulates strands before writing this frame's APV.
+            strand.root = chest.position(chest.shapes[vertex], chest.weight(clip, tick-1)) if tick else rest
+            if strand.separate_draw:
+                for oid in strand.draw_objects:
+                    self.draw_offsets[oid] = strand.root
+
 
     def step(self, worlds, *, emit_vertices=True):
         worlds = worlds[:self.world_count]
