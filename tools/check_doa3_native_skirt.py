@@ -30,7 +30,8 @@ class Disc3Cloth:
             at = skirt_record(data, parent, obj)
         else:
             kind, at = struct.unpack_from('<2I', data, entry*8)
-            assert kind == 2 and data[at:at+5] == bytes((1, 1, parent, 0, obj))
+            assert kind == 2 and tuple(data[at:at+2]) in ((1, 1), (0, 2), (1, 2))
+            assert data[at+2:at+5] == bytes((parent, 0, obj))
         self.record_offset = at
         self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
         header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
@@ -101,7 +102,7 @@ class Disc3Cloth:
 
     @classmethod
     def for_mesh(cls, session, parent, obj):
-        opened = [entry for entry, bone, oid in Disc3Skirt.open_panels.get(session.stem, ())
+        opened = [entry for entry, bone, oid in Disc3Skirt.open_panels.get(session.stem, ()) + Disc3Skirt.axis_panels.get(session.stem, ())
                   if (bone, oid) == (parent, obj)]
         pieces = []
         has_closed = (parent, obj) in Disc3Skirt.panels.get(session.stem, ())

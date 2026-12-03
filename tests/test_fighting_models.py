@@ -250,6 +250,20 @@ class KasumiAssemblyTest(unittest.TestCase):
             self.assertGreater(first[1], 0.)
             self.assertEqual(first[1], last[1])
 
+    def test_disc3_cloth_axis_selects_the_radial_plane(self):
+        from doa3_cloth import Disc3Skirt
+
+        cloth = object.__new__(Disc3Skirt)
+        cloth.radial_axis = 1
+        bias = cloth.column_bias(-1, (0., 1., 0.), .25, .5)
+        self.assertAlmostEqual(bias[0], 0., places=4)
+        self.assertAlmostEqual(bias[1], .25, places=5)
+        self.assertEqual(bias[2], -.5)
+        cloth.radial_axis = 2
+        bias = cloth.column_bias(-1, (0., 0., 1.), .25, .5)
+        self.assertAlmostEqual(bias[2], .25, places=5)
+        self.assertEqual(bias[1], -.5)
+
     def test_disc3_tapered_capsule_projects_points_and_cloth_edges(self):
         from doa3_cloth import project_tapered_capsule
         from fighting_hair import project_contact

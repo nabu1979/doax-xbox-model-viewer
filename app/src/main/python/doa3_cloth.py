@@ -140,6 +140,11 @@ class Disc3Skirt(PelvisCloth):
         "kas16": ((0, 1),),
     }
 
+    axis_panels = {
+        "gok03": ((17, 0, 0),),
+        "sam00": ((6, 0, 0),),
+        "tin00": ((33, 0, 1), (36, 7, 14), (37, 13, 28)),
+    }
     open_panels = {
         "aya00": ((0, 2, 3),),
         "aya01": ((0, 2, 3),),
@@ -196,18 +201,21 @@ class Disc3Skirt(PelvisCloth):
 
     @classmethod
     def panel_meshes(cls, stem):
-        return set(cls.panels.get(stem, ())) | {(parent, obj) for _, parent, obj in cls.open_panels.get(stem, ())}
+        records = cls.open_panels.get(stem, ()) + cls.axis_panels.get(stem, ())
+        return set(cls.panels.get(stem, ())) | {(parent, obj) for _, parent, obj in records}
 
-    @staticmethod
-    def column_bias(angle, root, radial, vertical):
+    def column_bias(self, angle, root, radial, vertical):
         if angle == -1:
-            angle = int(math.atan2(root[2], root[0])*f32(65536/math.tau))
+            angle = int(math.atan2(root[self.radial_axis], root[0])*f32(65536/math.tau))
         else:
             angle += 16384
         theta = angle*f32(math.tau/65536)
-        return f32(math.cos(theta)*radial), -vertical, f32(math.sin(theta)*radial)
+        x, lateral = f32(math.cos(theta)*radial), f32(math.sin(theta)*radial)
+        return (x, lateral, -vertical) if self.radial_axis == 1 else (x, -vertical, lateral)
 
     def __init__(self, model, section, pos):
+        # CAT axis 2 spreads the cloth in XY and applies its axial bias along Z.
+        self.radial_axis = 1 if section[pos+1] == 2 else 2
         super().__init__(model, section, pos)
         project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
