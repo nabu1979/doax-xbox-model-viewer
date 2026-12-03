@@ -80,8 +80,13 @@ def rigid_strand_matrices(head, inverse, strand, links):
     position = move(head, strand.root)[12:15]
     for _, direction, _, _ in links:
         x, y, z = bone_transform(inverse, direction, False, True)
-        matrix = rotate(head, 0, 32768 + strand_angle(z, y))
-        matrix = rotate(matrix, 2, strand_angle(x, ultimate_length((0., y, z))))
+        if strand.mode == 3:
+            # The shin ornaments use the Y and Z rotations in the Disc 2 mode-3 draw.
+            matrix = rotate(head, 1, strand_angle(x, z) - 16384)
+            matrix = rotate(matrix, 2, strand_angle(y, ultimate_length((x, 0., z))) + 16384)
+        else:
+            matrix = rotate(head, 0, 32768 + strand_angle(z, y))
+            matrix = rotate(matrix, 2, strand_angle(x, ultimate_length((0., y, z))))
         matrix[12:15] = position
         yield matrix
         position = move(matrix, (0., -strand.length, 0.))[12:15]

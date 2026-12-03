@@ -180,6 +180,7 @@ class Strand:
     rigid_objects: tuple
     surfaces: dict
     parent: int
+    mode: int = 1
 
     @property
     def draw_objects(self):
@@ -231,7 +232,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             if anchor_offset//32 >= vertices or stream+32*vertices > len(model):
                 raise ValueError('Invalid strand anchor vertex')
             anchor = struct.unpack_from('<3f', model, stream+anchor_offset)
-        if not 1 <= count <= 16 or not 0 <= parent < 17 or mode != 1 or (not fixed_root and anchor is None):
+        if not 1 <= count <= 16 or not 0 <= parent < 17 or mode not in (1, 3) or (not fixed_root and anchor is None):
             raise ValueError('Unsupported strand binding')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
@@ -290,7 +291,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                     surfaces[oid] = Disc3Surface.read(data, relation, model, stream, size, solo_scratch=True)
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_objects, surfaces, parent)
+        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_objects, surfaces, parent, mode)
     raise ValueError('Missing end of secondary directory')
 
 

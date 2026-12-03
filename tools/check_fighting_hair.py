@@ -84,7 +84,7 @@ class Replay:
                 assert remainder == 0 and obj in self.buffers
                 self.direct_draws.append((obj, struct.unpack('<16f', machine.mem_read(0xea6080, 64))))
             cpu.mem_write(0x288aa0, bytes((0xc3,)))
-            for site in (0x50362, 0x50925):
+            for site in (0x50362, 0x504cc, 0x50925):
                 cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=site, end=site)
         else:
             def capture_draw(machine, address, size, user):
