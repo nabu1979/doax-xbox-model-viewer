@@ -94,7 +94,8 @@ class FightingSkin:
         if session.ultimate:
             primary = primary_body_draws(model, cat, rig, self.joints)
             attachments = ((1, bone, obj) for obj, (bone, _) in self.attachment_records)
-            draws = chain(primary, attachments)
+            strands = ((1, 1, obj) for obj in (self.hair.draw_offsets if self.hair else ()))
+            draws = chain(primary, strands, attachments)
         else:
             draws = ((1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:

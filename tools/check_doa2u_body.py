@@ -279,6 +279,9 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
             matrices = palette_matrices(palette_operations(rig.data[at:at+16]), offsets,worlds)
             expected[obj] = [(apply(matrices,w,v,True),apply(matrices,w,n,False))
                              for w,v,n in zip(mesh.weights,mesh.positions,mesh.normals,strict=True)]
+    replay = native.native
+    strand_draws = [(obj, matrix, bytes(replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])))
+                    for obj, matrix in replay.direct_matrices.items()]
     accessories = retail_accessories(native, worlds)
     for (a,b),(obj,samples,targets) in native.records.items():
         relative = multiply(worlds[b],inverse_affine(worlds[a]))
@@ -292,7 +295,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
         assert len(expected) == 31  # Original primary and joint meshes.
     # Keep each submission. Lei Fang 24 queues the same translucent OBJ twice.
     by_object = {obj: [rows] for obj, rows in expected.items()}
-    for obj, matrix, raw in accessories:
+    for obj, matrix, raw in strand_draws + accessories:
         assert obj not in expected
         by_object.setdefault(obj, []).append([rigid(row[:3], row[3:], matrix)
                                              for row in struct.iter_unpack('<6f8x', raw)])
@@ -383,7 +386,7 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         if garment:
             cloth_frame = (garment.obj, garment.step(frame, worlds)[0])
         if tick is not None and session.has_hair:
-            head = native.native.frame(frame,worlds)[native.native.head]
+            head = native.native.frame(frame,worlds).get(native.native.head)
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:

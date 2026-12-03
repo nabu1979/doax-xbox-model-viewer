@@ -58,7 +58,7 @@ class Replay:
         self.write(self.game.inverses, self.inverses)
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
-        self.next_buffer = 0x1580000
+        self.next_buffer = 0x3000000
         self.direct_matrices = {}
         self.normal_targets = {}
         self.vertex_counts = {}
@@ -72,7 +72,16 @@ class Replay:
         assert len(data) <= self.records-self.section
         cpu.mem_write(self.section, data)
         self.chains = []
-        if not ultimate:
+        if ultimate:
+            # Observe the CAT -1 draw at its call site, independently of later
+            # type-3 submissions which can reuse the same object and renderer.
+            def capture_layer(machine, address, size, user):
+                obj, remainder = divmod(machine.reg_read(UC_X86_REG_ECX)-0x1b00000, 256)
+                assert remainder == 0 and obj in self.buffers and obj not in self.direct_matrices
+                self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xea6080, 64))
+            cpu.mem_write(0x288aa0, bytes((0xc3,)))
+            cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=0x50925, end=0x50925)
+        else:
             def capture_draw(machine, address, size, user):
                 obj = (machine.reg_read(UC_X86_REG_EAX)-0x1b00000)//256
                 self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xa49220,64))
@@ -116,7 +125,7 @@ class Replay:
         # head vertices also need their last page covered by the write trace.
         span = max(0x40000, (32*count + 0x1fff) & ~0xfff)
         self.next_buffer = buffer + span
-        assert self.next_buffer <= self.worlds, 'Vertex buffers overlap the retail matrix fixtures'
+        self.cpu.mem_map(buffer, span)
         self.write(self.objects+4*oid, actor_obj)
         self.write(actor_obj+(36 if self.ultimate else 20), buffer)
         self.cpu.mem_write(buffer, model[start:start+32*count])
@@ -156,7 +165,7 @@ class Replay:
                 oid = selector
                 assert oid < struct.unpack_from('<I', model, 24)[0]
             else:
-                assert selector == 0xfffe or (not self.ultimate and selector == 0xffff and not sibling)
+                assert selector == 0xfffe or (selector == 0xffff and (self.ultimate or not sibling))
             if block == src+0x4c and selector == 0xfffe:
                 if self.head is not None:
                     assert oid == self.head

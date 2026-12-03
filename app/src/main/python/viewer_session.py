@@ -63,6 +63,7 @@ DOA2U_HAIR_MODELS = {
     "ein": range(7), "hika": (*range(9), 10, 11, 12, 13),
     "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
     "leifan": (3, 20, 21, 22, 24, 27, 28, 29, *range(31, 47)), "tina": (*range(11), *range(12, 17)),
+    "zack": (1, 5),
 }
 DOA3_HAIR_MODELS = {
     "ayane": range(5), "brad": range(5), "christie": range(5), "ein": range(3), "hayate": range(4), "hika": range(4),

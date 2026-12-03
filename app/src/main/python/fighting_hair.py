@@ -180,7 +180,9 @@ def read_head_strands(model, cat, ultimate):
                           and not (positions or destinations or sibling))
             if rigid_draw:
                 oid = selector
-            direct = not ultimate and selector == 0xffff and block == p+76 and not sibling
+            direct = selector == 0xffff and (ultimate or (block == p+76 and not sibling))
+            if block == sibling and direct != separate_draw:
+                raise ValueError("Mixed coordinate spaces in a paired strand")
             if ((selector != 0xfffe and not direct and not rigid_draw) or oid >= struct.unpack_from('<I', model, 24)[0]
                     or oid in copies):
                 raise ValueError('Unexpected hair mesh selector')
@@ -352,7 +354,8 @@ class KasumiHair:
         self.head = next((s.head for s in self.strands if not s.separate_draw), self.strands[0].head)
         if any(strand.head != self.head for strand in self.strands if not strand.separate_draw):
             raise ValueError('Inconsistent primary hair target')
-        self.draw_offsets = {strand.head: strand.root for strand in self.strands if strand.separate_draw}
+        self.draw_offsets = {obj: strand.root for strand in self.strands if strand.separate_draw
+                             for obj in strand.copies}
         self.rigid_draws = {s.head: i for i,s in enumerate(self.strands) if s.rigid_draw}
         self.targets = {oid for strand in self.strands for oid in strand.copies}
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
