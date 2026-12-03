@@ -110,6 +110,7 @@ internal fun <T> chooseFavorite(
         pairs?.visibility = if (checked) View.GONE else View.VISIBLE
         adapter.update()
     }
+    pairs?.setOnCheckedChangeListener { _, _ -> adapter.update() }
     only.setOnCheckedChangeListener { _, _ -> adapter.update() }
     query.addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
