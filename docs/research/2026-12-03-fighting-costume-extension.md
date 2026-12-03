@@ -81,6 +81,20 @@ python tools/check_fighting_playback.py DOA3.iso leifang.glb --character leifan 
 python tools/check_doa3_costume_seams.py DOA3.iso leifang.glb --character leifan --costume 0 --motion 12 --tick 17
 ```
 
+### 元ISOと検証用ディスクの比較
+
+CPU版Colabで元ISOを読み取り専用で開き、アプリと同じ処理で、DOA2Uの11人・19通り、DOA3の12人・21通りをすべて選択した。各衣装でモーション000から012に切り替え、18フレーム目の再生用スキンと静止GLBを比較した。全40通りで合格した。さらにGLBのノード、メッシュ、材質、テクスチャ、頂点属性と索引、PNGの展開画素を衣装別にハッシュ化した。元ISOから得た全40件の照合記録は、必要な資産だけを収めた検証用ディスクからの記録と完全に一致した。[全衣装の照合コマンド](../../tools/check_fighting_catalog.py)
+
+同じ環境で比較する場合は、次のように記録を作る。JSONのキーは人物名と衣装IDで、各項目にSHA-256、三角形数、埋め込み画像数が入る。
+
+```sh
+python tools/check_fighting_catalog.py DOA3.iso > original.json
+python tools/check_fighting_catalog.py DOA3-test.iso > test-disc.json
+diff -u original.json test-disc.json
+```
+
+DOAX北米版の元ISOでは、ヒトミの衣装194・モーション061を画面の279フレーム目で保存した。Androidで以前に保存した同じ姿勢と、頂点位置・法線・UV・索引のデータ、ノード、メッシュ、材質、テクスチャと画像の展開画素が一致した。アクセサーのJSONに記録された最大値には差があった。どちらのファイルも、その記録値と格納データから再計算した最大値の差は5.56×10⁻⁸未満だった。元ISOから再生用スキンを同じ姿勢にしたときの最大差は頂点位置1.49×10⁻⁷未満、法線5.14×10⁻⁸未満。[ヒトミのAndroid保存手順](2026-12-03-fighting-playback.md)
+
 ## 対応範囲と残作業
 
 | 作品 | 現在選べる衣装 | 残る衣装や人物 |
