@@ -11,6 +11,12 @@
 
 タッグ単体は相方名で検索できます。「相方と同時開始する単体のみ」を選ぶと、原作で同時に始まる本人と相方のモーション番号を確認できます。連結は人物の行動データで順序と開始フレームが分かるものを選べます。「切替先の先頭まで」と表示する項目は、行動の終わりに次のモーションを選んだ瞬間までを再生します。どちらも表示中のフレームをテクスチャ付きの静止GLBに保存できます。[モーションの対応範囲とAndroidでの確認](docs/research/2026-12-03-fighting-shared-motions.md)
 
+**[0.4.19-preview APKをダウンロード（arm64・29.8 MB）](https://drive.google.com/file/d/1gD7x4AGCBiv02diwvfqCEBTJ8Mvb1fSt/view?usp=drivesdk)**
+
+DOAXの髪と水着の結びひも、DOA2U・DOA3の胸の揺れの対応を追加しました。DOA3はあやね2着とレイファン4着で、スカートの表地と裏地を正しく描き分けます。[揺れ・髪・水着の検証結果](docs/research/2026-12-04-0845-physics.md)・[スカートの修正](docs/research/2026-12-04-doa3-skirt-lining.md)・[ビルドのソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/67253f564170efb36caa3b9d60a27eadd2bb715d)
+
+APKのSHA-256は `2b86d6f6f668572cd7ddb22ffae7c389d74f88726f8931d191da56a015678719` です。
+
 **[0.4.18-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/12zbszSxPH95mLcvrkhBaMXKdsLpdQa-V/view?usp=drivesdk)**
 
 3作品共通の専用再生エンジンを搭載しました。モーションを初めて選ぶと端末内で髪・衣装を含む姿勢を準備し、再生中はAndroidからFilamentへ直接渡します。DOA3のかすみは5着それぞれで3種類の髪型を選べます。胸の揺れと停止GLBを検証したDOA2Uの94モデル・DOA3の22モデルを含みます。[再生・保存の検証結果](docs/research/2026-12-04-motion-engine.md)・[衣装と髪型の対応](docs/research/2026-12-03-fighting-wardrobes.md#doa3日本版31の衣装と髪型)
