@@ -60,7 +60,7 @@ def check_hair(session):
     if session.ultimate:
         prepared = prepare(session.rig, session.select)
     else:
-        offsets = upper_offsets(False, session.rig, 17)
+        offsets = upper_offsets(False, session.rig, 17, session.select)
     for clip in session.clips.values():
         original = Replay(session.ultimate, session.rig, bytes(session.model), bytes(session.cat))
         hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate)

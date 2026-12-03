@@ -16,9 +16,9 @@ from viewer_session import open_session
 
 
 def check(session, slot, tick, glb):
-    assert not session.ultimate and session.fighter == 'kasumi'
+    assert not session.ultimate and session.has_hair
     native = Replay(False, session.rig, session.model, session.cat)
-    offsets = upper_offsets(False, session.rig, 17)
+    offsets = upper_offsets(False, session.rig, 17, session.select)
     for frame in range(tick+1):
         native.frame(frame, pose_matrices(session.rig, offsets, session.clips[slot].sample(frame)))
     cpu = native.cpu

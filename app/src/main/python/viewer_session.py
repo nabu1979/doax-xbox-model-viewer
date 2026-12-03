@@ -138,7 +138,7 @@ class FightingPose:
             supported.update(brad=(19, "sui", "ブラッド・ウォン"), christie=(20, "gok", "クリスティ"))
         self.select, prefix, _ = supported[fighter]
         self.fighter = fighter
-        self.has_hair = fighter == "kasumi"
+
         self.rig = Rig(disc.read(*disc.root[executable]))
         paths = {name: (offset, size) for name, offset, size in disc.files()}
         def archive(path):
@@ -213,6 +213,10 @@ class FightingPose:
             self.cat = normalize_companion(read(dvd, chosen['cat'], self.stem + '.cat'))
             archives = {'loadfile.afs': dvd}
             mot_archive = dvd
+        self.has_hair = (fighter == 'kasumi' or
+                         (not self.ultimate and fighter == 'tina' and self.outfit in (0,1,2)) or
+                         (not self.ultimate and fighter == 'hitomi' and self.outfit in (2,4,5,9,10,11)) or
+                         (self.ultimate and fighter == 'leifan' and self.outfit in (3,44,45,46)))
         banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
         pairs = {a.name.lower()[:-4] for _,entries in archives.values() for a,b in zip(entries, entries[1:])
                  if a.size >= 40 and b.size >= 20 and a.name.lower().endswith('.xpr')
@@ -249,7 +253,7 @@ class FightingPose:
             blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
         else:
             pose = clip.sample(tick)
-            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False, all_objects=True) if self.has_hair else None
+            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False, all_objects=True, select=self.select) if self.has_hair else None
             blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose, hair_objects=hair)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob

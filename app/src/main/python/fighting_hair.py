@@ -163,7 +163,7 @@ def read_head_strands(model, cat, ultimate):
             selector, oid = struct.unpack_from('<2H', data, resource)
             direct = not ultimate and selector == 0xffff and block == p+76 and not sibling
             if ((selector != 0xfffe and not direct) or oid >= struct.unpack_from('<I', model, 24)[0]
-                    or oid in copies or (not ultimate and block == p+76 and not direct and oid != 5)):
+                    or oid in copies):
                 raise ValueError('Unexpected hair mesh selector')
             if block == p+76:
                 head = oid
@@ -316,8 +316,8 @@ class KasumiHair:
     def __init__(self, model, cat, *, ultimate):
         self.ultimate = ultimate
         self.strands = list(read_head_strands(model, cat, ultimate))
-        if len(self.strands) not in ((1, 6, 8, 13) if ultimate else (9, 11, 16)):
-            raise ValueError('Unsupported Kasumi head chain count')
+        if not self.strands:
+            raise ValueError('Missing head chain')
         self.head = self.strands[0].head
         if any(strand.head != self.head for strand in self.strands if not strand.separate_draw):
             raise ValueError('Inconsistent primary hair target')
@@ -345,8 +345,8 @@ class KasumiHair:
         return positions
 
 
-def upper_offsets(ultimate, rig, count=2):
-    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
+def upper_offsets(ultimate, rig, count=2, select=5):
+    table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + select*4))
     return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in range(count)]
 
 
@@ -373,16 +373,16 @@ def doa3_hair_worlds(rig, offsets, pose, world_count):
     return pose_matrices(rig, offsets, pose)
 
 
-def sample_hair(model, cat, rig, clip, tick, *, ultimate, all_objects=False):
+def sample_hair(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5):
     """Replay through tick and return the primary head or every target object in glTF space."""
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
     actor = KasumiHair(model, cat, ultimate=ultimate)
     if ultimate:
         from doa2u_pose import hair_worlds, prepare
-        prepared = prepare(rig, 5)
+        prepared = prepare(rig, select)
     else:
-        offsets = upper_offsets(False, rig, 17 if actor.world_count > 2 else 2)
+        offsets = upper_offsets(False, rig, 17 if actor.world_count > 2 else 2, select)
     for frame in range(tick+1):
         pose = clip.sample(frame)
         worlds = hair_worlds(prepared, pose, actor.world_count) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
