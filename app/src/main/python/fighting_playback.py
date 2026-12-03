@@ -4,6 +4,7 @@ import struct
 from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
+from doa3_skirt import SkirtContact
 from doa3_neck import bend_vertices, joint_records, seam_vertices
 from doa3_object import hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
@@ -44,6 +45,7 @@ class FightingSkin:
         self.hair_slot = None
         self.hair_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
+        self.skirt = None
         self.seams = {}
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
@@ -53,6 +55,8 @@ class FightingSkin:
             self.offsets = self.prepared[0]
         else:
             self.draws = rigid_draws(session.cat)
+            if session.select == 5 and session.stem.lower() == 'kas08':
+                self.skirt = SkirtContact(session.model, session.cat, self.draws, read_object)
             if self.hair:
                 self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))
@@ -103,6 +107,10 @@ class FightingSkin:
                             for vertex in ring:
                                 positions[vertex] = (0., 0., 0.)
                                 influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
+                if self.skirt and obj == self.skirt.obj:
+                    for vertex, key in self.skirt.copies.items():
+                        positions[vertex] = (0., 0., 0.)
+                        influences[vertex] = (self.bone('skirt', key), 0, 0, 0)
             yield obj, mesh, positions, normals, influences, weights
 
         for (a,b), (obj, samples, targets) in self.joints.items():
@@ -184,12 +192,16 @@ class FightingSkin:
         return self.frames[slot,tick]
 
     def packet(self, worlds, points):
+        skirt = self.skirt.points(worlds) if self.skirt else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)
         for key, j in self.bones.items():
             kind, a, *rest = key
             if kind == 'world':
                 matrix = worlds[a]
+            elif kind == 'skirt':
+                matrix = worlds[self.skirt.parent].copy()
+                matrix[12:15] = xyz(matrix, skirt[a], True)
             elif kind == 'palette':
                 matrix, = palette_matrices([(a,rest[0])], self.offsets, worlds)
             elif kind == 'bend':

@@ -9,6 +9,8 @@ from exporter import Document, add_materials, emit_mesh, pack
 from model_format import DiffuseMaterial, Mesh, ReflectionTexture
 from disc import Disc
 from fighting_hair import read_head_strands, sample_hair
+from doa3_skirt import SkirtContact
+from playback import mirror
 from rig import Rig
 from doa3_motion import opening_motion, pose_matrices, read_clip
 from doa3_neck import (neck_record, neutral_neck, joint_records, bind_matrices, bend_joint,
@@ -329,6 +331,11 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     if wrists and pose is None:
         raise ValueError("A motion sample is required for DOA3 wrist twists")
     worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=wrists)
+    if select == 5 and stem.lower() == 'kas08':
+        skirt = SkirtContact(model, companion, parts, read_object)
+        points = skirt.points(worlds)
+        hair_objects = dict(hair_objects)
+        hair_objects[skirt.obj] = {v: mirror(points[key]) for v,key in skirt.copies.items()}
     doc = Document()
     del doc.json['skins']
     materials = {}
