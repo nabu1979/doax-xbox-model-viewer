@@ -57,4 +57,6 @@ DOAXの保存GLBはホストから出力した同じ姿勢と位置・法線・U
 
 `io.github.doaxviewer`、`versionCode 23`、arm64-v8a。サイズは29,801,946バイト。SHA-256は `5e5138c1e1af5aac7a67d053d70969c80bc52f002493cb43a5e2f1fe4cb64be5`。0.4.16-previewと同じ署名鍵によるAPK署名v2を確認した。2つのABIのビルドで、組み込んだPythonの内容をGitのソースと照合した。APKにネットワーク権限はなく、ISO・XBE・ゲームのモデル・モーション・テクスチャは含まない。[ビルドしたコミット](https://github.com/nabu1979/doax-xbox-model-viewer/commit/312d8495e49254770212e6e7caa25765c3b69332)
 
+Android 11（API 30）のarm64命令変換対応エミュレーターで、配布ファイルをインストールし、端末内にあるAPKのSHA-256、パッケージのABI（arm64-v8a）、バージョン23を再確認した。ViewerActivityの起動と前面表示を確認した。Pixel 10a実機でのこの版の起動は未確認。
+
 Driveの保存先からAPKを取得できること、および保存先のバイト数とSHA-256がビルド時と一致することを確認した。[Pixel 10a向けAPKをダウンロード](https://drive.google.com/file/d/1yVQjwSiVIxoJkJUL4Pq5F5s5PqFVyTvO/view)

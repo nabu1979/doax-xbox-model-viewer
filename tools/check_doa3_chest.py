@@ -13,9 +13,9 @@ from viewer_session import open_session
 class NativeChest:
     actor = 0x1e00000
 
-    def __init__(self, session):
+    def __init__(self, session, replay=None):
         model, cat = bytes(session.model), bytes(session.cat)
-        n = self.native = Replay(False, session.rig, model, cat, register_hair=False)
+        n = self.native = replay or Replay(False, session.rig, model, cat, register_hair=False)
         main, strands, begin, end = struct.unpack_from('<4I', cat, 4)
         registry, lnk = 0x1e01000, 0x1e30000
         assert cat[begin:begin+8] == b'LNK\x000100'
@@ -26,7 +26,8 @@ class NativeChest:
         n.cpu.reg_write(UC_X86_REG_EDX, registry)
         n.call(0x49410, 0)
         self.obj = n.cpu.mem_read(0x58428c, 1)[0]
-        n.install_buffer(model, self.obj)
+        if self.obj not in n.buffers:
+            n.install_buffer(model, self.obj)
         n.write(0x59c670+4*self.obj, n.read(n.objects+4*self.obj))
         n.write(self.actor+0x1c, lnk+n.read(lnk+16))
         n.write(self.actor+0xb4, lnk+n.read(lnk+20))
@@ -34,6 +35,12 @@ class NativeChest:
         n.write(0xa49264, 0x1960000)
         n.cpu.mem_write(0x5a0cd4, bytes([1]))
         self.steps = 0
+
+    @classmethod
+    def on_mesh(cls, session, replay):
+        if session.chest and replay and session.chest.obj in replay.buffers:
+            return cls(session, replay)
+        return None
 
     def step(self, torso):
         n = self.native
@@ -50,6 +57,49 @@ class NativeChest:
     def stream(self):
         n = self.native
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+
+
+def rendered_stream(session, slot, tick):
+    """Replay LNK, attached strands and fabric in their 3.1 draw order."""
+    from check_doa3_native_skirt import Disc3Cloth, SharedClothBuffer, combined_buffer
+    from doa3_cloth import Disc3Skirt
+
+    chest = NativeChest(session)
+    obj = chest.obj
+    strands = None
+    if session.has_hair:
+        replay = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
+        if obj in replay.embedded_parents or obj in replay.anchor_sources:
+            strands = replay
+    garments = [piece for parent, mesh in Disc3Skirt.panel_meshes(session.stem) if mesh == obj
+                for piece in Disc3Cloth.for_mesh(session, parent, mesh)]
+    shared = None
+    if any(piece.shared_normals or piece.separate for piece in garments):
+        shared = SharedClothBuffer(session, garments)
+    engines = [strands, *(piece.native for piece in garments), shared.native if shared else None]
+    writers = [chest, *(writer for engine in engines if (writer := NativeChest.on_mesh(session, engine)))]
+    clip = session.clips[slot]
+    offsets = upper_offsets(False, session.rig, 17, session.select)
+    wrists = bool(strands and strands.pose_bones & {19, 20})
+    for frame in range(tick + 1):
+        worlds = pose_matrices(session.rig, offsets, clip.sample(frame), wrists=wrists)
+        for writer in writers:
+            assert writer.step(worlds[0]) == session.chest.weight(clip, frame)
+        if strands:
+            strands.frame(frame, worlds)
+        frames = [(piece, piece.step(frame, worlds)) for piece in garments]
+        shared_raw = shared.step(frame, worlds, frames, strands) if shared else None
+
+    raw = chest.stream()
+    later = set().union(*(piece.native.writes[obj] for piece in garments))
+    if strands:
+        later.update(strands.writes[obj])
+        raw = bytes(strands.cpu.mem_read(strands.buffers[obj], len(raw)))
+    if frames:
+        embedded = strands if strands and obj in strands.embedded_parents else None
+        raw = bytes(combined_buffer(frames, embedded, shared_raw=shared_raw))
+    vertices = {offset // 32 for offset in chest.native.writes[obj]}
+    return obj, raw, vertices, later
 
 
 def check(iso, fighter, costume):

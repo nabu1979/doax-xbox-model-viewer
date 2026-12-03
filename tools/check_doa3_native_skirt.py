@@ -375,10 +375,15 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
             raise ValueError('This costume has no portable DOA3 cloth simulation')
         simulations = {c.record_offset: c for c in getattr(mesh, 'pieces', (mesh,))}
         assert simulations.keys() == {piece.record_offset for piece in pieces}
+    from check_doa3_chest import NativeChest
+    chests = [chest for n in [*(piece.native for piece in pieces), strands, shared.native if shared else None]
+              if (chest := NativeChest.on_mesh(session, n)) is not None]
     maxima = (0., 0.)
     state_error = 0.
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
+        for chest in chests:
+            assert chest.step(worlds[0]) == session.chest.weight(clip, frame)
         frames = [(piece, piece.step(frame, worlds)) for piece in pieces]
         if strands:
             strands.frame(frame, worlds)

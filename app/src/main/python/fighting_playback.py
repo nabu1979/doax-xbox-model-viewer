@@ -111,6 +111,7 @@ class FightingSkin:
                 mesh = read_object(model, obj, base_color_only=True)
             meshes[obj] = mesh
             positions, normals = list(mesh.positions), list(mesh.normals)
+            secondary_positions = set()
             if session.chest and obj == session.chest.obj:
                 for vertex, forms in session.chest.shapes.items():
                     positions[vertex] = mirror(forms[0])
@@ -144,10 +145,12 @@ class FightingSkin:
                     for strand in self.hair.strands:
                         for ring in strand.copies.get(obj, ()):
                             for vertex in ring:
+                                secondary_positions.add(vertex)
                                 positions[vertex] = (0., 0., 0.)
                                 influences[vertex] = (self.bone('hair', obj, vertex, bone), 0, 0, 0)
                     if surface := self.hair.surfaces.get(obj):
                         for vertex in surface.destinations:
+                            secondary_positions.add(vertex)
                             positions[vertex] = (0., 0., 0.)
                             normals[vertex] = (0., 1., 0.)
                             influences[vertex] = (self.bone('hair', obj, vertex, bone), 0, 0, 0)
@@ -155,15 +158,20 @@ class FightingSkin:
                     if bone != cloth.parent:
                         raise ValueError("Cloth and primary mesh bones do not match")
                     for v, key in cloth.representatives.items():
+                        secondary_positions.add(v)
+                        if not session.ultimate and session.chest and session.chest.obj == obj and v in session.chest.shapes:
+                            # A normal-only update may need this vertex's own deformed position.
+                            key = v
                         positions[v] = (0., 0., 0.)
                         influences[v] = (self.bone('cloth', obj, key), 0, 0, 0)
                         if v in cloth.rest_normals:
                             normals[v] = (0., 1., 0.)
                 if self.skirt and obj == self.skirt.obj:
                     for vertex, key in self.skirt.copies.items():
+                        secondary_positions.add(vertex)
                         positions[vertex] = (0., 0., 0.)
                         influences[vertex] = (self.bone('skirt', key), 0, 0, 0)
-            yield obj, mesh, positions, normals, influences, weights
+            yield obj, mesh, positions, normals, influences, weights, secondary_positions
 
         for (a,b), (obj, samples, targets) in self.joints.items():
             if session.ultimate:
@@ -190,14 +198,14 @@ class FightingSkin:
                 pos[v], norm[v] = mirror(p), mirror(n)
                 joint = self.bone('world', b) if step == 16 else self.bone('bend', a, b, step)
                 ids[v] = (joint, 0, 0, 0)
-            yield obj, mesh, pos, norm, ids, [UNIT]*len(pos)
+            yield obj, mesh, pos, norm, ids, [UNIT]*len(pos), set()
 
     def preview(self, slot, tick):
         doc = Document()
         palettes = []
         materials = {}
         chest = self.session.chest
-        for obj, mesh, pos, norm, ids, weights in self.geometry():
+        for obj, mesh, pos, norm, ids, weights, secondary_positions in self.geometry():
             for palette, vertices, draws in batches(mesh.subsets, ids, weights):
                 attrs = dict(POSITION=doc.accessor([pos[v] for v in vertices], 'VEC3', target=34962, bounds=True),
                              NORMAL=doc.accessor([norm[v] for v in vertices], 'VEC3', target=34962),
@@ -214,7 +222,7 @@ class FightingSkin:
                     for side in (1, 2):
                         deltas = []
                         for vertex in vertices:
-                            forms = chest.shapes.get(vertex)
+                            forms = chest.shapes.get(vertex) if self.session.ultimate or vertex not in secondary_positions else None
                             delta = tuple(b-a for a,b in zip(forms[0], forms[side])) if forms else (0., 0., 0.)
                             deltas.append(mirror(delta))
                         targets.append(dict(POSITION=doc.accessor(deltas, 'VEC3', target=34962, bounds=True)))
@@ -277,6 +285,15 @@ class FightingSkin:
         return self.frames[tick]
 
     def packet(self, worlds, points, chest_weight):
+        chest = self.session.chest
+
+        def rest_position(obj, vertex, rest):
+            if not self.session.ultimate and chest and obj == chest.obj and vertex in chest.shapes:
+                neutral, positive, negative = chest.shapes[vertex]
+                side = positive if chest_weight >= 0. else negative
+                return tuple(a + abs(chest_weight)*(b-a) for a, b in zip(neutral, side))
+            return rest
+
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
         garments = {obj: cloth.vertices(worlds) for obj, cloth in self.cloths.items()}
@@ -300,7 +317,7 @@ class FightingSkin:
                 cloth_points, cloth_normals = garments[a]
                 if vertex in cloth_normals:
                     matrix = normal_frame(parent, cloth_normals[vertex])
-                    point = cloth_points.get(vertex, cloth.rest_positions[vertex])
+                    point = cloth_points[vertex] if vertex in cloth_points else rest_position(a, vertex, cloth.rest_positions[vertex])
                 else:
                     matrix = parent.copy()
                     point = cloth_points[vertex]
@@ -325,7 +342,7 @@ class FightingSkin:
                         vertex = rest[0]
                         if vertex in hair_normals.get(a, {}):
                             matrix = normal_frame(parent, hair_normals[a][vertex])
-                            point = points[a].get(vertex, self.hair.surfaces[a].rest[vertex])
+                            point = points[a][vertex] if vertex in points[a] else rest_position(a, vertex, self.hair.surfaces[a].rest[vertex])
                         else:
                             point = points[a][vertex]
                         origin = tuple(p+v for p,v in zip(origin, point))

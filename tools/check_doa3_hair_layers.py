@@ -29,8 +29,13 @@ def check(session, slot, tick, glb):
     shared = {obj: SharedClothBuffer(session, pieces) for obj, pieces in garments.items()
               if any(p.shared_normals for p in pieces)}
     shared_raw = {}
+    from check_doa3_chest import NativeChest
+    engines = [native, *(piece.native for pieces in garments.values() for piece in pieces), *(batch.native for batch in shared.values())]
+    chests = [chest for engine in engines if (chest := NativeChest.on_mesh(session, engine)) is not None]
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame), wrists=bool(native.pose_bones & {19, 20}))
+        for chest in chests:
+            assert chest.step(worlds[0]) == session.chest.weight(session.clips[slot], frame)
         native.frame(frame, worlds)
         for obj, pieces in garments.items():
             garment_frames[obj] = [(c, c.step(frame, worlds)) for c in pieces]

@@ -396,7 +396,24 @@ def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
     return FightingPose(disc, executable, edition, fighting_outfit, fighter)
 
 
-DOA2U_CHEST_MODELS = ('aya00', 'aya02', 'aya03', 'aya05', 'aya08', 'aya10', 'hel00', 'hel07', 'hel11', 'kas00', 'kas01', 'kas02', 'kas03', 'kas08', 'kor00', 'kor01', 'kor02', 'kor08', 'lei04', 'lei07', 'lei09', 'tin00', 'tin01', 'tin04', 'tin10',)
+DOA2U_CHEST_MODELS = (
+    'aya00', 'aya01', 'aya02', 'aya03', 'aya04', 'aya05', 'aya08', 'aya10',
+    'hel00', 'hel01', 'hel03', 'hel04', 'hel05', 'hel07', 'hel11',
+    'kas00', 'kas01', 'kas02', 'kas03', 'kas04', 'kas05', 'kas08',
+    'kor00', 'kor01', 'kor02', 'kor03', 'kor04', 'kor05', 'kor06', 'kor08',
+    'lei00', 'lei01', 'lei02', 'lei03', 'lei04', 'lei05', 'lei07', 'lei09', 'lei17',
+    'tin00', 'tin01', 'tin02', 'tin03', 'tin04', 'tin05', 'tin06', 'tin10',
+)
+
+
+DOA3_CHEST_MODELS = (
+    'aya00',
+    'gok00',
+    'hik00',
+    'kas00', 'kas01',
+    'lei00', 'lei01',
+    'tin00',
+)
 
 
 class FightingPose:
@@ -570,7 +587,7 @@ class FightingPose:
         if self.ultimate and self.stem in DOA2U_CHEST_MODELS:
             from doa2u_chest import Disc2Chest
             self.chest = Disc2Chest(self.model, self.cat, self.rig, self.select)
-        elif not self.ultimate and self.stem == 'kas00':
+        elif not self.ultimate and self.stem in DOA3_CHEST_MODELS:
             from doa3_chest import Disc3Chest
             self.chest = Disc3Chest(self.model, self.cat, self.rig, self.select)
         self.clips = FighterMotions(personal, common, actions, tags)
