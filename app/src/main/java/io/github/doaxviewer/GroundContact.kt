@@ -24,19 +24,38 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
     var radius = 0f
         private set
 
-    fun update(matrices: FloatBuffer, weight: Float) {
+    private var blink = 0f
+
+    fun forPlaybackBounds(): (FloatArray) -> PoseBounds {
+        val copy = GroundContact(ends, rows, points, morphTerms, positive, negative, lidTerms, lidDelta,
+                                 initialWeight, bones.size / 16)
+        return { packet ->
+            copy.update(packet, packet.last())
+            PoseBounds(copy.centerX, copy.centerY, copy.centerZ, copy.height, copy.radius)
+        }
+    }
+
+    fun update(matrices: FloatArray, weight: Float, prepared: PoseBounds? = null) {
         val delta = if (weight >= 0f) positive else negative
         val amount = kotlin.math.abs(weight)
         for (i in morphTerms.indices) {
             val start = 4 * morphTerms[i]
             for (k in 0..2) posed[start+k] = points[start+k] + amount * delta[3*i+k]
         }
-        matrices.position(0)
-        matrices.get(bones)
-        measure()
+        matrices.copyInto(bones, endIndex = bones.size)
+        if (prepared == null || blink != 0f) {
+            measure()
+        } else {
+            centerX = prepared.x
+            centerY = prepared.y
+            centerZ = prepared.z
+            height = prepared.height
+            radius = prepared.radius
+        }
     }
 
     fun setBlink(amount: Float) {
+        blink = amount
         for (i in lidTerms.indices) {
             val start = 4 * lidTerms[i]
             for (k in 0..2) posed[start+k] = points[start+k] + amount * lidDelta[3*i+k]
@@ -222,7 +241,8 @@ internal class GroundContact private constructor(private val ends: IntArray, pri
             return GroundContact(ends.toIntArray(), rows.toIntArray(), points.toFloatArray(),
                 morphTerms.toIntArray(), positive.toFloatArray(), negative.toFloatArray(),
                 lidTerms.toIntArray(), lidDelta.toFloatArray(), initialWeight, initial.capacity() / 16).apply {
-                update(initial, initialWeight)
+                initial.position(0)
+                update(FloatArray(initial.remaining()).also { initial.get(it) }, initialWeight)
             }
         }
     }

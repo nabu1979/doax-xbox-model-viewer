@@ -51,6 +51,8 @@ DOA2Uは272枚、DOA3は173枚の布で原作の動きを再現します。DOA3�
 
 [0.4.1-preview（arm64）を試す](https://drive.google.com/file/d/119MPawjYTif1HvVgQaYFqYPfvZUmvMsf/view)　この開発版はDOAXの肌色とワイヤーフレーム表示を修正し、再生設定を追加しています。[ヒトミの修正前後の比較画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)
 
+開発ブランチには3作品共通の専用再生エンジンを組み込んでいます。選んだモーションを端末内で準備した後、髪・衣装を含む姿勢をAndroidからFilamentへ渡します。次回ビルド用に、胸の揺れと停止GLBを検証したDOA2Uの94モデル、DOA3の22モデルも登録しました。モデル数には髪型違いを含みます。[再生方式と測定結果](docs/research/2026-12-04-motion-engine.md)・[衣装別の照合記録](docs/research/fighting-wardrobe-verification.csv)
+
 ## 使い方
 
 1. Android 7.0以降の64ビットARM端末にAPKをインストールし、自分で用意したISOを端末内のファイルに保存します。表示にはOpenGL ES 3.0が必要です。

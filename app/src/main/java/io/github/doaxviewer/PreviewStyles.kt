@@ -17,7 +17,7 @@ internal object PreviewStyles {
     private fun obj(vararg fields: Pair<String, Any>): JSONObject =
         JSONObject().apply { for ((name, value) in fields) put(name, value) }
 
-    data class Preview(val buffer: ByteBuffer, val contact: GroundContact)
+    data class Preview(val buffer: ByteBuffer, val contact: GroundContact, val skins: List<FilamentSkinPlayer.Layout>)
 
     fun prepare(bytes: ByteArray): Preview {
         val source = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -126,6 +126,7 @@ internal object PreviewStyles {
                 meshes.put(wireMesh)
             }
         }
+        val skins = FilamentSkinPlayer.layout(doc)
         while (binary.size() % 4 != 0) binary.write(0)
         doc.getJSONArray("buffers").getJSONObject(0).put("byteLength", binary.size())
         // Android escapes the slash in MIME types; gltfio compares the raw JSON token.
@@ -137,6 +138,6 @@ internal object PreviewStyles {
             repeat(aligned - json.size) { put(32.toByte()) }
             putInt(binary.size()); putInt(0x004e4942); put(binary.toByteArray()); flip()
         }
-        return Preview(buffer, contact)
+        return Preview(buffer, contact, skins)
     }
 }

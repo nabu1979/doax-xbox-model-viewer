@@ -35,6 +35,12 @@ internal class MotionTimeline(clips: List<Motion>, current: Motion, tick: Int,
         start = ends[index] - current.frames + tick
     }
 
+    fun successor(motion: Motion): Motion? {
+        val i = playlist.indexOf(motion)
+        if (i < 0) return null
+        return playlist.getOrNull(i + 1) ?: playlist.first().takeIf { loop }
+    }
+
     fun position(elapsedNanos: Long): MotionPosition {
         val elapsed = elapsedNanos.coerceAtLeast(0)
         val cursor = start + elapsed / 1_000_000_000L * fps + elapsed % 1_000_000_000L * fps / 1_000_000_000L

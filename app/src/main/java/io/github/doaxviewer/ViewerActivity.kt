@@ -29,8 +29,6 @@ import com.google.android.filament.utils.Utils
 import java.io.File
 import java.io.FileNotFoundException
 import org.json.JSONObject
-import java.nio.ByteOrder
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 class ViewerActivity : Activity(), Choreographer.FrameCallback {
@@ -159,7 +157,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
-    private var joints = IntArray(0)
+    private var motionEngine: MotionEngine? = null
+    private var skinPlayer: FilamentSkinPlayer? = null
+    private var waitingSince = 0L
+    private var prepareNotice = false
+    private var pendingSince = 0L
+    private var prefetchedAfter = -1
     private var chestInstances = IntArray(0)
     private var eyelidInstances = IntArray(0)
     private var blinkTimeline: BlinkTimeline? = null
@@ -169,9 +172,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var displayedTick = 0
     private var requestedTick = 0
     private var playing = false
-    private var poseBusy = false
     private var saving = false
-    private var revision = 0
     private var clock = 0L
     private lateinit var timeline: MotionTimeline
     private val playPrefs by lazy { getSharedPreferences("playback", MODE_PRIVATE) }
@@ -526,6 +527,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val slot = displayedSlot
         val tick = displayedTick
         val filename = poseFilename("glb")
+        motionEngine?.cancelBuild()
         val savedBlink = eyelidWeight[0]
         val version = generation
         saving = true
@@ -631,13 +633,22 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private fun freeze() {
         playing = false
         controls.playing(false)
-        revision++
+        pendingSince = 0L
+        if (prepareNotice) {
+            status.text = ""
+            prepareNotice = false
+        }
+        waitingSince = 0L
+        prefetchedAfter = -1
+        controls.motions.firstOrNull { it.slot == displayedSlot }?.let(controls::showClip)
         requestedTick = displayedTick
         controls.showFrame(displayedTick)
     }
 
     private fun seekTo(tick: Int) {
+        val selection = controls.motion
         freeze()
+        selection?.let(controls::showClip)
         atEnd = false
         requestedTick = tick
         dispatchPose()
@@ -706,7 +717,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val current = if (restart && continuous) playlist.first() else selected
         timeline = MotionTimeline(playlist, current, if (restart) 0 else displayedTick,
             continuous, playPrefs.getBoolean("loop", true), playPrefs.getBoolean("slow", false))
-        revision++
+        waitingSince = 0L
+        prefetchedAfter = -1
         clock = System.nanoTime()
         atEnd = false
     }
@@ -723,55 +735,50 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         updateSave()
     }
 
-    private fun dispatchPose(motion: Motion? = controls.motion) {
-        val session = playback ?: return
-        if (motion == null) return
+    private fun dispatchPose(motion: Motion? = controls.motion, time: Long = System.nanoTime()) {
+        val engine = motionEngine ?: return
+        if (motion == null || saving) return
         val tick = requestedTick
-        if (poseBusy || (motion.slot == displayedSlot && tick == displayedTick)) return
-        poseBusy = true
-        val version = generation
-        val request = revision
-        worker.execute {
-            val result = runCatching {
-                session.callAttr("frame", motion.slot, tick).toJava(ByteArray::class.java)
-            }
-            runOnUiThread {
-                if (version != generation || isDestroyed) return@runOnUiThread
-                poseBusy = false
-                if (request == revision) result.mapCatching { bytes ->
-                    placeBones(bytes)
-                    displayedSlot = motion.slot
-                    displayedTick = tick
-                    controls.showClip(motion)
-                    controls.showFrame(tick)
-                    refreshView()
-                }.onFailure {
-                    freeze()
-                    status.text = it.localizedMessage
-                    // Leave the current rendered pose in place until the next explicit selection.
-                    requestedTick = -1
-                }
-                updateSave()
-            }
-        }
-    }
-
-    private fun placeBones(bytes: ByteArray) {
-        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-        require(data.remaining() == joints.size * 16 + 1)
-        val matrix = FloatArray(16)
-        val tm = viewer.engine.transformManager
-        tm.openLocalTransformTransaction()
+        if (motion.slot == displayedSlot && tick == displayedTick && waitingSince == 0L) return
         try {
-            for (joint in joints) {
-                data.get(matrix)
-                tm.setTransform(joint, matrix)
+            val packet = engine.frame(motion, tick)
+            if (packet == null) {
+                if (playing && waitingSince == 0L) waitingSince = time
+                if (pendingSince == 0L) pendingSince = time
+                if (!prepareNotice && time - pendingSince >= 200_000_000L) {
+                    status.text = "モーションを準備中…"
+                    prepareNotice = true
+                }
+                return
             }
-        } finally { tm.commitLocalTransformTransaction() }
-        viewer.animator?.updateBoneMatrices()
-        val weight = data.get()
-        applyChestWeight(weight)
-        contact?.let { it.update(data, weight); floor.place(it, modelTransform, baseTransform[5]) }
+            pendingSince = 0L
+            if (prepareNotice) {
+                status.text = ""
+                prepareNotice = false
+            }
+            if (waitingSince != 0L) {
+                clock += time - waitingSince
+                waitingSince = 0L
+            }
+            checkNotNull(skinPlayer).apply(packet)
+            val weight = packet.last()
+            applyChestWeight(weight)
+            contact?.let { it.update(packet, weight, engine.bounds); floor.place(it, modelTransform, baseTransform[5]) }
+            displayedSlot = motion.slot
+            displayedTick = tick
+            controls.showClip(motion)
+            controls.showFrame(tick)
+            refreshView()
+            if (playing && prefetchedAfter != motion.slot) {
+                timeline.successor(motion)?.takeIf { it.slot != motion.slot }?.let(engine::warmNext)
+                prefetchedAfter = motion.slot
+            }
+        } catch (e: Exception) {
+            freeze()
+            requestedTick = -1
+            status.text = "モーションの準備に失敗しました。 " + e.localizedMessage
+        }
+        updateSave()
     }
 
     private fun applyChestWeight(weight: Float) {
@@ -801,7 +808,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         playback = null
         blinkTimeline = null
         eyelidWeight[0] = 0f
-        poseBusy = false
+        motionEngine?.close()
+        motionEngine = null
+        skinPlayer = null
         saving = pendingSave != null
         save.isEnabled = false
         source.isEnabled = false
@@ -842,10 +851,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 outcome.mapCatching { loaded ->
                     viewer.loadModelGlb(loaded.preview.buffer)
                     val asset = checkNotNull(viewer.asset) { "Filamentでモデルを開けません。" }
-                    val tm = viewer.engine.transformManager
-                    joints = IntArray(loaded.info.getInt("joints")) { i ->
-                        tm.getInstance(asset.getFirstEntityByName("joint_" + i)).also { check(it != 0) }
-                    }
+                    val jointCount = loaded.info.getInt("joints")
+                    skinPlayer = FilamentSkinPlayer(asset, viewer.engine.renderableManager, loaded.preview.skins, jointCount)
                     fighterEdition = loaded.info.optString("edition")
                     if (!keepView) {
                         val bounds = loaded.preview.contact
@@ -887,7 +894,13 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     displayedTick = loaded.tick
                     requestedTick = loaded.tick
                     atEnd = false
-                    playback = loaded.session
+                    val modelSession = loaded.session
+                    playback = modelSession
+                    motionEngine = MotionEngine(cacheDir, jointCount, worker, { task -> runOnUiThread { task() } },
+                                                loaded.preview.contact.forPlaybackBounds()) { m, file, cancel ->
+                        Python.getInstance().getModule("motion_bake").callAttr("compile_clip", modelSession, m.slot,
+                            m.frames, jointCount, file.absolutePath, cancel).toBoolean()
+                    }
                     val fighting = fighterEdition.isNotEmpty()
                     val rows = loaded.info.getJSONArray("outfits")
                     val outfits = (0 until rows.length()).map { i ->
@@ -931,6 +944,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     titlePicker.visibility = View.VISIBLE
                     titlePicker.isEnabled = true
                     controls.bind(loaded.info, loaded.slot, loaded.tick)
+                    controls.motion?.let { motionEngine?.warm(it) }
                     refreshView()
                     updateSave()
                     iso = uri
@@ -943,6 +957,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     contact = null
                     updateFloorVisibility()
                     playback = null
+                    motionEngine?.close()
+                    motionEngine = null
+                    skinPlayer = null
                     if (previousFighter != null) {
                         load(uri, previousSlot, previousTick, keepView = true, poseSession = previousFighter,
                             fighterCostume = previousCostume, fighter = previousKey, notice = "選択を開けなかったため、元のモデルを表示しています。")
@@ -993,14 +1010,14 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
     override fun doFrame(time: Long) {
         if (playing) {
-            val next = timeline.position(time - clock)
+            val next = timeline.position((if (waitingSince != 0L) waitingSince else time) - clock)
             requestedTick = next.tick
             if (next.ended && displayedSlot == next.motion.slot && displayedTick == next.tick) {
                 freeze()
                 atEnd = true
                 updateSave()
             } else {
-                dispatchPose(next.motion)
+                dispatchPose(next.motion, time)
             }
         } else if (requestedTick >= 0) {
             dispatchPose()
@@ -1018,7 +1035,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         val cameraMoving = orbit.advance(time, rotating && playback != null && hasWindowFocus())
         if (cameraMoving) refreshView()
-        if (cameraMoving || orbit.touching || time - lastRender >= 30_000_000L) {
+        if (playing || cameraMoving || orbit.touching || time - lastRender >= 30_000_000L) {
             if (viewer.asset != null && viewer.progress < 1f) refreshView()
             val blink = if (playback != null) blinkTimeline?.weightAt(time) ?: 0f else 0f
             if (blink != eyelidWeight[0] && playback != null) {
@@ -1039,6 +1056,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
     override fun onDestroy() {
         ++generation
+        motionEngine?.close()
         worker.shutdown()
         if (isFinishing) { pendingSave?.delete(); pendingImage?.delete() }
         if (surface.isAttachedToWindow) {
