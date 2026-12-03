@@ -193,6 +193,7 @@ class FightingSkin:
         doc = Document()
         palettes = []
         materials = {}
+        chest = self.session.chest
         for obj, mesh, pos, norm, ids, weights in self.geometry():
             for palette, vertices, draws in batches(mesh.subsets, ids, weights):
                 attrs = dict(POSITION=doc.accessor([pos[v] for v in vertices], 'VEC3', target=34962, bounds=True),
@@ -202,6 +203,20 @@ class FightingSkin:
                                                    for v in vertices], 'VEC4', 5123, 34962),
                              WEIGHTS_0=doc.accessor([weights[v] for v in vertices], 'VEC4', target=34962))
                 emit_mesh(doc, self.session.stem, obj, Mesh((), (), (), (), draws), attrs, materials, skin=len(palettes))
+                if chest and obj == chest.obj:
+                    surface = doc.json['meshes'][-1]
+                    weight = chest.weight(self.session.clips[slot], tick)
+                    surface['weights'] = [max(weight, 0.), max(-weight, 0.)]
+                    targets = []
+                    for side in (1, 2):
+                        deltas = []
+                        for vertex in vertices:
+                            forms = chest.shapes.get(vertex)
+                            delta = tuple(b-a for a,b in zip(forms[0], forms[side])) if forms else (0., 0., 0.)
+                            deltas.append(mirror(delta))
+                        targets.append(dict(POSITION=doc.accessor(deltas, 'VEC3', target=34962, bounds=True)))
+                    for primitive in surface['primitives']:
+                        primitive['targets'] = targets
                 palettes.append(palette)
         add_materials(doc, self.session.stem, self.session.model, materials)
         matrix_nodes = []
@@ -251,13 +266,14 @@ class FightingSkin:
                 for cloth in self.cloths.values():
                     cloth.step(worlds)
                 self.secondary_slot, self.secondary_tick = slot, tick
-            packet = self.packet(worlds, points)
+            weight = self.session.chest.weight(clip, tick) if self.session.chest else 0.
+            packet = self.packet(worlds, points, weight)
             if (len(self.frames) + 1) * len(packet) > 8 * 1024 * 1024 and self.frames:
                 del self.frames[next(iter(self.frames))]
             self.frames[tick] = packet
         return self.frames[tick]
 
-    def packet(self, worlds, points):
+    def packet(self, worlds, points, chest_weight):
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
         garments = {obj: cloth.vertices(worlds) for obj, cloth in self.cloths.items()}
@@ -316,4 +332,5 @@ class FightingSkin:
                     matrix = worlds[a].copy()
                     matrix[12:15] = xyz(worlds[b], p, True)
             struct.pack_into('<16f', out, 64*j, *gl_matrix(matrix))
+        struct.pack_into('<f', out, 64*len(self.bones), chest_weight)
         return bytes(out)

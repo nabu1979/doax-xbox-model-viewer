@@ -557,6 +557,10 @@ class FightingPose:
                 for slot, other_slot in paired.items():
                     key = FighterMotions.TAG_BASE + partner*FighterMotions.TAG_SLOTS + slot
                     self.paired_tags[key] = other_slot
+        self.chest = None
+        if self.ultimate and self.stem == 'kas00':
+            from doa2u_chest import Disc2Chest
+            self.chest = Disc2Chest(self.model, self.cat, self.rig, self.select)
         self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
@@ -589,7 +593,8 @@ class FightingPose:
 
         clip = self.clips[slot]
         if self.ultimate:
-            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select, body_objects=self.body_strands)
+            model = self.chest.bake(self.model, self.chest.weight(clip, tick)) if self.chest else self.model
+            blob = posed_body_glb(model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select, body_objects=self.body_strands)
         else:
             pose = clip.sample(tick)
             hair_normals = {}

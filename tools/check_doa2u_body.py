@@ -8,7 +8,7 @@ import struct
 from check_fighting_hair import Replay
 from check_reference import Glb
 from disc import Disc
-from doa2u_head import posed_body_glb, primary_draws, uses_split_wrists
+from doa2u_head import primary_draws, uses_split_wrists
 from doa2u_pose import pose_matrices, prepare
 from doa3_neck import joint_records
 from fighting_costumes import catalog_from_iso
@@ -286,7 +286,7 @@ def retail_accessories(native, worlds):
     return result
 
 
-def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, cloth_draws=()):
+def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, cloth_draws=(), chest=None):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
@@ -298,6 +298,8 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
         if op == 1:
             points = list(mesh.positions)
             normals = list(mesh.normals)
+            if chest and obj == chest.obj:
+                points, normals = zip(*((r[:3], r[3:]) for r in struct.iter_unpack('<6f8x', chest.stream())))
             if sel >= 128:
                 sel = native.native.cpu.mem_read(0x64c930 + sel, 1)[0]
             if head is not None and obj == native.native.head:
@@ -443,11 +445,17 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         assert piece.targets.isdisjoint(actor.anchor_sources.get(piece.obj, ()))
         assert piece.targets.isdisjoint(actor.normal_sources.get(piece.obj, ()))
         assert piece.normal_sources.isdisjoint(actor.targets.get(piece.obj, ()))
+    chest = None
+    if session.chest and tick is not None:
+        from check_doa2u_chest import NativeChest
+        chest = NativeChest(session)
     cloth_frames = {}
     matrix_error = center_error = 0.
     count = clip.count if tick is None else tick+1
     for frame, worlds in enumerate(retail_pose_frames(iso, session, native, slot, count)):
         pose = clip.sample(frame)
+        if chest:
+            assert chest.step(worlds) == session.chest.weight(clip, frame)
         if native.packed_root:
             raw = native.native.cpu.mem_read(native.pose+0x3c+12*native.root_group, 12)
             assert struct.unpack('<3I', raw) == tuple(angle.units for angle in pose[3:6])
@@ -464,10 +472,10 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
-        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select,body_objects=session.body_strands)
+        blob = candidate.read_bytes() if candidate else session.preview(slot, tick)
         cloth_draws = [shared_draws.get(piece.obj, (piece.obj, piece.draw_matrix, raw))
                        for piece, raw in frames if piece.separate]
-        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames,cloth_draws)
+        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames,cloth_draws,chest)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 

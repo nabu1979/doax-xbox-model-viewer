@@ -13,7 +13,7 @@ def values(glb, idx):
     return np.frombuffer(glb.view(a['bufferView']), dtype={5126:'<f4',5123:'<u2'}[a['componentType']]).reshape(a['count'], -1)
 
 
-def triangles(glb, matrices=None):
+def triangles(glb, matrices=None, chest_weight=0.):
     nodes = glb.doc['nodes']
     worlds = {}
     def visit(i, parent):
@@ -31,6 +31,10 @@ def triangles(glb, matrices=None):
             if matrices is None:
                 m = worlds[i][None]
             else:
+                if targets := prim.get('targets'):
+                    assert len(targets) == 2 and all(set(t) == {'POSITION'} for t in targets)
+                    selected = targets[0 if chest_weight >= 0. else 1]
+                    p = p + abs(chest_weight)*values(glb, selected['POSITION'])
                 joint_nodes = glb.doc['skins'][node['skin']]['joints']
                 palette = np.array([int(nodes[j]['name'].removeprefix('joint_')) for j in joint_nodes])
                 ids = palette[values(glb,attr['JOINTS_0'])]
@@ -46,9 +50,10 @@ def triangles(glb, matrices=None):
 def compare(live, packet, reference):
     matrices = np.frombuffer(packet[:-4], dtype='<f4').reshape(-1,4,4)
     errors = [0., 0., 0.]
+    chest_weight, = np.frombuffer(packet[-4:], dtype='<f4')
     def grouped(glb, pose):
         out = {}
-        for name,mat,*channels in triangles(glb,pose):
+        for name,mat,*channels in triangles(glb,pose,chest_weight):
             out.setdefault((name,mat),[]).append(channels)
         return {key:[np.concatenate(arrays) for arrays in zip(*rows)] for key,rows in out.items()}
     cpu, gpu = grouped(reference,None), grouped(live,matrices)
