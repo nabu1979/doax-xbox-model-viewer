@@ -182,6 +182,16 @@ class KasumiAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "eye group"):
             upper_objects(cat.replace(bytes([0xfd]), bytes([0xfa])))
 
+    def test_wrists_after_body_without_separate_eye_objects(self):
+        from doa3_object import rigid_draws, upper_objects
+
+        script = bytes((0xfe, *range(15), 0xfb, 8, 23, 0xf9))
+        cat = struct.pack('<9I', 1, 20, 36+len(script), 0, 0, 256, 1, 16, 0) + script
+        self.assertEqual(rigid_draws(cat), [*enumerate(range(15)), (19, 8), (20, 23)])
+        self.assertEqual(upper_objects(cat), (0, 1))
+        with self.assertRaisesRegex(ValueError, "forearm"):
+            rigid_draws(cat[:-3] + bytes((0xfd, 23, 0xf9)))
+
     def test_neck_targets_and_handedness(self):
         from doa3_neck import neck_record, neutral_neck
         from model_format import Mesh

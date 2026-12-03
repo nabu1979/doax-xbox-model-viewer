@@ -75,7 +75,7 @@ def check(path, costume, slot, tick, glb, character="kasumi"):
         cpu.mem_write(inverses + 64 * i, struct.pack('<16f', *inverse_affine(matrix)))
     output = Glb(glb.read_bytes())
     from doa3_object import rigid_draws
-    wrists = rigid_draws(cat)[17:]
+    wrists = [(bone, obj) for bone, obj in rigid_draws(cat) if bone in (19, 20)]
     if wrists:
         # Execute the original wrist solver with the same 17 input matrices.
         # Feed its two results, not the viewer's results, to the joint routine.

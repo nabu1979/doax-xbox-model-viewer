@@ -51,6 +51,7 @@ class FightingSkin:
             self.offsets = self.prepared[0]
         else:
             self.draws = rigid_draws(session.cat)
+            self.split_wrists = any(slot == 19 for slot, _ in self.draws)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
 
@@ -158,7 +159,7 @@ class FightingSkin:
         if (slot,tick) not in self.frames:
             pose = clip.sample(tick)
             worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
-                      else doa3_pose(self.session.rig, self.offsets, pose, wrists=len(self.draws)>17))
+                      else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
             points = {}
             if self.hair:
                 if self.hair_slot != slot or tick <= self.hair_tick:

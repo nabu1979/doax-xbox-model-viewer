@@ -195,7 +195,7 @@ def object_glb(model, stem, ordinal):
 
 
 def rigid_draws(companion):
-    """Read the FE rigid-part list and the immediately following FD eye pair."""
+    """Read the FE rigid parts, optional FD eyes and optional FB wrists."""
     if len(companion) < 20:
         raise ValueError("Truncated DOA3 CAT header")
     version, base, end = struct.unpack_from('<3I', companion)
@@ -221,29 +221,36 @@ def rigid_draws(companion):
         raise ValueError("Missing or invalid CAT draw section")
     stop = min((pos for pos in sections.values() if pos > start), default=end)
     script = companion[start:stop]
-    if (len(script) < 20 or script[0] != 0xfe or script[16] != 0xfd
-            or any(v >= 0xe0 for v in (*script[1:16], *script[17:19]))
-            or script[19] < 0xe0):
+    if len(script) < 20 or script[0] != 0xfe or max(script[1:16]) >= 0xe0:
+        raise ValueError("Unsupported rigid-part group")
+    draws = list(enumerate(script[1:16]))
+    cursor = 16
+    if script[cursor] == 0xfd:
+        if max(script[cursor+1:cursor+3]) >= 0xe0 or script[cursor+3] < 0xe0:
+            raise ValueError("Unsupported DOA3 eye group")
+        draws.extend(zip((15, 16), script[cursor+1:cursor+3]))
+        cursor += 3
+    elif script[cursor] != 0xfb or script[cursor+3] != 0xf9:
         raise ValueError("Unsupported rigid-part or eye group")
-    draws = list(enumerate(script[1:16] + script[17:19]))
-    if script[19] == 0xfb:
-        if len(script) < 23 or max(script[20:22]) >= 0xe0 or script[22] < 0xe0:
+    if script[cursor] == 0xfb:
+        if (cursor+3 >= len(script) or max(script[cursor+1:cursor+3]) >= 0xe0
+                or script[cursor+3] < 0xe0):
             raise ValueError("Unsupported DOA3 forearm draw group")
-        draws.extend(zip((19,20), script[20:22]))
+        draws.extend(zip((19, 20), script[cursor+1:cursor+3]))
     return draws
 
 
 def rigid_objects(companion):
-    return tuple(obj for _,obj in rigid_draws(companion)[:17])
+    return tuple(obj for bone, obj in rigid_draws(companion) if bone < 17)
 
 
 def upper_objects(companion):
     parts = rigid_objects(companion)
-    return parts[0], parts[1], parts[15], parts[16]
+    return parts[0], parts[1], *parts[15:17]
 
 
 def upper_glb(model, stem, companion, exe, select, *, torso):
-    torso_id, head_id, first_eye, second_eye = upper_objects(companion)
+    torso_id, head_id, *eyes = upper_objects(companion)
     table = exe.word(exe.pos(0x2dc578 + select*4))
     doc = Document()
     del doc.json['skins']
@@ -269,8 +276,8 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
         head.setdefault('children', []).append(root['children'].pop())
     else:
         head = add_object(doc, stem, head_id, materials, read_object(model, head_id))
-    attach(first_eye, 15, head)
-    attach(second_eye, 16, head)
+    for slot, eye in enumerate(eyes, 15):
+        attach(eye, slot, head)
     add_materials(doc, stem, model, materials)
     return pack(doc)
 
@@ -283,9 +290,10 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(17)]
     if not all(math.isfinite(v) for offset in offsets for v in offset):
         raise ValueError("Invalid body rig offset")
-    if len(parts) > 17 and pose is None:
+    wrists = any(slot == 19 for slot, _ in parts)
+    if wrists and pose is None:
         raise ValueError("A motion sample is required for DOA3 wrist twists")
-    worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=len(parts)>17)
+    worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=wrists)
     doc = Document()
     del doc.json['skins']
     materials = {}
