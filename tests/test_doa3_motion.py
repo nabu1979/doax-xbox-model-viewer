@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app/src/main/python")]
-from doa3_motion import FighterMotions, PersonalMotionBank, opening_motion, read_clip, scalar_track, timed_action
+from doa3_motion import (FighterMotions, PersonalMotionBank, opening_motion, paired_tag_slots,
+                         read_clip, scalar_track, sparse_directory, timed_action)
 
 
 def key(value, duration=0, kind=0):
@@ -123,6 +124,31 @@ class FightingMotionTest(unittest.TestCase):
         bank = action_bank((0, 11, 3), (0x6666, 0x7777, 0x1e, 77, 9, 1))
         self.assertEqual(opening_motion(bank, 0), (11, 2))
         self.assertEqual(opening_motion(bank, 1023), (9, 0))
+
+    def test_sparse_partner_directory_can_be_read_without_partner_tracks(self):
+        header = struct.pack('<6I', 665, 200, 660, 376, 0xffffffff, 0)
+        self.assertEqual(sparse_directory(header, member_size=552), sparse_directory(header.ljust(552, b'\0')))
+        for truncated, size in ((header, 551), (header[:-8], 552)):
+            with self.assertRaises(ValueError):
+                sparse_directory(truncated, member_size=size)
+
+    def test_paired_actions_need_two_present_unambiguous_tag_starts(self):
+        def with_rows(header_words, first, second):
+            start = header_words*4
+            directory = start + 16
+            sections = [0]*header_words
+            sections[0], sections[2], sections[21] = start, directory, directory
+            records = directory + 4098
+            index = [records] + [records+6]*1023
+            return (struct.pack(f'<{header_words}I', *sections) + struct.pack('<H6xH6x', 0, 1)
+                    + struct.pack('<1024IH6H', *index, 0xffff, 0, *first, 0, *second))
+        actor = with_rows(33, (660, 1), (661, 2))
+        partner = with_rows(34, (663, 1), (665, 1))
+        def pairs(rows, opposite=(663, 665)):
+            return paired_tag_slots(rows, actor, partner, {660, 661}, opposite)
+        self.assertEqual(pairs([(0, 1), (1, 0), (55, 0)]), {660: 665})
+        self.assertEqual(pairs([(0, 1)], opposite={663}), {})
+        self.assertEqual(pairs([(0, 0), (0, 1)]), {})
 
     def test_chain_events_and_intermediate_wait_preserve_source_time(self):
         personal = SimpleNamespace(ultimate=False, frame_counts={5: 9, 7: 8})

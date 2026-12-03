@@ -16,7 +16,7 @@ internal fun <T> chooseFavorite(
     items: List<T>, current: Int, idOf: (T) -> Int,
     favoriteIds: (T) -> List<Int> = { listOf(idOf(it)) },
     selectFiltered: ((T, Set<String>) -> Unit)? = null,
-    isGrouped: ((T) -> Boolean)? = null, select: (T) -> Unit
+    isGrouped: ((T) -> Boolean)? = null, isPaired: ((T) -> Boolean)? = null, select: (T) -> Unit
 ) {
     val prefs = activity.getSharedPreferences("favorites", Context.MODE_PRIVATE)
     val favorites = prefs.getStringSet(preferenceKey, emptySet()).orEmpty().toMutableSet()
@@ -36,6 +36,11 @@ internal fun <T> chooseFavorite(
         isChecked = items.any { idOf(it) == current && isGrouped(it) }
         layout.addView(this)
     } else null
+    val pairs = if (isPaired != null && items.any(isPaired)) CheckBox(activity).apply {
+        text = "相方と同時開始する単体のみ"
+        visibility = if (groups?.isChecked == true) View.GONE else View.VISIBLE
+        layout.addView(this)
+    } else null
     layout.addView(query)
     layout.addView(only)
     layout.addView(empty)
@@ -50,6 +55,7 @@ internal fun <T> chooseFavorite(
             val term = query.text.toString().trim()
             matches = items.filter {
                 (groups == null || isGrouped?.invoke(it) == groups.isChecked) &&
+                        (groups?.isChecked == true || pairs?.isChecked != true || isPaired?.invoke(it) == true) &&
                         (!only.isChecked || favoriteIds(it).any { id -> id.toString() in favorites }) &&
                         it.toString().contains(term, ignoreCase = true)
             }
@@ -100,7 +106,10 @@ internal fun <T> chooseFavorite(
         }
     }
     list.adapter = adapter
-    groups?.setOnCheckedChangeListener { _, _ -> adapter.update() }
+    groups?.setOnCheckedChangeListener { _, checked ->
+        pairs?.visibility = if (checked) View.GONE else View.VISIBLE
+        adapter.update()
+    }
     only.setOnCheckedChangeListener { _, _ -> adapter.update() }
     query.addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}

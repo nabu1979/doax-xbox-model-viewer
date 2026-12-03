@@ -679,7 +679,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private fun openMotionPicker() {
         val current = controls.motion ?: return
         chooseFavorite(this, "モーションを選ぶ", "モーション番号で検索",
-            "${favoriteKey()}/motions", controls.motions, current.slot, Motion::slot, isGrouped = Motion::grouped) { next ->
+            "${favoriteKey()}/motions", controls.motions, current.slot, Motion::slot,
+            isGrouped = Motion::grouped, isPaired = { it.partnerSlot != null }) { next ->
             if (next != controls.motion) {
                 controls.showClip(next)
                 seekTo(0)

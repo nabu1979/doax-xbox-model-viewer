@@ -63,13 +63,15 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
         val tagBase = info.optInt("tagMotionBase", Int.MAX_VALUE)
         val tagSlots = info.optInt("tagSlots", 1)
         val partners = info.optJSONObject("tagPartners")
+        val paired = info.optJSONObject("pairedTags")
         motions = (0 until clips.length()).map {
             val row = clips.getJSONArray(it)
             val key = row.getInt(0)
             Motion(key, row.getInt(1), commonSlot = if (key in commonBase until actionBase) key - commonBase else null,
                 action = if (key in actionBase until tagBase) key - actionBase else null,
                 tagSlot = if (key >= tagBase) (key - tagBase) % tagSlots else null,
-                partner = if (key >= tagBase) partners?.getString(((key - tagBase) / tagSlots).toString()) else null)
+                partner = if (key >= tagBase) partners?.getString(((key - tagBase) / tagSlots).toString()) else null,
+                partnerSlot = if (paired?.has(key.toString()) == true) paired.getInt(key.toString()) else null)
         }
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])

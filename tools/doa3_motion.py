@@ -181,8 +181,9 @@ def motion_directory(bank):
     return directory, previous
 
 
-def sparse_directory(bank):
+def sparse_directory(bank, *, member_size=None):
     """Read the explicit actor-slot patches installed by the tag MOT loader."""
+    size = len(bank) if member_size is None else member_size
     slots = {}
     for at in range(0, len(bank) - 7, 8):
         slot, table = struct.unpack_from('<II', bank, at)
@@ -190,7 +191,7 @@ def sparse_directory(bank):
             if table or not slots:
                 raise ValueError("Invalid sparse MOT terminator")
             break
-        if slot >= 1024 or slot in slots or table % 4 or table + 176 > len(bank):
+        if slot >= 1024 or slot in slots or table % 4 or table + 176 > size:
             raise ValueError("Invalid sparse MOT directory")
         slots[slot] = table
     else:
@@ -220,6 +221,45 @@ def tag_member(rig, actor, partner, ultimate):
         if archive != 1:
             raise ValueError("Unexpected archive for Disc 2 tag motion")
     return member
+
+
+def paired_action_rows(rig, actor, partner, ultimate):
+    """Action row for each teammate when the game explicitly selects this pair."""
+    tables = (0x6ae360, 0x6ae738) if ultimate else (0x2cd318, 0x2cd720)
+    rows = []
+    for table in tables:
+        address = rig.word(rig.pos(table + 4*actor))
+        for at in range(rig.pos(address), len(rig.data) - 15, 16):
+            other, partner_row, actor_row = struct.unpack_from('<BxHH', rig.data, at)
+            if other == 0xff or actor_row == 0xffff:
+                break
+            if other == partner:
+                rows.append((actor_row, partner_row))
+                break
+    return rows
+
+
+def paired_tag_slots(rows, actor_actions, partner_actions, actor_slots, partner_slots):
+    """Return matching tag slots when both original actions open on frame one."""
+    def first(bank, row):
+        start, _, end = struct.unpack_from('<3I', bank)
+        at = start + 8*row
+        # Brad and Christie have a 33-word header. The other verified actors use 34.
+        if start < 0x84 or at + 8 > end or end > len(bank):
+            raise ValueError("Missing action row")
+        action, = struct.unpack_from('<H', bank, at)
+        return opening_motion(bank, action, include_common=True)
+
+    matches = {}
+    for local, remote in rows:
+        try:
+            slot, start = first(actor_actions, local)
+            other, other_start = first(partner_actions, remote)
+        except ValueError:
+            continue
+        if start == other_start == 0 and slot in actor_slots and other in partner_slots:
+            matches.setdefault(slot, set()).add(other)
+    return {slot: next(iter(others)) for slot, others in matches.items() if len(others) == 1}
 
 
 def track_layout(bank, table, previous, ultimate):

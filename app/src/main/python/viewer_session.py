@@ -148,7 +148,7 @@ class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
     def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
         from doa2u_head import restore_member
-        from doa3_motion import FighterMotions, PersonalMotionBank, tag_member
+        from doa3_motion import FighterMotions, PersonalMotionBank, paired_action_rows, paired_tag_slots, sparse_directory, tag_member
         from fighting_costumes import wardrobe
         from inspect_title import ArchiveView
         from rig import Rig
@@ -178,12 +178,12 @@ class FightingPose:
         def archive(path):
             offset, size = paths[path]
             return offset, read_entries(ArchiveView(disc, offset, size))
-        def read(archive, idx, name):
+        def read(archive, idx, name, limit=None):
             base, entries = archive
             if not 0 <= idx < len(entries) or entries[idx].name.lower() != name or not entries[idx].size:
                 raise ValueError(f"ISOに必要な資産がありません ({name})")
             item = entries[idx]
-            return disc.read(base + item.offset, item.size)
+            return disc.read(base + item.offset, item.size if limit is None else min(limit, item.size))
         if fighting_outfit == -1:
             fighting_outfit = 0 if self.ultimate else DOA3_DEFAULT_OUTFITS.get(fighter, 0)
         if self.ultimate:
@@ -264,15 +264,21 @@ class FightingPose:
         if 'comon.mot' in banks:
             data = read(mot_archive, banks['comon.mot'], 'comon.mot')
             common = PersonalMotionBank(data, self.ultimate, keep_aliases=())
-        action_name = action_bank(fighter)
-        action_index = banks[filename] - 1
-        action_entry = mot_archive[1][action_index] if action_index >= 0 else None
-        actions = None
-        if action_entry and action_entry.name.lower() == action_name and action_entry.size >= 0x88:
-            actions = read(mot_archive, action_index, action_name)
+        def read_actions(who):
+            index = banks.get(personal_bank(who), 0) - 1
+            if index < 0:
+                return None
+            entry = mot_archive[1][index]
+            name = action_bank(who)
+            if entry.name.lower() == name and entry.size >= 0x88:
+                return read(mot_archive, index, name)
+            return None
+
+        actions = read_actions(fighter)
         tags = {}
         self.tag_partners = {}
-        for partner, _, label in supported.values():
+        self.paired_tags = {}
+        for other_name, (partner, _, label) in supported.items():
             member = tag_member(self.rig, self.select, partner, self.ultimate)
             if member is None or member >= len(mot_archive[1]):
                 continue
@@ -284,6 +290,25 @@ class FightingPose:
                 raise ValueError("タッグモーションの参照先が一致しません。")
             tags[partner] = PersonalMotionBank(read(mot_archive, member, name), self.ultimate, sparse=True)
             self.tag_partners[partner] = label
+            rows = paired_action_rows(self.rig, self.select, partner, self.ultimate) if actions else ()
+            if not rows:
+                continue
+            opposite = tag_member(self.rig, partner, self.select, self.ultimate)
+            if opposite is None or opposite >= len(mot_archive[1]):
+                continue
+            reverse = mot_archive[1][opposite]
+            reverse_name = reverse.name.lower()
+            if reverse.size < 192 or not (reverse_name.startswith('t_') and reverse_name.endswith('.mot')):
+                continue
+            other_actions = read_actions(other_name)
+            if other_actions is not None:
+                # Only the opposite MOT's original slot directory is needed for the label.
+                header = read(mot_archive, opposite, reverse_name, (1024 + 1)*8)
+                opposite_slots, _ = sparse_directory(header, member_size=reverse.size)
+                paired = paired_tag_slots(rows, actions, other_actions, tags[partner].tables, opposite_slots)
+                for slot, other_slot in paired.items():
+                    key = FighterMotions.TAG_BASE + partner*FighterMotions.TAG_SLOTS + slot
+                    self.paired_tags[key] = other_slot
         self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
@@ -295,7 +320,7 @@ class FightingPose:
             slot, tick = 0, 0
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
                                commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
-                               tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners,
+                               tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
                                slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):
