@@ -74,6 +74,22 @@ def check(path, costume, slot, tick, glb, character="kasumi"):
         cpu.mem_write(worlds + 64 * i, struct.pack('<16f', *matrix))
         cpu.mem_write(inverses + 64 * i, struct.pack('<16f', *inverse_affine(matrix)))
     output = Glb(glb.read_bytes())
+    if session.chest:
+        from check_doa3_chest import NativeChest
+        chest = NativeChest(session)
+        clip = session.clips[slot]
+        for frame in range(tick+1):
+            torso = pose_matrices(rig, offsets, clip.sample(frame))[0]
+            assert chest.step(torso) == session.chest.weight(clip, frame)
+        raw = chest.stream()
+        cpu.mem_write(xpr + session.chest.start, raw)
+        node, = (n for n in output.doc['nodes'] if n.get('name') == f'{session.stem}_obj_{chest.obj}')
+        primitive = output.doc['meshes'][node['mesh']]['primitives'][0]
+        accessor = output.doc['accessors'][primitive['attributes']['POSITION']]
+        positions = output.view(accessor['bufferView'])
+        for v in {offset//32 for offset in chest.native.writes[chest.obj]}:
+            x,y,z = struct.unpack_from('<3f', raw, 32*v)
+            assert struct.unpack_from('<3f', positions, 12*v) == (x,y,-z), (chest.obj, v, frame)
     from doa3_object import rigid_draws
     wrists = [(bone, obj) for bone, obj in rigid_draws(cat) if bone in (19, 20)]
     joint_bones = set()

@@ -111,6 +111,9 @@ class FightingSkin:
                 mesh = read_object(model, obj, base_color_only=True)
             meshes[obj] = mesh
             positions, normals = list(mesh.positions), list(mesh.normals)
+            if session.chest and obj == session.chest.obj:
+                for vertex, forms in session.chest.shapes.items():
+                    positions[vertex] = mirror(forms[0])
             count = len(positions)
             if op == 2:
                 at = rig.pos(0x64c8b0 + 16*bone)

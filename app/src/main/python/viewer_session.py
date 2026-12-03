@@ -564,6 +564,9 @@ class FightingPose:
         if self.ultimate and self.stem in DOA2U_CHEST_MODELS:
             from doa2u_chest import Disc2Chest
             self.chest = Disc2Chest(self.model, self.cat, self.rig, self.select)
+        elif not self.ultimate and self.stem == 'kas00':
+            from doa3_chest import Disc3Chest
+            self.chest = Disc3Chest(self.model, self.cat, self.rig, self.select)
         self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
@@ -595,8 +598,8 @@ class FightingPose:
         from fighting_hair import sample_hair_pose, upper_offsets
 
         clip = self.clips[slot]
+        model = self.chest.bake(self.model, self.chest.weight(clip, tick)) if self.chest else self.model
         if self.ultimate:
-            model = self.chest.bake(self.model, self.chest.weight(clip, tick)) if self.chest else self.model
             blob = posed_body_glb(model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select, body_objects=self.body_strands)
         else:
             pose = clip.sample(tick)
@@ -612,7 +615,7 @@ class FightingPose:
                     for cloth in cloths.values():
                         cloth.step(worlds)
                 surfaces = {obj: cloth.vertices(worlds) for obj, cloth in cloths.items()}
-            blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
+            blob = body_glb(model, self.stem, self.cat, self.rig, self.select, pose,
                             hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surfaces=surfaces)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
