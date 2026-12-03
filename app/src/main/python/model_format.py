@@ -16,7 +16,12 @@ class Mesh:
     streams: tuple = ()
 
 
-def read_mesh(data, index):
+@dataclass(frozen=True)
+class DiffuseMaterial:
+    rgba: tuple
+
+
+def read_mesh(data, index, *, ultimate=False):
     if data[20:24] != b'MDL\0':
         raise ValueError('Missing model user record')
     count, textures = unpack(data, 24, 'II')
@@ -40,17 +45,32 @@ def read_mesh(data, index):
             break
         size = unpack(data, cursor + 4, 'I')[0]
         stages = unpack(data, cursor + 100, 'I')[0]
-        if (size, stages) not in ((144, 1), (176, 3)) or tag & 7 not in (0, 1, 3, 4, 5):
-            raise ValueError('Unsupported material command')
-        texture = unpack(data, cursor + 112, 'I')[0]
-        if texture >= textures:
-            raise ValueError('Invalid base color texture')
-        material = texture
-        if stages == 3:
-            reflection, special = (unpack(data, cursor+i, 'I')[0] for i in (128,144))
-            if reflection >= textures or special != 0x888:
-                raise ValueError('Unsupported layered material')
-            material = (texture, reflection)
+        kind = tag & 7
+        if ultimate and (size, stages, kind) == (128, 0, 0):
+            # The Disc 2 renderer supplies the diffuse material at +0x20
+            # and disables the unused texture stages.
+            rgba = unpack(data, cursor + 32, '4f')
+            if rgba[3] != 1. or not all(0. <= channel <= 1. for channel in rgba):
+                raise ValueError('Unsupported untextured diffuse color')
+            material = DiffuseMaterial(tuple(rgba))
+        else:
+            if kind == 2:
+                # Disc 2 sends this class through the direct draw path (0x288bb2).
+                if not ultimate or (size, stages) != (144, 1) or unpack(data, cursor+116, '3I') != (0, 0, 0x400):
+                    raise ValueError('Unsupported direct-draw material')
+            elif kind not in (0, 1, 3, 4, 5):
+                raise ValueError('Unsupported material command')
+            if (size, stages) not in ((144, 1), (176, 3)):
+                raise ValueError('Unsupported material command')
+            texture = unpack(data, cursor + 112, 'I')[0]
+            if texture >= textures:
+                raise ValueError('Invalid base color texture')
+            material = texture
+            if stages == 3:
+                reflection, special = (unpack(data, cursor+i, 'I')[0] for i in (128,144))
+                if reflection >= textures or special != 0x888:
+                    raise ValueError('Unsupported layered material')
+                material = (texture, reflection)
         declaration, start, triangles, topology = unpack(data, cursor + size - 16, '4I')
         if declaration not in (32, 0x20028) or topology not in (0, 2):
             raise ValueError('Unsupported subset vertex declaration or topology')

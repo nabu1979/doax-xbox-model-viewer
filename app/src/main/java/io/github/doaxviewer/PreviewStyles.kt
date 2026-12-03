@@ -45,8 +45,8 @@ internal object PreviewStyles {
             val clay = JSONObject(materials.getJSONObject(i).toString())
             val pbr = clay.getJSONObject("pbrMetallicRoughness")
             pbr.put("baseColorFactor", JSONArray(listOf(0.58, 0.55, 0.52, 1.0)))
-            val texture = pbr.remove("baseColorTexture") as JSONObject
-            if (clay.optString("alphaMode") != "OPAQUE") {
+            val texture = pbr.remove("baseColorTexture") as? JSONObject
+            if (texture != null && clay.optString("alphaMode") != "OPAQUE") {
                 val image = images.getJSONObject(textures.getJSONObject(texture.getInt("index")).getInt("source"))
                 val view = views.getJSONObject(image.getInt("bufferView"))
                 val bitmap = BitmapFactory.decodeByteArray(bytes, start + view.optInt("byteOffset"), view.getInt("byteLength"))

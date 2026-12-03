@@ -104,7 +104,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
     def rigid(v,n,matrix):
         return mirror(xyz(matrix,v,True)), mirror(xyz(matrix,n))
     for op,sel,obj in primary_draws(cat):
-        mesh = read_mesh(model,obj)
+        mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             points = list(mesh.positions)
             if sel >= 128:

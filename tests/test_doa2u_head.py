@@ -10,6 +10,30 @@ from check_doa2u_bust import Geometry, check_pose
 
 
 class UltimateHeadTest(unittest.TestCase):
+    def test_untextured_draw_uses_diffuse_and_does_not_consume_a_texture_index(self):
+        from model_format import DiffuseMaterial, read_mesh
+
+        model = bytearray(512)
+        model[20:24] = b'MDL\0'
+        struct.pack_into('<II', model, 24, 1, 0)
+        struct.pack_into('<I', model, 40, 48)
+        model[48:52] = b'OBJ\0'
+        struct.pack_into('<II', model, 52, 0, 4)
+        struct.pack_into('<4I', model, 80, 3, 352, 3, 448)
+        draw = 48 + 160
+        struct.pack_into('<II', model, draw, 0x80000000, 128)
+        color = (.25, .5, 1., 1.)
+        struct.pack_into('<4f', model, draw + 32, *color)
+        struct.pack_into('<4I', model, draw + 112, 32, 0, 1, 2)
+        for i, (x, y) in enumerate(((0., 0.), (1., 0.), (0., 1.))):
+            struct.pack_into('<8f', model, 352 + 32*i, x, y, 0., 0., 0., 1., x, y)
+        struct.pack_into('<3H', model, 448, 0, 1, 2)
+
+        self.assertEqual(read_mesh(model, 0, ultimate=True).subsets,
+                         ((DiffuseMaterial(color), (0, 1, 2)),))
+        with self.assertRaises(ValueError):
+            read_mesh(model, 0)
+
     def test_full_body_seam_check_detects_an_open_joint_with_unchanged_topology(self):
         from check_doa2u_body_seams import check
         edge = Geometry([(0., 0., 0.), (1., 0., 0.)], ())

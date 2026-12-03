@@ -67,7 +67,7 @@ class FightingSkin:
             (1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:
             if session.ultimate:
-                mesh = read_mesh(model, obj)
+                mesh = read_mesh(model, obj, ultimate=True)
                 mesh = Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
                             mesh.uvs, mesh.weights, mesh.subsets)
             else:
@@ -99,7 +99,7 @@ class FightingSkin:
 
         for (a,b), (obj, samples, targets) in joints.items():
             if session.ultimate:
-                raw = read_mesh(model, obj)
+                raw = read_mesh(model, obj, ultimate=True)
                 mesh = Mesh(tuple(map(mirror, raw.positions)), tuple(map(mirror, raw.normals)),
                             raw.uvs, (), raw.subsets)
             else:

@@ -9,7 +9,7 @@ from playback import Playback
 
 # Personal banks retain the original engine names, including bayman.mot for Leon.
 PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
-                  "brad": "suiken", "christie": "gokei"}
+                  "brad": "suiken", "christie": "gokei", "bayman": "sambo"}
 
 
 def personal_bank(fighter):
@@ -68,6 +68,8 @@ class FightingPose:
         supported["ein"] = (3, "ein" if self.ultimate else "kte", "アイン")
         supported["leon"] = (8, "leo" if self.ultimate else "bay", "レオン")
         if self.ultimate:
+            supported.update(tina=(1, "tin", "ティナ"), hika=(7, "hel", "エレナ"),
+                             bayman=(24, "bay", "バイマン"))
             supported["hitomi"] = (21, "kor", "ヒトミ")
         else:
             supported.update(brad=(19, "sui", "ブラッド・ウォン"), christie=(20, "gok", "クリスティ"))
@@ -94,7 +96,7 @@ class FightingPose:
             actor, = wardrobe(self.rig, names, edition, only_select=self.select)
             base_stems = {key: stem + '00' for key, (_, stem, _) in supported.items()}
             # These HDD pairs have byte-identical namesakes. Use the verified first pair.
-            first_hdd_pair = {'ein': 288, 'hitomi': 312}.get(fighter)
+            first_hdd_pair = {'bayman': 274, 'ein': 288, 'hitomi': 312}.get(fighter)
             allowed = {"kasumi": (0, 1, 2, 3), "ayane": (0, 1, 2, 3),
                        "hitomi": (0, 1, 3)}.get(fighter, (0,))
             choices = {}

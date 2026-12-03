@@ -123,7 +123,7 @@ def head_glb(xpr, cat, exe, *, bust=False, torso=False, angles=(0., 0., 0.), che
         return xyz
 
     def geometry(obj):
-        mesh = read_mesh(model, obj)
+        mesh = read_mesh(model, obj, ultimate=True)
         return Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
                     mesh.uvs, (), mesh.subsets)
 
@@ -183,7 +183,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="k
                     mesh.uvs, (), mesh.subsets)
 
     for op, selector, obj in primary_draws(companion):
-        mesh = read_mesh(model, obj)
+        mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             node = add_object(doc, stem, obj, materials, reflected(mesh),
                               position_overrides=hair_positions if selector == 1 else None)
@@ -199,7 +199,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, stem="k
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
     for (a,b), (obj, samples, targets) in joint_records(companion, skip_empty_slots=True).items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
-        mesh = bend_joint(reflected(read_mesh(model, obj)), samples, targets, relative, allow_overwrite=True)
+        mesh = bend_joint(reflected(read_mesh(model, obj, ultimate=True)), samples, targets, relative, allow_overwrite=True)
         add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])
     add_materials(doc, stem, model, materials)
     return pack(doc)

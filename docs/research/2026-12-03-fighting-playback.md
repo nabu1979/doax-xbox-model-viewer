@@ -52,12 +52,12 @@ python tools/check_fighting_playback.py DOA3.iso ayane.glb --character ayane --m
 python tools/check_fighting_playback.py DOA2U.iso --sample-clips --character ryu --costume 0
 ```
 
-## 残っている人物・形式
+## 基本機能の検証時点で残っていた人物・形式
 
-| タイトル | まだアプリから選べないプレイアブル人物 |
+| タイトル | 当時アプリから選べなかったプレイアブル人物 |
 | --- | --- |
 | DOAX 北米版 | 全8人を選択可能 |
-| DOA2U | アイン、エレナ、ゲン・フー、ジャン・リー、ティナ、天狗、バース、バイマン、ヒトミ、レイファン、レオン |
+| DOA2U | アイン、エレナ、ゲン・フー、ジャン・リー、ティナ、バース、バイマン、ヒトミ、レイファン、レオン |
 | DOA3 日本版3.1 | アイン、エレナ、クリスティ、ゲン・フー、ザック、ジャン・リー、ティナ、ハヤテ、ハヤブサ、バース、バイマン、ヒトミ、ブラッド・ウォン、レイファン、レオン |
 
 人物名はゲームの名簿を用いた。DOA3のボス（幻羅／オメガ）は別枠。ディスクにはイベント用、共通モーション、特殊な選択番号もあり、個人MOT名とプレイアブル人物は必ずしも一対一にならない。[DOA2Uの人物名](https://github.com/NoRain211/doa2u-re/blob/203f071f4e59539534781e9ff7b68a9a897dc12d/tools/voice_editor.cs)・[DOA3の人物名](https://deadoralive.fandom.com/wiki/List_of_Dead_or_Alive_3_characters)・[ディスクの衣装・人物表](2026-12-02-title-inventory.md)

@@ -137,7 +137,14 @@ def add_materials(doc, label, model, mats):
         return decoded[index]
 
     # Keep image order identical to the existing one-stage exports.
-    for key in sorted(mats, key=lambda k: k if isinstance(k,tuple) else (k,-1)):
+    textured = []
+    for key, index in mats.items():
+        if isinstance(key, mf.DiffuseMaterial):
+            j['materials'][index] = dict(doubleSided=True, alphaMode='OPAQUE',
+                pbrMetallicRoughness=dict(baseColorFactor=key.rgba, metallicFactor=0, roughnessFactor=1))
+        else:
+            textured.append(key)
+    for key in sorted(textured, key=lambda k: k if isinstance(k,tuple) else (k,-1)):
         i = key[0] if isinstance(key,tuple) else key
         tex,rgba = pixels(i)
         if isinstance(key,tuple):
