@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 import struct
 import sys
@@ -35,6 +36,21 @@ def image(iso, cyclic=False):
 
 
 class TitleInventoryTest(unittest.TestCase):
+    def test_afs_filename_batches_preserve_index_and_ignore_trailing_fields(self):
+        from afs_extract import read_entries
+
+        count = 1025
+        payload = 16 + count * 8
+        directory = payload + count
+        table = b"".join(struct.pack("<II", payload+i, 1) for i in range(count))
+        names = [f"outfit{i}.xpr" for i in range(count)]
+        records = b"".join(name.encode().ljust(32, b"\0") + b"x"*16 for name in names)
+        archive = (struct.pack("<4sI", b"AFS\0", count) + table +
+                   struct.pack("<II", directory, len(records)) + bytes(count) + records)
+        entries = read_entries(BytesIO(archive))
+        self.assertEqual([e.name for e in entries], names)
+        self.assertEqual([e.offset for e in entries], list(range(payload, directory)))
+
     def test_nested_extents_and_certificate(self):
         with tempfile.TemporaryFile() as iso:
             image(iso)
