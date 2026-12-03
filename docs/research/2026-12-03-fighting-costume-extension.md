@@ -247,3 +247,5 @@ blender -b --python-exit-code 1 -P tools/check_doa2u_skirt_contacts.py -- DOA2U.
 | レイファン | 09・15・29・35 |
 | ティナ | 06 |
 | バース | 05 |
+
+33モデルすべてで、個人5モーションの末尾・先頭・中央の計495姿勢を原作の全身と照合した。頂点の最大距離は3.00×10⁻⁷未満、法線は3.87×10⁻⁶未満。個人012の画面18フレーム目を33モデルで保存し、全GLBのメッシュ・UV・埋め込み画像をBlenderで読み込めた。[衣装別の保存結果](fighting-wardrobe-verification.csv)
