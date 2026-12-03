@@ -210,7 +210,7 @@ def decode_clip(bank, table, previous, ultimate):
 
 class PersonalMotionBank(Mapping):
     """Index distinct personal clips and decode only the one currently in use."""
-    def __init__(self, data, ultimate):
+    def __init__(self, data, ultimate, *, keep_aliases=(0, 1, 12, 60, 61)):
         self.data = data
         self.ultimate = ultimate
         directory, self.previous = motion_directory(data)
@@ -218,7 +218,7 @@ class PersonalMotionBank(Mapping):
         self.frame_counts = {}
         seen = set()
         for slot, table in enumerate(directory):
-            if table in seen and slot not in (0, 1, 12, 60, 61):
+            if table in seen and slot not in keep_aliases:
                 continue
             seen.add(table)
             tracks, ends, _ = track_layout(data, table, self.previous[table], ultimate)
@@ -242,6 +242,30 @@ class PersonalMotionBank(Mapping):
                 raise ValueError("Inconsistent indexed MOT duration")
             self.active_table, self.active_clip = table, clip
         return self.active_clip
+
+
+class FighterMotions(Mapping):
+    """Stable picker keys for the fighter's personal bank and the disc's shared bank."""
+    COMMON_BASE = 0x2000
+
+    def __init__(self, personal, common=None):
+        self.personal = personal
+        self.common = common
+        self.frame_counts = dict(personal.frame_counts)
+        if common is not None:
+            self.frame_counts.update((self.COMMON_BASE + slot, count)
+                                     for slot, count in common.frame_counts.items())
+
+    def __iter__(self):
+        return iter(self.frame_counts)
+
+    def __len__(self):
+        return len(self.frame_counts)
+
+    def __getitem__(self, key):
+        if key >= self.COMMON_BASE and self.common is not None:
+            return self.common[key - self.COMMON_BASE]
+        return self.personal[key]
 
 
 def pose_matrices(exe, offsets, pose, *, wrists=False):

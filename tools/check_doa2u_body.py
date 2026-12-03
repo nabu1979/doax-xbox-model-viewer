@@ -233,13 +233,18 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
 
 def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     from viewer_session import open_session, personal_bank
+    from doa3_motion import FighterMotions
     with iso.open('rb') as f:
         session = open_session(f.fileno(), character, -1, costume, character)
     if not session.ultimate:
         raise ValueError('Expected DOA2 Ultimate Disc 2')
     rig, model, cat, stem = session.rig, bytes(session.model), bytes(session.cat), session.stem
     _, _, archives = catalog_from_iso(iso)
-    item, = (entry for entry in archives['doa2/datahdd.afs'].values() if entry['name'].lower()==personal_bank(character))
+    filename = personal_bank(character)
+    if slot >= FighterMotions.COMMON_BASE:
+        filename = 'comon.mot'
+        slot -= FighterMotions.COMMON_BASE
+    item, = (entry for entry in archives['doa2/datahdd.afs'].values() if entry['name'].lower() == filename)
     with iso.open('rb') as f:
         bank = Disc(f.fileno()).read(item['offset'],item['size'])
     clip = read_clip(bank,slot,ultimate=True)

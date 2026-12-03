@@ -1,4 +1,4 @@
-"""Read each distinct personal MOT clip on a supported DOA2U or DOA3 disc."""
+"""Read each distinct personal and shared MOT clip on a supported DOA2U or DOA3 disc."""
 import argparse
 import math
 from pathlib import Path
@@ -6,7 +6,7 @@ import struct
 
 from afs_extract import read_entries
 from disc import Disc
-from doa3_motion import Disc2PackedRootClip, PersonalMotionBank, read_clip
+from doa3_motion import Disc2PackedRootClip, PersonalMotionBank, motion_directory, read_clip
 from inspect_title import ArchiveView
 from viewer_session import DOA2U_PACKED_MOTIONS, FightingPose, open_session, personal_bank, personal_bank_entries
 
@@ -50,6 +50,23 @@ def audit(iso):
             print(fighter, slot, 'slots,', len(tables), 'distinct clips, packed rotations', packed)
             total_slots += slot
             total_clips += len(tables)
+        if 'comon.mot' in banks:
+            member = entries[banks['comon.mot']]
+            data = disc.read(offset + member.offset, member.size)
+            common = session.clips.common
+            all_slots, _ = motion_directory(data)
+            assert set(common.tables.values()) == set(all_slots)
+            assert len(common) == len(set(all_slots))
+            frames = 0
+            for slot, count in common.frame_counts.items():
+                clip = session.clips[session.clips.COMMON_BASE + slot]
+                direct = read_clip(data, slot, ultimate=session.ultimate)
+                assert clip.count == direct.count == count
+                for tick in (0, count // 2, count - 1):
+                    pose = clip.sample(tick)
+                    assert pose == direct.sample(tick) and all(map(math.isfinite, pose))
+                frames += count
+            print(session.edition, len(common), 'distinct shared clips,', frames, 'frames')
     print(session.edition, total_slots, 'slots,', total_clips, 'distinct personal clips')
 
 

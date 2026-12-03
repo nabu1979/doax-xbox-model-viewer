@@ -58,9 +58,11 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
 
     fun bind(info: JSONObject, slot: Int, tick: Int) {
         val clips = info.getJSONArray("clips")
+        val commonBase = info.optInt("commonMotionBase", Int.MAX_VALUE)
         motions = (0 until clips.length()).map {
             val row = clips.getJSONArray(it)
-            Motion(row.getInt(0), row.getInt(1))
+            val key = row.getInt(0)
+            Motion(key, row.getInt(1), if (key >= commonBase) key - commonBase else null)
         }
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])

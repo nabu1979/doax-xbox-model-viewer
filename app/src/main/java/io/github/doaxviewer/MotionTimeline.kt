@@ -1,7 +1,7 @@
 package io.github.doaxviewer
 
-data class Motion(val slot: Int, val frames: Int) {
-    override fun toString() = "モーション %03d".format(slot)
+data class Motion(val slot: Int, val frames: Int, val commonSlot: Int? = null) {
+    override fun toString() = commonSlot?.let { "共通モーション %03d".format(it) } ?: "モーション %03d".format(slot)
 }
 
 internal data class MotionPosition(val motion: Motion, val tick: Int, val ended: Boolean)
