@@ -8,7 +8,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EDI, UC_X86_REG_ESP
 
 from check_fighting_hair import Replay
-from check_doa3_native_skirt import Disc3Cloth, combined_buffer
+from check_doa3_native_skirt import Disc3Cloth, SharedClothBuffer, combined_buffer
 from doa3_cloth import Disc3Skirt
 from check_reference import Glb
 from doa3_motion import pose_matrices
@@ -26,11 +26,16 @@ def check(session, slot, tick, glb):
                 for bone, obj in Disc3Skirt.panel_meshes(session.stem)
                 if obj in native.embedded_parents}
     garment_frames = {}
+    shared = {obj: SharedClothBuffer(session, pieces) for obj, pieces in garments.items()
+              if any(p.shared_normals for p in pieces)}
+    shared_raw = {}
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame))
         native.frame(frame, worlds)
         for obj, pieces in garments.items():
             garment_frames[obj] = [(c, c.step(frame, worlds)) for c in pieces]
+            if obj in shared:
+                shared_raw[obj] = shared[obj].step(frame, worlds, garment_frames[obj])
     cpu = native.cpu
     observed = []
     def collect(machine, addr, size, user):
@@ -81,7 +86,7 @@ def check(session, slot, tick, glb):
         assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(world), strict=True)) < 1e-5
         prim = glb.doc['meshes'][node['mesh']]['primitives'][0]
         count = native.vertex_counts[oid]
-        buffer = (combined_buffer(garment_frames[oid], native) if oid in garments
+        buffer = (combined_buffer(garment_frames[oid], native, shared_raw=shared_raw.get(oid)) if oid in garments
                   else cpu.mem_read(native.buffers[oid], 32*count))
         for attribute, layout in (('POSITION', '<3f20x'), ('NORMAL', '<12x3f8x')):
             acc = glb.doc['accessors'][prim['attributes'][attribute]]

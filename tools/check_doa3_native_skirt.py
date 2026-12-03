@@ -53,12 +53,16 @@ class Disc3Cloth:
                 relocate(normals+field)
             self.surface = Disc3Surface.read(data, normals, model, self.stream, count)
         self.binding = SkirtBinding.read(data, at, count)
-        # Kasumi also has an open strip in the same rigid mesh. Check that
-        # its position and normal updates cannot feed or replace this panel.
+        self.shared_normals = set()
+        self.directory_slot = None
+        # Sibling positions must be independent. A second writer for the same
+        # fixed vertex normal needs the shared-buffer replay below.
         for offset in range(0, len(data)-7, 8):
             kind, other = struct.unpack_from('<II', data, offset)
             if kind == 255:
                 break
+            if kind == 2 and other == at:
+                self.directory_slot = offset // 8
             if kind != 2 or other == at or data[other+2:other+5] != data[at+2:at+5]:
                 continue
             sibling = SkirtBinding.read(data, other, count)
@@ -70,7 +74,10 @@ class Disc3Cloth:
                 sibling_surface = Disc3Surface.read(data, related, model, self.stream, count)
                 assert self.binding.targets.isdisjoint(sibling_surface.sources)
                 if self.surface:
-                    assert self.surface.destinations.keys().isdisjoint(sibling_surface.destinations)
+                    shared = self.surface.destinations.keys() & sibling_surface.destinations.keys()
+                    assert shared.isdisjoint(self.binding.targets | sibling.targets)
+                    self.shared_normals.update(shared)
+        assert self.directory_slot is not None
         n.install_buffer(model, self.obj)
         n.cpu.reg_write(UC_X86_REG_EAX, n.section+at)
         n.cpu.reg_write(UC_X86_REG_ESI, n.records)
@@ -103,7 +110,7 @@ class Disc3Cloth:
         if not opened or has_closed:
             pieces.append(cls(session, parent=parent, obj=obj))
         pieces.extend(cls(session, parent=parent, obj=obj, entry=entry) for entry in opened)
-        return pieces
+        return sorted(pieces, key=lambda p: p.directory_slot)
 
     def check_strand_writes(self, strands):
         obj = self.obj
@@ -141,8 +148,55 @@ class Disc3Cloth:
         return errors
 
 
-def combined_buffer(frames, strands=None):
-    """Reconstruct a mesh from the actual independent retail writes to its shared stream."""
+class SharedClothBuffer:
+    """Replay all records against one native vertex buffer, in CAT registration order."""
+    def __init__(self, session, pieces):
+        prototype = pieces[0]
+        n = self.native = Replay(False, session.rig, bytes(session.model), bytes(session.cat), register_hair=False)
+        self.obj = prototype.obj
+        self.count = len(pieces)
+        n.install_buffer(bytes(session.model), self.obj)
+        start, end = struct.unpack_from('<II', session.cat, 8)
+        data = session.cat[start:end]
+        n.cpu.mem_write(n.section, bytes(data))
+        state = n.states
+        for index, piece in enumerate(pieces):
+            assert piece.obj == self.obj and piece.parent == prototype.parent
+            # Each isolated replay already relocated this CAT record and its normal tables.
+            source = piece.native.cpu
+            at = piece.record_offset
+            n.cpu.mem_write(n.section+at+0x34, bytes(source.mem_read(n.section+at+0x34, 0x28)))
+            table, = struct.unpack_from('<I', data, at+0x4c)
+            if table:
+                n.cpu.mem_write(n.section+table+4, bytes(source.mem_read(n.section+table+4, 20)))
+            n.cpu.reg_write(UC_X86_REG_EAX, n.section+at)
+            n.cpu.reg_write(UC_X86_REG_ESI, n.records+index*0x280)
+            n.call(0x3e1f0, state)
+            count = n.cpu.reg_read(UC_X86_REG_EAX)
+            assert count == piece.columns*(piece.levels+1)
+            state += 64*count
+        assert state < n.stop
+
+    def step(self, tick, worlds, frames):
+        n = self.native
+        for bone, world in enumerate(worlds):
+            n.cpu.mem_write(n.worlds+bone*64, struct.pack('<16f', *world))
+            n.cpu.mem_write(n.inverses+bone*64, struct.pack('<16f', *inverse_affine(world)))
+        n.writes[self.obj].clear()
+        if tick:
+            n.call(0x3ec90, n.records, self.count)
+        else:
+            for index in range(self.count):
+                n.cpu.reg_write(UC_X86_REG_EAX, n.records+index*0x280)
+                n.call(0x3e520)
+        assert n.writes[self.obj] == set().union(*(piece.native.writes[self.obj] for piece, _ in frames))
+        raw = bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+        combined_buffer(frames, shared_raw=raw)
+        return raw
+
+
+def combined_buffer(frames, strands=None, *, shared_raw=None):
+    """Merge the retail writes and check shared normals against the original batch."""
     first, base = frames[0]
     obj = first.obj
     merged = bytearray(base)
@@ -150,10 +204,15 @@ def combined_buffer(frames, strands=None):
     for piece, raw in frames[1:]:
         assert (piece.parent, piece.obj, len(raw)) == (first.parent, obj, len(base))
         touched = piece.native.writes[obj]
-        assert written.isdisjoint(touched)
+        overlaps = written & touched
+        if overlaps:
+            assert shared_raw is not None
+            assert all(12 <= byte % 32 < 24 and byte//32 in piece.shared_normals for byte in overlaps)
         for offset in touched:
             merged[offset] = raw[offset]
         written.update(touched)
+    if shared_raw is not None:
+        assert bytes(merged) == shared_raw
     if strands:
         for piece, _ in frames:
             piece.check_strand_writes(strands)
@@ -210,6 +269,7 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
         session = open_session(source.fileno(), character, -1, costume, character)
     pieces = Disc3Cloth.for_mesh(session, parent, obj)
     cloth = pieces[0]
+    shared = SharedClothBuffer(session, pieces) if any(p.shared_normals for p in pieces) else None
     strands = None
     if candidate and session.has_hair and (cloth.parent == 1 or (cloth.parent, cloth.obj) in session.body_strands):
         replay = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
@@ -231,6 +291,7 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
         frames = [(piece, piece.step(frame, worlds)) for piece in pieces]
+        shared_raw = shared.step(frame, worlds, frames) if shared else None
         if strands:
             strands.frame(frame, worlds)
         for piece, raw in frames:
@@ -242,7 +303,7 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     if simulations:
         print('Maximum particle state and rendered vertex distance', state_error)
     if candidate:
-        raw = combined_buffer(frames, strands)
+        raw = combined_buffer(frames, strands, shared_raw=shared_raw)
         print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, cloth, raw))
     print(session.stem, motion, tick+1, 'frames, maximum position / normal distances', *maxima)
 

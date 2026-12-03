@@ -261,6 +261,24 @@ class KasumiAssemblyTest(unittest.TestCase):
             self.assertEqual(project_contact(7, shape, a, ultimate=False), (expected, True))
             self.assertEqual(project_tapered_capsule(shape, a, b), (expected, (radius, .25, z)))
 
+    def test_shared_cloth_normals_split_their_previous_skin_aliases(self):
+        from types import SimpleNamespace
+        from fighting_cloth import ClothMesh
+
+        def piece(aliases, srcs, ultimate=False):
+            return SimpleNamespace(obj=2, parent=2, world_count=3, ultimate=ultimate,
+                                   representatives=aliases, rest_positions={}, rest_normals=dict.fromkeys(aliases),
+                                   surface=SimpleNamespace(sources=srcs), binding=SimpleNamespace(targets=set()))
+
+        first = piece({0: 0, 1: 0}, (2,))
+        second = piece({1: 1, 3: 1}, (4,))
+        self.assertEqual(ClothMesh([first, second]).representatives, {0: 0, 1: 1, 3: 3})
+        second.binding.targets.add(1)
+        with self.assertRaises(ValueError):
+            ClothMesh([first, second])
+        with self.assertRaises(ValueError):
+            ClothMesh([first, piece({1: 1}, (), ultimate=True)])
+
     def test_open_strip_shares_only_the_matching_seam_vertex(self):
         from fighting_cloth import SkirtBinding
 

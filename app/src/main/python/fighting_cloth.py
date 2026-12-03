@@ -115,7 +115,7 @@ class SkirtBinding:
 
 
 class ClothMesh:
-    """Independent cloth simulations that write different vertices of one draw mesh."""
+    """Cloth records in draw order, with independent particle positions."""
     def __init__(self, pieces):
         self.pieces = pieces
         self.obj, self.parent = pieces[0].obj, pieces[0].parent
@@ -124,17 +124,28 @@ class ClothMesh:
         self.rest_normals = {}
         self.rest_positions = {}
         sources, targets = set(), set()
+        split_joints = set()
         for piece in pieces:
             reads = set(piece.surface.sources) if piece.surface else set()
+            shared = self.representatives.keys() & piece.representatives.keys()
             if (piece.parent != self.parent or piece.obj != self.obj
-                    or self.representatives.keys() & piece.representatives.keys()
-                    or sources & piece.binding.targets or targets & reads):
+                    or (shared and piece.ultimate)
+                    or sources & piece.binding.targets or targets & reads
+                    or shared - (self.rest_normals.keys() & piece.rest_normals.keys())
+                    or shared & (targets | piece.binding.targets)):
                 raise ValueError('Cloth simulations on this mesh depend on each other')
+            # Normal-only vertices may have two writers. Split aliases of either
+            # writer before the final CAT record supplies the displayed direction.
+            previous = {self.representatives[v] for v in shared}
+            following = {piece.representatives[v] for v in shared}
+            split_joints.update(v for v, k in self.representatives.items() if k in previous)
+            split_joints.update(v for v, k in piece.representatives.items() if k in following)
             self.representatives.update(piece.representatives)
             self.rest_normals.update(piece.rest_normals)
             self.rest_positions.update(piece.rest_positions)
             targets.update(piece.binding.targets)
             sources.update(reads)
+        self.representatives.update((v, v) for v in split_joints)
 
     def reset(self):
         for piece in self.pieces:
