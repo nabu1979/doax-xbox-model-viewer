@@ -1,4 +1,4 @@
-"""Compare Kasumi's DOA3 disc menu and file choices with the Japanese 3.1 executable."""
+"""Compare a fighter's DOA3 disc menu and file choices with the Japanese 3.1 executable."""
 import argparse
 from pathlib import Path
 import struct
@@ -11,11 +11,13 @@ from unicorn import Uc, UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
 
-def check(path, *, companions=False):
+def check(path, *, select=5, companions=False):
     edition, catalog, archives = catalog_from_iso(path)
     if edition != 'DOA3 Japan 3.1':
         raise ValueError("Expected DOA3 Japan 3.1")
-    actor = next(row for row in catalog if row['select'] == 5)
+    actor = next((row for row in catalog if row['select'] == select), None)
+    if not actor or not actor.get('variants'):
+        raise ValueError(f'No disc-backed wardrobe for selector {select}')
     members = archives['loadfile.afs']
     with path.open('rb') as source:
         disc = Disc(source.fileno())
@@ -28,7 +30,7 @@ def check(path, *, companions=False):
     stack, stop, read_entry = 0xcf8000, 0xcf9000, 0xcf9010
     # Expose every disc row without depending on save data. The selector,
     # costume ID arithmetic and both file lookups still run in the game code.
-    prefix = rig.data[rig.pos(0x2ff868 + 5)]
+    prefix = rig.data[rig.pos(0x2ff868 + select)]
     cpu.mem_write(0x59fb16 + prefix, bytes([len(actor['widths'])]))
     cpu.mem_write(0x5b2130, struct.pack('<I', read_entry))
     observed = []
@@ -55,12 +57,12 @@ def check(path, *, companions=False):
             raise ValueError("Costume routine did not return")
 
     for variant in actor['variants']:
-        cpu.reg_write(UC_X86_REG_EAX, 5)
+        cpu.reg_write(UC_X86_REG_EAX, select)
         cpu.reg_write(UC_X86_REG_EDX, variant['row'])
         call(0xcd870, variant['column'])
         costume = cpu.reg_read(UC_X86_REG_EAX) & 255
         observed.clear()
-        cpu.reg_write(UC_X86_REG_ECX, 5)
+        cpu.reg_write(UC_X86_REG_ECX, select)
         call(0x86060, 0)
         if costume != variant['costume'] or observed != [variant['xpr'], variant['cat']]:
             raise ValueError(f"Menu or asset mismatch for {variant}: {costume}, {observed}")
@@ -88,6 +90,7 @@ def check(path, *, companions=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    parser.add_argument('--companions', action='store_true', help='Check all 60 section offsets in the actual CAT members')
+    parser.add_argument('--select', type=int, default=5, help='Original fighter selector (default: Kasumi)')
+    parser.add_argument('--companions', action='store_true', help='Check all four section offsets in each actual CAT member')
     args = parser.parse_args()
-    check(args.iso, companions=args.companions)
+    check(args.iso, select=args.select, companions=args.companions)
