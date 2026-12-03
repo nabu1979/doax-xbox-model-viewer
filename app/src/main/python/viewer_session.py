@@ -16,6 +16,14 @@ PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
 DOA3_DEFAULT_OUTFITS = {"hitomi": 5}
 
 
+# Disc 2 personal motions with a sampled pelvis rotation verified against the XBE.
+DOA2U_PACKED_MOTIONS = {
+    "kasumi": (105, 498), "ayane": (105, 456), "genfu": (493, 650, 801),
+    "ryu": (650,), "janlee": (650,), "zack": (650,), "ein": (650,),
+    "leifan": (650,), "leon": (650,), "hika": (650,), "hitomi": (902,),
+}
+
+
 # Verified Disc 2 wardrobe IDs, intersected with the original character menu.
 DOA2U_OUTFITS = {
     "ayane": range(20),
@@ -75,7 +83,7 @@ class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
     def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
         from doa2u_head import restore_member
-        from doa3_motion import read_clip
+        from doa3_motion import Disc2PackedRootClip, read_clip
         from fighting_costumes import wardrobe
         from inspect_title import ArchiveView
         from rig import Rig
@@ -183,6 +191,14 @@ class FightingPose:
             raise ValueError(f"ISOに必要な資産がありません ({filename})")
         bank = read(mot_archive, banks[filename], filename)
         self.clips = {slot: read_clip(bank, slot, ultimate=self.ultimate) for slot in (0, 1, 12, 60, 61)}
+        if self.ultimate:
+            for slot in DOA2U_PACKED_MOTIONS.get(fighter, ()):
+                try:
+                    clip = read_clip(bank, slot, ultimate=True)
+                except ValueError:
+                    continue
+                if isinstance(clip, Disc2PackedRootClip):
+                    self.clips[slot] = clip
         self.frozen = self.frame_key = None
         self.skin = None
 

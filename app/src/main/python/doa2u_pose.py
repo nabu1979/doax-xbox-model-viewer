@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 import struct
 
+from doa3_motion import Disc2PackedAngle
 from fighting_hair import ultimate_inverse_length, normalized
 from model_skeleton import HALF_PI, blend, f32, identity, multiply, swing
 from model_skeleton import sine_cosine as polynomial_sine_cosine
@@ -12,6 +13,8 @@ RADIANS_PER_UNIT = f32(math.tau / 65536)
 
 
 def motion_angle(radians):
+    if isinstance(radians, Disc2PackedAngle):
+        return radians.units
     return int(f32(f32(radians) * ANGLE_UNITS))
 
 

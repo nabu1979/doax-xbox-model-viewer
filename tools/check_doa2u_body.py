@@ -59,6 +59,13 @@ class NativeActor:
         pointers = self.track_buffer+table-first
         n.write(pointers, *(self.track_buffer+v-first for v in tracks))
         n.call(0xee660,self.actor,pointers)
+        self.packed_root = tracks[3] == tracks[4] == tracks[5]
+        if self.packed_root:
+            # The battle reader selects mode 2 for an interleaved rotation triplet.
+            self.root_group = struct.unpack_from('<3B', self.rig.data, self.rig.pos(0x699c68)).index(3)
+            state = self.actor+0x548+0x54*self.root_group
+            n.call(0xe1580, state, pointers+12)
+            assert struct.unpack('<H', n.cpu.mem_read(state, 2))[0] == 2
 
     def frame(self, tick):
         n, a, p = self.native, self.actor, self.pose
@@ -66,7 +73,8 @@ class NativeActor:
         n.call(0xe1220,a+0xb0,frame,p)
         n.write(a+0x84,n.read(p+4))
         for i in range(3):
-            n.call(0xe1300,a+0x548+0x54*i,frame,p+0x3c+12*i)
+            reader = 0xe1600 if self.packed_root and i == self.root_group else 0xe1300
+            n.call(reader,a+0x548+0x54*i,frame,p+0x3c+12*i)
         for i in range(4):
             block = a+0x138+0x110*i
             n.call(0xe1220,block,frame,p+12+12*i)
@@ -246,7 +254,11 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     matrix_error = center_error = 0.
     for frame in range(clip.count if tick is None else tick+1):
         worlds = native.frame(frame)
-        actual = pose_matrices(prepared,clip.sample(frame), split_wrists=uses_split_wrists(cat))
+        pose = clip.sample(frame)
+        if native.packed_root:
+            raw = native.native.cpu.mem_read(native.pose+0x3c+12*native.root_group, 12)
+            assert struct.unpack('<3I', raw) == tuple(angle.units for angle in pose[3:6])
+        actual = pose_matrices(prepared,pose, split_wrists=uses_split_wrists(cat))
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))

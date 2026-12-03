@@ -66,6 +66,27 @@ class FightingMotionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     read_clip(bank, slots)
 
+    def test_disc2_packed_pelvis_rotation_preserves_native_angle_units(self):
+        from doa2u_pose import motion_angle
+        scalar = key(0, 2, 1) + key(0)
+        start = 8
+        packed = start + 41 * len(scalar)
+        rotations = [(65535, 32768, 0), (24681, 17, 39), (7, 19, 65000)]
+        data = b''.join(struct.pack('<3H', *row) for row in rotations)
+        starts = [start+i*len(scalar) for i in range(41)]
+        starts[3:3] = [packed]*3
+        def bank(data):
+            table = packed+len(data)
+            return struct.pack('<II', table, 0) + 41*scalar + data + struct.pack('<44I', *starts)
+        valid = bank(data+b'\0\0')
+        clip = read_clip(valid, 0, ultimate=True)
+        for tick in (2, 0, 1):
+            self.assertEqual(tuple(map(motion_angle, clip.sample(tick)[3:6])), rotations[tick])
+        with self.assertRaisesRegex(ValueError, 'rotation span'):
+            read_clip(bank(data[:-2]), 0, ultimate=True)
+        with self.assertRaisesRegex(ValueError, 'scalar track table'):
+            read_clip(valid, 0)
+
     def test_scalar_directory_aliases_stay_in_bounds(self):
         track = key(0, 2, 1) + key(10000)
         base = 4020

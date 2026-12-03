@@ -131,6 +131,24 @@ def scalar_track(data, *, ultimate=False):
     raise ValueError("Missing MOT track terminator")
 
 
+class Disc2PackedAngle(float):
+    """A radian value which also preserves the exact unsigned Xbox rotation."""
+    def __new__(cls, units):
+        angle = super().__new__(cls, units * (math.tau/65536))
+        angle.units = units
+        return angle
+
+
+@dataclass(frozen=True)
+class Disc2PackedRootClip(Clip):
+    rotations: tuple
+
+    def sample(self, tick):
+        pose = super().sample(tick)
+        pose[3:6] = [Disc2PackedAngle(u) for u in self.rotations[tick]]
+        return pose
+
+
 def read_clip(bank, slot, *, ultimate=False):
     # Personal MOT directories terminate with a null pointer. Their lengths
     # differ by fighter; the first track follows the terminator.
@@ -151,14 +169,25 @@ def read_clip(bank, slot, *, ultimate=False):
     previous = max((p+176 for p in directory if p < table), default=start)
     tracks = struct.unpack_from('<44I', bank, table)
     boundaries = sorted(set(tracks))
-    if len(boundaries) != 44 or boundaries[0] < previous or boundaries[-1]+4 > table:
+    packed_root = ultimate and len(boundaries) == 42 and tracks[3] == tracks[4] == tracks[5]
+    if (len(boundaries) != 44 and not packed_root) or boundaries[0] < previous or boundaries[-1]+4 > table:
         raise ValueError("Unsupported scalar track table")
     ends = dict(zip(boundaries, boundaries[1:]+[table]))
-    parsed = tuple(scalar_track(memoryview(bank)[start:ends[start]], ultimate=ultimate) for start in tracks)
-    durations = {track[-1].start for track in parsed}
+    parsed = tuple(None if packed_root and i in (3, 4, 5) else
+                   scalar_track(memoryview(bank)[start:ends[start]], ultimate=ultimate)
+                   for i, start in enumerate(tracks))
+    durations = {track[-1].start for track in parsed if track is not None}
     if len(durations) != 1:
         raise ValueError("Inconsistent personal motion track durations")
-    return Clip(1 + durations.pop(), parsed)
+    count = 1 + durations.pop()
+    if packed_root:
+        start = tracks[3]
+        size = count * 6
+        if ends[start]-start != ((size+3) & ~3):
+            raise ValueError("Invalid packed DOA2U rotation span")
+        rotations = tuple(struct.iter_unpack('<3H', memoryview(bank)[start:start+size]))
+        return Disc2PackedRootClip(count, parsed, rotations)
+    return Clip(count, parsed)
 
 
 def pose_matrices(exe, offsets, pose, *, wrists=False):
