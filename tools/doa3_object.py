@@ -277,6 +277,25 @@ def hair_layer_draws(companion):
     raise ValueError("Missing end of secondary directory")
 
 
+def accessory_draws(companion):
+    """Normal type-3 attachments drawn directly with their parent bone."""
+    start, end = struct.unpack_from('<2I', companion, 8)
+    section = memoryview(companion)[start:end]
+    result = {}
+    for at in range(0,len(section)-7,8):
+        kind, record = struct.unpack_from('<2I', section, at)
+        if kind == 255:
+            break
+        if kind != 3:
+            continue
+        obj, mode, bone = struct.unpack_from('<HBB', section, record)
+        if mode == 1:
+            if bone >= 17 or any(struct.unpack_from('<3H', section, record+20)) or obj in result:
+                raise ValueError('Unsupported accessory transform')
+            result[obj] = (bone, struct.unpack_from('<3f', section, record+4))
+    return result
+
+
 def rigid_objects(companion):
     return tuple(obj for bone, obj in rigid_draws(companion) if bone < 17)
 
@@ -335,6 +354,9 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         draw_offsets = {s.head: s.root for s in read_head_strands(model, companion, False) if s.separate_draw}
         parts.extend((1, obj) for obj in draw_offsets)
         parts.extend(hair_layer_draws(companion))
+    for obj, (bone, offset) in accessory_draws(companion).items():
+        parts.append((bone, obj))
+        draw_offsets[obj] = offset
     seam_sources = {}
     records = joint_records(companion, seam_sources=seam_sources)
     table = exe.word(exe.pos(0x2dc578 + select*4))

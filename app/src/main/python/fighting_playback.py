@@ -6,7 +6,7 @@ from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_skirt import SkirtContact
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
+from doa3_object import accessory_draws, hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, doa3_hair_worlds
 from joints import blended, frames, inverse_affine, xyz
@@ -47,6 +47,7 @@ class FightingSkin:
         self.hair_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
         self.skirt = None
+        self.accessories = {}
         self.seams = {}
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
@@ -61,6 +62,8 @@ class FightingSkin:
             if self.hair:
                 self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))
+            self.accessories = accessory_draws(session.cat)
+            self.draws.extend((bone, obj) for obj,(bone, _) in self.accessories.items())
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
@@ -96,6 +99,8 @@ class FightingSkin:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
                 rigid = (self.bone('hair_anchor', obj) if self.hair and obj in self.hair.draw_offsets
                          else self.bone('world', bone))
+                if obj in self.accessories:
+                    rigid = self.bone('accessory', obj)
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
                 if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
@@ -206,6 +211,10 @@ class FightingSkin:
             kind, a, *rest = key
             if kind == 'world':
                 matrix = worlds[a]
+            elif kind == 'accessory':
+                bone, offset = self.accessories[a]
+                matrix = worlds[bone].copy()
+                matrix[12:15] = xyz(matrix, offset, True)
             elif kind == 'skirt':
                 matrix = worlds[self.skirt.parent].copy()
                 matrix[12:15] = xyz(matrix, skirt[a], True)
