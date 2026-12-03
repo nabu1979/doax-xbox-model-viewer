@@ -95,10 +95,12 @@ class FightingPose:
             base_stems = {key: stem + '00' for key, (_, stem, _) in supported.items()}
             # These HDD pairs have byte-identical namesakes. Use the verified first pair.
             first_hdd_pair = {'ein': 288, 'hitomi': 312}.get(fighter)
+            allowed = {"kasumi": (0, 1, 2, 3), "ayane": (0, 1, 2, 3),
+                       "hitomi": (0, 1, 3)}.get(fighter, (0,))
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
-                if idx not in ((0, 1, 2, 3) if fighter == 'kasumi' else (0,)):
+                if idx not in allowed:
                     continue
                 stem = f'{prefix}{idx:02d}'
                 eligible = ('doa2/datadvd.afs',) if fighter == 'kasumi' and idx == 0 else tuple(archives)
@@ -133,8 +135,10 @@ class FightingPose:
             base_stems = {key: v['stem'].lower() for key, (select, _, _) in supported.items()
                           for v in catalog[select]['variants'] if v['costume'] == 0}
             choices = {v['costume']: v for v in actor['variants']}
+            allowed = {"kasumi": KASUMI_BODY_COSTUMES, "ayane": (0, 1, 2, 3, 4),
+                       "zack": (0, 1)}.get(fighter, (0,))
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
-                           if i in (KASUMI_BODY_COSTUMES if fighter == 'kasumi' else {0}) and dvd[1][v['xpr']].size >= 40
+                           if i in allowed and dvd[1][v['xpr']].size >= 40
                            and dvd[1][v['cat']].size >= 20]
             if fighting_outfit not in dict(self.outfits):
                 raise ValueError("この衣装はまだ表示できません。")

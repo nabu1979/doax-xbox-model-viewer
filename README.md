@@ -2,7 +2,7 @@
 
 初代Xbox『Dead or Alive Xtreme Beach Volleyball』北米版のISOから、プレイアブル8人を端末内で表示するAndroidアプリです。全328種類のうち各キャラクターが着用できる307着から衣装を選び、ISO内のモーションを再生して、選んだ瞬間の姿勢をテクスチャ付きの静止GLBとして保存できます。
 
-開発ブランチでは **DOA2 Ultimate Disc 2** と **DOA3 日本版3.1** も再生できます。設定で各ISOを一度登録すると、通常画面のタイトル欄で切り替えられます。DOA2Uは11人、DOA3は12人に対応します。かすみはDOA2Uで衣装00–03、DOA3で00・01・06・11・14を選べます。他の対応人物は初期衣装を表示できます。人物ごとの5モーションを再生し、指定したフレームをテクスチャ付き静止GLBに保存できます。[対応表と照合結果](docs/research/2026-12-03-fighting-costume-extension.md)
+開発ブランチでは **DOA2 Ultimate Disc 2** と **DOA3 日本版3.1** も再生できます。設定で各ISOを一度登録すると、通常画面のタイトル欄で切り替えられます。DOA2Uは11人、DOA3は12人に対応します。DOA2Uではかすみ・あやね各4着、ヒトミ3着、DOA3ではかすみ・あやね各5着、ザック2着を選べます。残りの対応人物は初期衣装で表示できます。人物ごとの5モーションを再生し、指定したフレームをテクスチャ付き静止GLBに保存できます。[対応表と照合結果](docs/research/2026-12-03-fighting-costume-extension.md)
 
 **[試用版APK 0.4.0をダウンロード（arm64・約29 MB）](https://drive.google.com/file/d/1Mwhd4ppJ589c8-EEGLUUK9TLdeQI5--e/view?usp=drivesdk)**
 
