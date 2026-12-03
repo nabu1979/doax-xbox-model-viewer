@@ -302,30 +302,46 @@ class PersonalMotionBank(Mapping):
 
 def timed_action(bank, begin, end, personal):
     """Return only complete unit-speed chains ending in the game's release command."""
+    # The original command handlers consume these operands without selecting
+    # a new MOT or changing the source clock. Their other effects are separate.
+    event_words = {3: 2, 46: 3, 56: 2, 66: 2, 76: 4, 81: 2}
+    if personal.ultimate:
+        event_words[116] = 3
     spans = []
     pos = begin
-    while pos + 6 <= end and struct.unpack_from('<H', bank, pos)[0] == 0:
-        slot, first = struct.unpack_from('<HH', bank, pos + 2)
-        pos += 6
-        if slot not in personal.frame_counts or first < 1:
-            return None
-        if pos + 4 <= end and struct.unpack_from('<HH', bank, pos) == (2, 10):
-            pos += 4  # 10 tenths = ordinary speed.
-        # Disc 2 may issue an ancillary event before the wait. The original
-        # actor clock is replayed independently to check its MOT selections.
-        if personal.ultimate and pos + 6 <= end and struct.unpack_from('<H', bank, pos)[0] == 116:
+    slot = None
+    first = until = 0
+    while pos + 2 <= end:
+        op, = struct.unpack_from('<H', bank, pos)
+        if op == 0:
+            if pos + 6 > end or (slot is not None and first == until):
+                return None
+            if slot is not None:
+                spans.append((slot, first - 1, until - first))
+            slot, first = struct.unpack_from('<HH', bank, pos + 2)
+            if slot not in personal.frame_counts or first < 1:
+                return None
+            until = first
             pos += 6
-        if pos + 4 > end:
+        elif slot is None:
             return None
-        op, until = struct.unpack_from('<HH', bank, pos)
-        if op != 1 or not first < until <= personal.frame_counts[slot] + 1:
+        elif op == 1 and pos + 4 <= end:
+            next_frame, = struct.unpack_from('<H', bank, pos + 2)
+            if not until < next_frame <= personal.frame_counts[slot] + 1:
+                return None
+            until = next_frame
+            pos += 4
+        elif op == 2 and pos + 4 <= end and struct.unpack_from('<H', bank, pos + 2)[0] == 10:
+            pos += 4
+        elif op in event_words:
+            pos += 2 * event_words[op]
+        elif op == 15 and pos + 4 <= end and struct.unpack_from('<H', bank, pos + 2)[0] == 0xffff:
+            if until > first and any(source != slot for source, _, _ in spans):
+                spans.append((slot, first - 1, until - first))
+                return tuple(spans)
             return None
-        spans.append((slot, first - 1, until - first))
-        pos += 4
-    if len(spans) < 2 or len({slot for slot, _, _ in spans}) < 2 or pos + 4 > end:
-        return None
-    if struct.unpack_from('<HH', bank, pos) == (15, 0xffff):
-        return tuple(spans)
+        else:
+            return None
     return None
 
 

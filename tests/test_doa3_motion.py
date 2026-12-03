@@ -2,10 +2,11 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app/src/main/python")]
-from doa3_motion import FighterMotions, PersonalMotionBank, opening_motion, read_clip, scalar_track
+from doa3_motion import FighterMotions, PersonalMotionBank, opening_motion, read_clip, scalar_track, timed_action
 
 
 def key(value, duration=0, kind=0):
@@ -122,6 +123,19 @@ class FightingMotionTest(unittest.TestCase):
         bank = action_bank((0, 11, 3), (0x6666, 0x7777, 0x1e, 77, 9, 1))
         self.assertEqual(opening_motion(bank, 0), (11, 2))
         self.assertEqual(opening_motion(bank, 1023), (9, 0))
+
+    def test_chain_events_and_intermediate_wait_preserve_source_time(self):
+        personal = SimpleNamespace(ultimate=False, frame_counts={5: 9, 7: 8})
+        def decode(words):
+            data = struct.pack(f'<{len(words)}H', *words)
+            return timed_action(data, 0, len(data), personal)
+        pick = [0, 5, 2, 2, 10, 1, 4]
+        tail = [0, 7, 3, 1, 9, 15, 0xffff]
+        self.assertEqual(decode(pick + [76, 0, 1, 15, 1, 7] + tail), ((5, 1, 5), (7, 2, 6)))
+        for invalid in ([1, 3], [2, 9], [116, 1, 2], [0x6666], [1, 11]):
+            self.assertIsNone(decode(pick + invalid + tail))
+        self.assertIsNone(decode(pick + [76, 0, 1]))
+        self.assertIsNone(decode(pick + tail[:-2] + [0xffff]))
 
     def test_action_does_not_cross_into_next_record_or_substitute_common_motion(self):
         bank = action_bank((0x7777, 0, 3), (0, 0x2100, 1))
