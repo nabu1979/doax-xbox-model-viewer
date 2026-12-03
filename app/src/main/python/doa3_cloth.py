@@ -1,5 +1,4 @@
 """DOA3 pelvis cloth and normal reconstruction using the Japanese 3.1 arithmetic."""
-from itertools import groupby
 import math
 
 from doa2u_hair_normals import SecondarySurface
@@ -133,6 +132,10 @@ class Disc3Skirt(PelvisCloth):
     }
 
     open_panels = {
+        "aya02": ((15, 0, 1), (16, 0, 1), (17, 0, 1)),
+        "aya03": ((16, 0, 1),),
+        "aya04": ((16, 0, 1),),
+        "bas04": ((0, 1, 1), (1, 1, 1), (2, 2, 2), (3, 2, 2)),
         "hik00": ((10, 2, 4), (11, 2, 4)),
         "hik02": ((10, 2, 3), (11, 2, 3)),
         "kas11": ((21, 0, 1),),
@@ -141,6 +144,10 @@ class Disc3Skirt(PelvisCloth):
         "kas14": ((21, 0, 1),),
         "kas15": ((15, 0, 1),),
         "kas16": ((14, 0, 1),),
+        "sui00": ((23, 2, 2), (24, 2, 2)),
+        "sui01": ((13, 2, 9),),
+        "sui02": ((13, 2, 9),),
+        "sui03": ((13, 2, 2), (14, 2, 2)),
     }
 
     @classmethod
@@ -158,18 +165,6 @@ class Disc3Skirt(PelvisCloth):
 
     def __init__(self, model, section, pos):
         super().__init__(model, section, pos)
-        self.open_strip = section[pos] == 1
-        columns = len(self.roots)
-        if self.open_strip:
-            pivot = section[pos+7]
-            pivot = columns//2 if pivot == 255 else pivot
-            if pivot >= columns:
-                raise ValueError('Invalid open cloth center column')
-            self.edges = [(i, i+1) for i in range(pivot)]
-            self.edges.extend((i, i-1) for i in range(columns-1, pivot, -1))
-        else:
-            self.edges = [(i, i-1) for i in range(columns)]
-        self.point_contacts = [(bone, list(group)) for bone, group in groupby(self.contacts, key=lambda v: v[0])]
         project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
 

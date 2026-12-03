@@ -4,7 +4,7 @@ import struct
 from doa2u_hair_normals import CONTACT_FRAMES, SecondarySurface, contact_inverse, ultimate_inverse_length
 from doa2u_pose import rotate, sine_cosine, strand_angle
 from fighting_cloth import PelvisCloth, SkirtBinding, add, subtract, scale
-from fighting_hair import bone_transform, normalized, ultimate_length, vec32
+from fighting_hair import bone_transform, constrain_contact, normalized, ultimate_length, vec32
 from joints import inverse_affine
 from model_skeleton import f32
 
@@ -38,6 +38,15 @@ def project_edge(kind, args, a, b):
         outward = [f32(x + f32(t*d)) for x,d in zip(origin,edge)]
         radius = 1.
         order = outward
+    elif kind == 3:
+        radius = args[3]
+        origin = subtract(a, args[:3])
+        t = closest_on_edge(origin, delta)
+        if t is None:
+            return a, b, False
+        outward = add(origin, scale(delta, t))
+        order = outward
+        radii = (1., 1., 1.)
     elif kind in (2, 7):
         if kind == 7:
             i, j, k = 0, 1, 2
@@ -148,6 +157,9 @@ class Disc2Skirt(PelvisCloth):
         'lei09', 'lei15', 'lei29', 'lei35',
         'tin06',
     }
+    open_panels = {
+        "hel02": ((16, 0, 0), (17, 0, 0)),
+    }
     # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
     panels = {
         "aya19": ((7, 15), (13, 30)),
@@ -196,11 +208,11 @@ class Disc2Skirt(PelvisCloth):
         return f32(cosine*radial), -vertical, f32(sine*radial)
 
     def apply_contacts(self, ends, worlds, inverses):
-        # Project every edge in the bone's frame, including the edge closing the ring.
+        # Open strips omit the edge connecting the last column to the first.
         # Adjacent edges share a point, so each projection sees the previous correction.
         for bone, kind, args in self.contacts:
             local = [bone_transform(inverses[bone], p, True, True) for p in ends]
-            for i in range(len(local)):
+            for i in range(int(self.open_strip), len(local)):
                 local[i-1], local[i], _ = project_edge(kind, args, local[i-1], local[i])
             ends = [bone_transform(worlds[bone], p, True, True) for p in local]
         return ends
@@ -253,15 +265,15 @@ class Disc2Skirt(PelvisCloth):
                 velocities.append(velocity)
                 shifts.append(shift)
 
-            for i in range(len(ring)):
-                delta = subtract(add(root[i], ring[i]), add(root[i-1], ring[i-1]))
+            for i, j in self.edges:
+                delta = subtract(add(root[i], ring[i]), add(root[j], ring[j]))
                 distance = ultimate_length(delta)
                 if self.flags & 0x10 or distance > rest_width:
                     divisor = distance if distance else 1.
                     amount = f32(f32(f32(divisor-rest_width)*.5)/divisor)
                     correction = scale(delta, amount)
                     ring[i] = subtract(ring[i], correction)
-                    ring[i-1] = add(ring[i-1], correction)
+                    ring[j] = add(ring[j], correction)
             if heights is not None:
                 for i, column in enumerate(self.limit_columns):
                     local = bone_transform(inverse_parent, root[i], True, True)
@@ -269,6 +281,10 @@ class Disc2Skirt(PelvisCloth):
                     direction, heights[i] = self.column_limit.direction(column, local, direction, heights[i])
                     root[i] = bone_transform(worlds[self.parent], local, True, True)
                     ring[i] = bone_transform(worlds[self.parent], direction, False, True)
+            if self.open_strip and self.flags & 4 and self.point_contacts:
+                for i in (0, len(ring)-1):
+                    ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], self.lengths[i],
+                                                poses, inverse, True)
             ends = self.apply_contacts([add(a, d) for a, d in zip(root, ring)], poses, inverse)
             ring = [subtract(p, a) for p, a in zip(ends, root)]
             updated.append(list(zip(root, ring, velocities, shifts)))

@@ -1,5 +1,6 @@
 """CAT bindings, particle surfaces and GLB vertex baking shared by the fighting games."""
 from dataclasses import dataclass
+from itertools import groupby
 import math
 import struct
 
@@ -78,8 +79,6 @@ class SkirtBinding:
     def positions(self, points):
         if len(points) != len(self.copies):
             raise ValueError('Incorrect cloth particle count')
-        if self.offset_draw and not self.tangent_offsets:
-            raise ValueError('Unsupported cloth offset orientation')
         positions = {}
         for i, copies in enumerate(self.copies):
             local = points[i]
@@ -98,7 +97,9 @@ class SkirtBinding:
                          f32(-yaxis[0]*zaxis[2]), f32(yaxis[0]*zaxis[1]))
             for delta, vertices in copies:
                 point = local
-                if any(delta):
+                if self.offset_draw and not self.tangent_offsets:
+                    point = add(local, delta)
+                elif any(delta):
                     point = add(local, add(scale(xaxis, delta[0]), add(scale(yaxis, delta[1]), scale(zaxis, delta[2]))))
                 for v in vertices:
                     positions[v] = point
@@ -213,6 +214,16 @@ class PelvisCloth:
     def __init__(self, model, section, pos):
         self.parent = section[pos+2]
         self.obj, columns, levels = section[pos+4:pos+7]
+        self.open_strip = section[pos] == 1
+        if self.open_strip:
+            pivot = section[pos+7]
+            pivot = columns//2 if pivot == 255 else pivot
+            if pivot >= columns:
+                raise ValueError('Invalid open cloth center column')
+            self.edges = [(i, i+1) for i in range(pivot)]
+            self.edges.extend((i, i-1) for i in range(columns-1, pivot, -1))
+        else:
+            self.edges = [(i, i-1) for i in range(columns)]
         self.flags, = struct.unpack_from('<I', section, pos+8)
         default, gravity, self.follow, self.damping, radial, vertical, self.decay, self.bend, _, self.limit = struct.unpack_from('<10f', section, pos+12)
         self.gravity = f32(gravity*.5)
@@ -230,6 +241,7 @@ class PelvisCloth:
             bone, kind, *args = struct.unpack_from('<BBxx6f', section, contacts)
             self.contacts.append((bone, kind, args))
             contacts += 28
+        self.point_contacts = [(bone, list(group)) for bone, group in groupby(self.contacts, key=lambda v: v[0])]
         self.bones = {bone for bone, _, _ in self.contacts}
         self.extended = {bone: self.contact_frames[bone] for bone in self.bones if bone >= 128}
         ordinary = {bone for bone in self.bones if bone < 128}

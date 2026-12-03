@@ -61,7 +61,8 @@ class Replay:
         self.next_buffer = 0x3000000
         self.direct_draws = []
         self.rigid_objects = set()
-        self.anchor_sources = set()
+        self.anchor_sources = {}
+        self.normal_sources = {}
         self.embedded_parents = {}
         self.normal_targets = {}
         self.vertex_counts = {}
@@ -108,7 +109,7 @@ class Replay:
                 self.register(data, src, chest_contacts, model)
         else:
             raise ValueError('Missing end of secondary directory')
-        read_only = self.anchor_sources - self.buffers.keys()
+        read_only = self.anchor_sources.keys() - self.buffers.keys()
         for obj in read_only:
             self.install_buffer(model, obj)
             del self.targets[obj]
@@ -166,8 +167,10 @@ class Replay:
 
     def register(self, data, src, chest_contacts, model):
         index = len(self.chains)
-        if self.ultimate and struct.unpack_from('<I', data, src+0x44)[0]:
-            self.anchor_sources.add(data[src+2])
+        anchor, = struct.unpack_from('<I', data, src+0x44)
+        if self.ultimate and anchor:
+            assert anchor % 32 == 0
+            self.anchor_sources.setdefault(data[src+2], set()).add(anchor//32)
         record, state = self.records+0x68*index, self.states+0x1000*index
         contact, = struct.unpack_from('<I', data, src+0x48)
         while contact and data[contact+1] != 255:
@@ -210,7 +213,9 @@ class Replay:
                 if normals:
                     resource, = struct.unpack_from('<I', data, block)
                     _, oid = struct.unpack_from('<2H', data, resource)
-                    count, = struct.unpack_from('<H', data, normals)
+                    count, start = struct.unpack_from('<2I', data, normals)
+                    sources = struct.unpack_from(f'<{count}I', data, start)
+                    self.normal_sources.setdefault(oid, set()).update(v//32 for v in sources if v)
                     destinations = self.normal_targets.setdefault(oid, set())
                     for side in (16, 20):
                         cursor, = struct.unpack_from('<I', data, normals+side)

@@ -34,7 +34,7 @@ class Disc2Cloth:
     """Use slot zero of the game's secondary-update context, on a flat floor."""
     worlds, inverses = 0x875c20, 0x87afa0
 
-    def __init__(self, session, *, check_normals=False, check_particles=False, parent=2, obj=None):
+    def __init__(self, session, *, check_normals=False, check_particles=False, parent=2, obj=None, entry=None):
         model, cat = bytes(session.model), bytes(session.cat)
         self.actor = NativeActor(session.rig, model, cat, session.select, hair=False)
         n = self.actor.native
@@ -43,7 +43,12 @@ class Disc2Cloth:
         start, end = struct.unpack_from('<II', cat, 8)
         section = cat[start:end]
         assert len(section) <= n.records - n.section
-        pos = skirt_record(section, parent, obj)
+        if entry is None:
+            pos = skirt_record(section, parent, obj)
+        else:
+            kind, pos = struct.unpack_from('<2I', section, 8*entry)
+            assert kind == 2 and section[pos:pos+5] == bytes((1, 1, parent, 0, obj))
+        self.record_offset = pos
         self.parent = parent
         self.obj = section[pos+4]
         self.check_particles = check_particles
@@ -67,13 +72,17 @@ class Disc2Cloth:
         self.surface = None
         self.normal_samples = 0
         self.max_normal_error = 0.
+        if check_normals and not relations:
+            raise ValueError('This skirt has no normal relation to check')
+        self.check_normals = check_normals
         if check_normals:
-            if not relations:
-                raise ValueError('This skirt has no normal relation to check')
             header, = struct.unpack_from('<I', model, 40+4*self.obj)
             size, stream = struct.unpack_from('<II', model, header+32)
             self.surface = SecondarySurface.read(section, relations, model, stream, size)
+        self.normal_sources = set()
         if relations:
+            count, start = struct.unpack_from('<2I', section, relations)
+            self.normal_sources = {v//32 for v in struct.unpack_from(f'<{count}I', section, start) if v}
             for field in range(4, 24, 4):
                 relocate(relations + field)
 
@@ -166,7 +175,7 @@ class Disc2Cloth:
         if any(v >= len(raw)//32 or not all(math.isfinite(c) for c in struct.unpack_from('<6f', raw, 32*v))
                for v in vertices):
             raise ValueError('Invalid cloth vertex output')
-        if self.surface and tick > 0:
+        if self.check_normals and tick > 0:
             portable = self.surface.normals({v: struct.unpack_from('<3f', raw, 32*v) for v in positions})
             normal_bytes = {32*v+i for v in portable for i in range(12, 24)}
             assert normal_bytes == {i for i in writes if 12 <= i % 32 < 24}
@@ -175,6 +184,31 @@ class Disc2Cloth:
             self.normal_samples += len(portable)
             self.max_normal_error = max(self.max_normal_error, diff)
         return raw, len(vertices)
+
+
+def garment_bindings(session):
+    stem = session.stem.lower()
+    bindings = [(2, None, None)] if stem in Disc2Skirt.stems else []
+    bindings.extend((parent, obj, None) for parent, obj in Disc2Skirt.panels.get(stem, ()))
+    bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.open_panels.get(stem, ()))
+    return bindings
+
+
+def mesh_buffers(frames):
+    """Combine the disjoint actual writes made by retail cloth records on the same mesh."""
+    result = {}
+    for piece, raw in frames:
+        oid = piece.obj
+        writes = piece.actor.native.writes[oid]
+        if oid not in result:
+            result[oid] = (piece.parent, bytearray(raw), set(writes))
+            continue
+        parent, buffer, seen = result[oid]
+        assert parent == piece.parent and len(buffer) == len(raw) and seen.isdisjoint(writes)
+        for offset in writes:
+            buffer[offset] = raw[offset]
+        seen.update(writes)
+    return result
 
 
 def replay(iso, character, costume, motion, tick, output=None, candidate=None, check_normals=False,
@@ -186,35 +220,59 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
     clip = session.clips[motion]
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
-    cloth = Disc2Cloth(session, check_normals=check_normals, check_particles=check_particles, parent=parent, obj=obj)
+    bindings = garment_bindings(session)
     registered = Disc2Skirt.for_actor(session.model, session.cat, session.stem)
-    portable = registered.get(cloth.obj) if check_simulation else None
-    if check_simulation and portable is None:
-        raise ValueError('This skirt has no portable solver')
-    others = [Disc2Cloth(session, parent=item.parent, obj=oid) for oid, item in registered.items()
-              if (output or candidate) and oid != cloth.obj]
-    buffers = {}
+    if obj is None and parent == 2 and session.stem.lower() in Disc2Skirt.stems:
+        obj = Disc2Skirt.for_costume(session.model, session.cat, session.stem).obj
+    selected, others = [], []
+    for bone, oid, entry in bindings:
+        # The base pelvis registry identifies its unique closed record by the parent alone.
+        if oid is None:
+            oid = Disc2Skirt.for_costume(session.model, session.cat, session.stem).obj
+        if bone == parent and (obj is None or oid == obj):
+            selected.append(Disc2Cloth(session, parent=bone, obj=oid, entry=entry,
+                                       check_normals=check_normals, check_particles=check_particles))
+        elif output or candidate:
+            others.append(Disc2Cloth(session, parent=bone, obj=oid, entry=entry))
+    if not selected:
+        selected.append(Disc2Cloth(session, parent=parent, obj=obj,
+                                   check_normals=check_normals, check_particles=check_particles))
+    if len({piece.obj for piece in selected}) != 1:
+        raise ValueError('Specify the mesh number when several meshes share a parent')
+    cloth = selected[0]
+    simulations = {}
+    if check_simulation:
+        mesh = registered.get(cloth.obj)
+        if mesh is None:
+            raise ValueError('This skirt has no portable solver')
+        simulations = {c.record_offset: c for c in getattr(mesh, 'pieces', (mesh,))}
+        assert simulations.keys() == {piece.record_offset for piece in selected}
     worst = 0.
+    pieces = selected + others
     for step, worlds in enumerate(retail_pose_frames(iso, session, cloth.actor, motion, tick+1)):
-        raw, touched = cloth.step(step, worlds)
-        for item in others:
-            buffers[item.obj] = item.step(step, worlds)[0]
-        if portable:
-            portable.step(worlds)
-            worst = max(worst, cloth.compare_simulation(portable, worlds, raw))
-    if portable:
+        frames = []
+        for piece in pieces:
+            raw, _ = piece.step(step, worlds)
+            frames.append((piece, raw))
+            if portable := simulations.get(piece.record_offset):
+                portable.step(worlds)
+                worst = max(worst, piece.compare_simulation(portable, worlds, raw))
+    if simulations:
         print('Portable cloth frames', tick+1, 'maximum state/vertex distance', worst)
-    print(session.stem, 'motion', motion, 'tick', tick, 'object', cloth.obj,
-          'position vertices', len(cloth.targets), 'total written vertices', touched,
-          'contact selectors', sorted(cloth.contact_bones))
-    if check_normals:
-        print('Skirt normal samples', cloth.normal_samples, 'maximum distance', cloth.max_normal_error)
-    if check_particles:
-        print('Skirt position samples', cloth.position_samples, 'maximum distance', cloth.max_position_error)
+    buffers = mesh_buffers(frames)
+    selected_raw = bytes(buffers[cloth.obj][1])
+    for piece in selected:
+        print(session.stem, 'motion', motion, 'tick', tick, 'object', piece.obj,
+              'position vertices', len(piece.targets), 'total written vertices',
+              len({offset//32 for offset in piece.actor.native.writes[piece.obj]}),
+              'contact selectors', sorted(piece.contact_bones))
+        if check_normals:
+            print('Skirt normal samples', piece.normal_samples, 'maximum distance', piece.max_normal_error)
+        if check_particles:
+            print('Skirt position samples', piece.position_samples, 'maximum distance', piece.max_position_error)
     if output or candidate:
         model = bytearray(session.model)
-        buffers[cloth.obj] = raw
-        for oid, buffer in buffers.items():
+        for oid, (_, buffer, _) in buffers.items():
             header, = struct.unpack_from('<I', model, 40 + 4*oid)
             count, start = struct.unpack_from('<2I', model, header+32)
             assert len(buffer) == 32*count and start+len(buffer) <= len(model)
@@ -225,7 +283,7 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
             output.write_bytes(blob)
         if candidate:
             print('Saved GLB maximum errors', compare(Glb(candidate.read_bytes()), Glb(blob)))
-    return raw
+    return selected_raw
 
 
 if __name__ == '__main__':

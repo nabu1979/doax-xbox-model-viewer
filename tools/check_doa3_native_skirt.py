@@ -107,11 +107,13 @@ class Disc3Cloth:
 
     def check_strand_writes(self, strands):
         obj = self.obj
-        assert obj in strands.embedded_parents and strands.embedded_parents[obj] == self.parent
+        parent = 1 if obj == strands.head else strands.embedded_parents[obj]
+        assert parent == self.parent
         assert strands.writes[obj].isdisjoint(self.native.writes[obj])
+        assert self.binding.targets.isdisjoint(strands.normal_sources.get(obj, ()))
+        assert self.binding.targets.isdisjoint(strands.anchor_sources.get(obj, ()))
         if self.surface:
             assert strands.targets[obj].isdisjoint(self.surface.sources)
-        assert obj not in strands.normal_targets, 'Check cloth inputs to the strand normal table'
 
     def check_surface(self, tick, raw):
         n = self.native
@@ -209,8 +211,10 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     pieces = Disc3Cloth.for_mesh(session, parent, obj)
     cloth = pieces[0]
     strands = None
-    if candidate and (cloth.parent, cloth.obj) in session.body_strands:
-        strands = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
+    if candidate and session.has_hair and (cloth.parent == 1 or (cloth.parent, cloth.obj) in session.body_strands):
+        replay = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
+        if cloth.obj == replay.head or cloth.obj in replay.embedded_parents:
+            strands = replay
     offsets = upper_offsets(False, session.rig, 17, session.select)
     clip = session.clips[motion]
     if not 0 <= tick < clip.count:

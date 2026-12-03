@@ -274,10 +274,9 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None):
                 raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
                 points, normals = zip(*((row[:3], row[3:]) for row in struct.iter_unpack('<6f8x', raw)))
             if cloth_frames and obj in cloth_frames:
-                cloth, raw = cloth_frames[obj]
-                assert sel == cloth.parent and len(raw) == 32*len(points)
-                if obj in native.native.embedded_parents:
-                    writes = cloth.actor.native.writes[obj]
+                parent, raw, writes = cloth_frames[obj]
+                assert sel == parent and len(raw) == 32*len(points)
+                if obj == native.native.head or obj in native.native.embedded_parents:
                     assert not writes.intersection(native.native.writes[obj]), 'Overlapping garment writes'
                     points, normals = list(points), list(normals)
                     for v in {i//32 for i in writes if i%32 < 12}:
@@ -381,14 +380,14 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
     used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
     head = None
-    from doa2u_skirt import Disc2Skirt
-    from check_doa2u_native_skirt import Disc2Cloth
-    garments = []
-    if tick is not None:
-        if stem.lower() in Disc2Skirt.stems:
-            garments.append(Disc2Cloth(session))
-        for parent, obj in Disc2Skirt.panels.get(stem.lower(), ()):
-            garments.append(Disc2Cloth(session, parent=parent, obj=obj))
+    from check_doa2u_native_skirt import Disc2Cloth, garment_bindings, mesh_buffers
+    garments = [Disc2Cloth(session, parent=parent, obj=obj, entry=entry)
+                for parent, obj, entry in garment_bindings(session)] if tick is not None else []
+    for piece in garments:
+        actor = native.native
+        assert piece.targets.isdisjoint(actor.anchor_sources.get(piece.obj, ()))
+        assert piece.targets.isdisjoint(actor.normal_sources.get(piece.obj, ()))
+        assert piece.normal_sources.isdisjoint(actor.targets.get(piece.obj, ()))
     cloth_frames = {}
     matrix_error = center_error = 0.
     count = clip.count if tick is None else tick+1
@@ -401,8 +400,9 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
-        for garment in garments:
-            cloth_frames[garment.obj] = garment, garment.step(frame, worlds)[0]
+        frames = [(garment, garment.step(frame, worlds)[0]) for garment in garments]
+        if frame == tick:
+            cloth_frames = mesh_buffers(frames)
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds).get(native.native.head)
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
