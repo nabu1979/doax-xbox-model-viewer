@@ -281,7 +281,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
                              for w,v,n in zip(mesh.weights,mesh.positions,mesh.normals,strict=True)]
     replay = native.native
     strand_draws = [(obj, matrix, bytes(replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])))
-                    for obj, matrix in replay.direct_matrices.items()]
+                    for obj, matrix in replay.direct_draws]
     accessories = retail_accessories(native, worlds)
     for (a,b),(obj,samples,targets) in native.records.items():
         relative = multiply(worlds[b],inverse_affine(worlds[a]))
@@ -390,7 +390,7 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
-        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select)
+        blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select,body_objects=session.body_strands)
         errors = compare_meshes(native,worlds,head,blob,stem,cloth_frame)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors

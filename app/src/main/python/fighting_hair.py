@@ -1,11 +1,11 @@
-"""Local vertex updates for verified hairstyles on a flat, still stage in DOA2U and DOA3."""
+"""Verified hair and garment chains on a flat, still stage in DOA2U and DOA3."""
 from dataclasses import dataclass
 from itertools import groupby
 import math
 import struct
 
 from doa2u_hair_normals import CONTACT_FRAMES, SecondarySurface, contact_inverse, ultimate_inverse_length
-from joints import inverse_affine
+from joints import inverse_affine, xyz
 from model_pose import euler, identity, multiply
 from model_skeleton import f32, joint
 from secondary import add, sub, scale, transform
@@ -145,9 +145,15 @@ class Strand:
     head: int
     copies: dict
     separate_draw: bool
-    rigid_draw: bool
+    rigid_objects: tuple
     surfaces: dict
     parent: int
+
+    @property
+    def draw_objects(self):
+        if self.rigid_objects:
+            return self.rigid_objects
+        return tuple(self.copies) if self.separate_draw else ()
 
 
 def read_head_strands(model, cat, ultimate, body_objects=()):
@@ -169,7 +175,8 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                 continue
             target, = struct.unpack_from('<I', data, p+76)
             selector, obj = struct.unpack_from('<2H', data, target)
-            if selector != 0xffff or obj not in body_objects:
+            selected = obj if selector == 0xffff else selector
+            if selected not in body_objects:
                 continue
         anchor_offset, = struct.unpack_from('<I', data, p+68)
         # With no vertex anchor, both source object selectors use the CAT root.
@@ -200,7 +207,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
         sibling, = struct.unpack_from('<I', data, p+96)
         copies = {}
         surfaces = {}
-        rigid_draw = False
+        rigid_objects = ()
         for block in (p+76, sibling):
             if not block:
                 continue
@@ -208,17 +215,17 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             selector, oid = struct.unpack_from('<2H', data, resource)
             rigid_draw = selector < 0x1000 and fixed_root and not (positions or destinations or sibling)
             if rigid_draw:
-                if (not ultimate and count != 1) or (ultimate and (source != 0 or data[p+3] != 1)):
+                if ultimate and source != 0:
                     raise ValueError('Unsupported rigid chain binding')
-                objects = struct.unpack_from(f'<{count}H', data, resource)
-                for obj in objects:
-                    if obj >= struct.unpack_from('<I', model, 24)[0] or obj in copies:
+                rigid_objects = struct.unpack_from(f'<{count}H', data, resource)
+                for obj in dict.fromkeys(rigid_objects):
+                    if obj >= struct.unpack_from('<I', model, 24)[0]:
                         raise ValueError('Invalid rigid chain object')
                     mesh, = struct.unpack_from('<I', model, 40+4*obj)
                     if model[mesh:mesh+8] != b'OBJ\0\0\0\0\0':
                         raise ValueError('Expected a rigid chain object')
                     copies[obj] = ({},)*count
-                head, separate_draw = objects[0], True
+                head, separate_draw = rigid_objects[0], True
                 continue
             direct = selector == 0xffff and (ultimate or (block == p+76 and not sibling))
             if block == sibling and direct != separate_draw:
@@ -244,7 +251,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                     surfaces[oid] = Disc3Surface.read(data, relation, model, stream, size, solo_scratch=True)
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_draw, surfaces, parent)
+        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_objects, surfaces, parent)
     raise ValueError('Missing end of secondary directory')
 
 
@@ -367,6 +374,16 @@ def next_links(strand, last, worlds, inverses, ultimate):
     return updated
 
 
+def disc3_strand_axes(direction):
+    # DOA3 truncates two atan2 angles to 16-bit turns before rotating each ring.
+    tx, ty, tz = direction
+    units, radians = f32(65536/math.tau), f32(math.tau/65536)
+    pitch = (32768-int(-units*math.atan2(tz, ty)))*radians
+    roll = int(units*math.atan2(tx, math.hypot(ty, tz)))*radians
+    sx, cx, sz, cz = map(f32, (math.sin(pitch), math.cos(pitch), math.sin(roll), math.cos(roll)))
+    return (cz, f32(sz*cx), f32(sz*sx)), (-sz, f32(cz*cx), f32(cz*sx)), (0., -sx, cx)
+
+
 def vertex_frames(root, links, inverse, ultimate):
     directions = [bone_transform(inverse, state[1], False, ultimate) for state in links]
     origin = root
@@ -378,14 +395,28 @@ def vertex_frames(root, links, inverse, ultimate):
             z = normalized((0., -y[2], y[1]), 1., True)
             x = (f32(f32(y[1]*z[2])-f32(y[2]*z[1])), f32(-y[0]*z[2]), f32(y[0]*z[1]))
         else:
-            # DOA3 truncates two atan2 angles to 16-bit turns before rotating each ring.
-            tx, ty, tz = tangent
-            units, radians = f32(65536/math.tau), f32(math.tau/65536)
-            pitch = (32768-int(-units*math.atan2(tz, ty)))*radians
-            roll = int(units*math.atan2(tx, math.hypot(ty, tz)))*radians
-            sx, cx, sz, cz = map(f32, (math.sin(pitch), math.cos(pitch), math.sin(roll), math.cos(roll)))
-            x, y, z = (cz, f32(sz*cx), f32(sz*sx)), (-sz, f32(cz*cx), f32(cz*sx)), (0., -sx, cx)
+            x, y, z = disc3_strand_axes(tangent)
         yield (*x, 0., *y, 0., *z, 0., *origin, 1.)
+
+
+def disc2_contact_frame(parent, angles):
+    from doa2u_pose import rotate
+    matrix = list(vec32(parent))
+    for axis, angle in enumerate(angles):
+        if angle:
+            matrix = rotate(matrix, axis, angle)
+    return matrix, contact_inverse(matrix)
+
+
+def disc3_rigid_matrices(parent, inverse, strand, links):
+    position = xyz(parent, strand.root, True)
+    for _, direction, _, _ in links:
+        x, y, z = disc3_strand_axes(bone_transform(inverse, direction, False, False))
+        local = (*x, 0., *y, 0., *z, 0., 0., 0., 0., 1.)
+        matrix = multiply(local, parent)
+        matrix[12:15] = position
+        yield matrix
+        position = xyz(matrix, (0., -strand.length, 0.), True)
 
 
 class KasumiHair:
@@ -400,7 +431,8 @@ class KasumiHair:
             raise ValueError('Inconsistent primary hair target')
         self.draw_offsets = {obj: strand.root for strand in self.strands if strand.separate_draw
                              for obj in strand.copies}
-        self.rigid_draws = {obj for strand in self.strands if strand.rigid_draw for obj in strand.copies}
+        self.direct_objects = tuple(obj for strand in self.strands for obj in strand.draw_objects)
+        self.rigid_draws = {obj for strand in self.strands for obj in strand.rigid_objects}
         self.target_bones = {obj: strand.parent for strand in self.strands for obj in strand.copies}
         self.targets = set(self.target_bones)
         if any(self.target_bones[obj] != s.parent for s in self.strands for obj in s.copies):
@@ -419,21 +451,17 @@ class KasumiHair:
         inverses = [vec32(inverse_affine(m)) for m in worlds]
         worlds = [vec32(m) for m in worlds]
         if self.extended:
-            from doa2u_pose import rotate
             worlds, inverses = dict(enumerate(worlds)), dict(enumerate(inverses))
             for slot, (parent, angles) in self.extended.items():
-                matrix = list(worlds[parent])
-                for axis, angle in enumerate(angles):
-                    if angle:
-                        matrix = rotate(matrix, axis, angle)
-                worlds[slot] = matrix
-                inverses[slot] = contact_inverse(matrix)
+                worlds[slot], inverses[slot] = disc2_contact_frame(worlds[parent], angles)
         self.links = [next_links(s, prev, worlds, inverses, self.ultimate)
                       for s,prev in zip(self.strands, self.links)]
         if not emit_vertices:
             return
         positions = {oid: {} for oid in self.targets}
         for strand, links in zip(self.strands, self.links):
+            if strand.rigid_objects:
+                continue
             origin = (0., 0., 0.) if strand.separate_draw else strand.root
             for i, matrix in enumerate(vertex_frames(origin, links, inverses[strand.parent], self.ultimate)):
                 for oid, rings in strand.copies.items():
@@ -444,20 +472,20 @@ class KasumiHair:
     def rigid_matrices(self, worlds):
         if not self.rigid_draws:
             return {}
-        head = worlds[1]
-        inverse = vec32(inverse_affine(head))
         result = {}
+        draw_index = 0
         for strand, links in zip(self.strands, self.links):
-            if not strand.rigid_draw:
-                continue
-            if self.ultimate:
-                from doa2u_pose import rigid_strand_matrices
-                matrices = rigid_strand_matrices(head, inverse, strand, links)
-                result.update(zip(strand.copies, matrices, strict=True))
-            else:
-                local = list(next(vertex_frames(strand.root, links, inverse, False)))
-                local[12:15] = strand.root
-                result[strand.head] = multiply(local, head)
+            if strand.rigid_objects:
+                parent = worlds[strand.parent]
+                inverse = vec32(inverse_affine(parent))
+                if self.ultimate:
+                    from doa2u_pose import rigid_strand_matrices
+                    matrices = rigid_strand_matrices(parent, inverse, strand, links)
+                else:
+                    matrices = disc3_rigid_matrices(parent, inverse, strand, links)
+                for index, matrix in enumerate(matrices, draw_index):
+                    result[index] = matrix
+            draw_index += len(strand.draw_objects)
         return result
 
 

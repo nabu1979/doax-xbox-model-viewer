@@ -35,7 +35,7 @@ def contacts(cat, body_objects=()):
         if data[record+1] != 1:
             ref, = struct.unpack_from('<I', data, record+76)
             selector, obj = struct.unpack_from('<2H', data, ref)
-            if selector != 0xffff or obj not in body_objects:
+            if (obj if selector == 0xffff else selector) not in body_objects:
                 continue
         pos, = struct.unpack_from('<I', data, record+72)
         while data[pos+1] != 255:

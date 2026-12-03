@@ -361,6 +361,7 @@ def uses_wrist_matrices(parts, joints):
 
 def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=()):
     parts = rigid_draws(companion)
+    strand_start = len(parts)
     animated_hair = hair_objects is not None
     if hair_objects is None:
         hair_objects = {parts[1][1]: hair_positions}
@@ -368,7 +369,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     if select == 5 or animated_hair:
         for strand in read_head_strands(model, companion, False, body_objects):
             if strand.separate_draw:
-                for obj in strand.copies:
+                for obj in strand.draw_objects:
                     parts.append((strand.parent, obj))
                     draw_offsets[obj] = strand.root
         parts.extend(hair_layer_draws(companion))
@@ -395,7 +396,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     materials = {}
     nodes = {}
     rigid = {}
-    for slot, ordinal in parts:
+    for index, (slot, ordinal) in enumerate(parts):
         mesh = read_object(model, ordinal, base_color_only=True)
         rigid[ordinal] = mesh
         positions = hair_objects.get(ordinal)
@@ -409,8 +410,8 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         world = worlds[slot]
-        if hair_matrices and ordinal in hair_matrices:
-            world = hair_matrices[ordinal]
+        if hair_matrices and index - strand_start in hair_matrices:
+            world = hair_matrices[index - strand_start]
         elif ordinal in draw_offsets:
             world = list(world)
             world[12:15] = xyz(world, draw_offsets[ordinal], True)

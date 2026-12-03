@@ -11,7 +11,7 @@ from fighting_head_strands import copy_vertices, head_strands
 from doa2u_head import head_glb
 from doa3_object import body_glb
 from joints import inverse_affine, xyz
-from fighting_hair import KasumiHair, doa3_hair_worlds, upper_offsets, upper_pose
+from fighting_hair import KasumiHair, disc2_contact_frame, doa3_hair_worlds, upper_offsets, upper_pose
 from playback import mirror
 from model_pose import identity
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
@@ -59,7 +59,7 @@ class Replay:
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
         self.next_buffer = 0x3000000
-        self.direct_matrices = {}
+        self.direct_draws = []
         self.rigid_objects = set()
         self.anchor_sources = set()
         self.normal_targets = {}
@@ -79,15 +79,16 @@ class Replay:
             # Later type-3 submissions can reuse the same object and renderer.
             def capture_layer(machine, address, size, user):
                 obj, remainder = divmod(machine.reg_read(UC_X86_REG_ECX)-0x1b00000, 256)
-                assert remainder == 0 and obj in self.buffers and obj not in self.direct_matrices
-                self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xea6080, 64))
+                assert remainder == 0 and obj in self.buffers
+                self.direct_draws.append((obj, struct.unpack('<16f', machine.mem_read(0xea6080, 64))))
             cpu.mem_write(0x288aa0, bytes((0xc3,)))
             for site in (0x50362, 0x50925):
                 cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=site, end=site)
         else:
             def capture_draw(machine, address, size, user):
                 obj = (machine.reg_read(UC_X86_REG_EAX)-0x1b00000)//256
-                self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xa49220,64))
+                assert obj in self.buffers
+                self.direct_draws.append((obj, struct.unpack('<16f', machine.mem_read(0xa49220,64))))
             cpu.mem_write(0x17d900, b'\xc3')
             cpu.hook_add(UC_HOOK_CODE, capture_draw, begin=0x17d900, end=0x17d900)
         for at in range(0, len(data), 8):
@@ -99,7 +100,7 @@ class Replay:
                 if bone != 1:
                     target, = struct.unpack_from('<I', data, src+0x4c)
                     selector, obj = struct.unpack_from('<2H', data, target)
-                    if selector != 0xffff or obj not in body_objects:
+                    if (obj if selector == 0xffff else selector) not in body_objects:
                         continue
                 self.pose_bones.add(bone)
                 self.register(data, src, chest_contacts, model)
@@ -177,7 +178,7 @@ class Replay:
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
             rigid = (selector < 0x1000 and not (points or copies or sibling)
-                     and (data[src] == 1 or self.ultimate) and data[src+2] in (0, 1))
+                     and data[src+2] in (0, 1))
             if rigid:
                 for oid, in struct.iter_unpack('<H', data[target:target+2*data[src]]):
                     assert oid < struct.unpack_from('<I', model, 24)[0]
@@ -259,7 +260,7 @@ class Replay:
             matrix = worlds[bone]
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
             self.cpu.mem_write(self.inverses+64*bone, struct.pack('<16f', *inverse_affine(matrix)))
-        self.direct_matrices.clear()
+        self.direct_draws.clear()
         for writes in self.writes.values():
             writes.clear()
         if tick == 0:
@@ -413,12 +414,17 @@ def check_costume_motion(iso, character, costume, motion, last=None):
                   doa3_hair_worlds(session.rig, offsets, pose, 17))
         original = native.frame(tick, worlds)
         vertex, state = compare_frame(native, actor, original, actor.step(worlds))
+        for contact, (parent, angles) in actor.extended.items():
+            frame = disc2_contact_frame(worlds[parent], angles)
+            for address, matrix in zip((0x84a0c0, 0x849e40), frame, strict=True):
+                original_matrix = native.cpu.mem_read(address + 64*(contact-128), 64)
+                assert tuple(matrix) == struct.unpack('<16f', original_matrix), (motion, tick, contact)
         matrices = actor.rigid_matrices(worlds)
-        assert native.direct_matrices.keys() == actor.draw_offsets.keys()
+        assert tuple(obj for obj, _ in native.direct_draws) == actor.direct_objects
         matrix_error = 0.
-        for obj, source in native.direct_matrices.items():
-            if obj in matrices:
-                matrix = matrices[obj]
+        for index, (obj, source) in enumerate(native.direct_draws):
+            if index in matrices:
+                matrix = matrices[index]
             else:
                 matrix = worlds[actor.target_bones[obj]].copy()
                 matrix[12:15] = xyz(matrix, actor.draw_offsets[obj], True)

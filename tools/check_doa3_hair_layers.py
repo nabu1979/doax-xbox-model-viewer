@@ -34,7 +34,7 @@ def check(session, slot, tick, glb):
     start, end = struct.unpack_from('<2I', session.cat, 8)
     section = session.cat[start:end]
     record, state = 0x1100000, 0x1101000
-    submitted = dict(native.direct_matrices)
+    submitted = list(native.direct_draws)
     for at in range(0, len(section)-7, 8):
         kind, off = struct.unpack_from('<2I', section, at)
         if kind == 255:
@@ -44,7 +44,7 @@ def check(session, slot, tick, glb):
         oid, mode, bone = struct.unpack_from('<HBB', section, off)
         if bone != 1 or mode != 2:
             continue
-        assert oid in native.buffers and oid not in submitted
+        assert oid in native.buffers
         cpu.mem_write(record, section[off:off+28])
         cpu.reg_write(UC_X86_REG_ECX, record)
         cpu.reg_write(UC_X86_REG_EDX, state)
@@ -57,10 +57,13 @@ def check(session, slot, tick, glb):
             assert len(observed) == int(view == 0)
         (pointer, world), = observed
         assert pointer == native.read(native.objects+4*oid)
-        submitted[oid] = world
-    assert submitted.keys() == native.targets.keys() - {native.head}
-    for oid, world in submitted.items():
-        node, = (n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{oid}')
+        submitted.append((oid, world))
+    objects = {obj for obj, _ in submitted}
+    assert objects == native.targets.keys() - {native.head}
+    nodes = {obj: iter([n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{obj}'])
+             for obj in objects}
+    for oid, world in submitted:
+        node = next(nodes[oid])
         assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(world), strict=True)) < 1e-5
         prim = glb.doc['meshes'][node['mesh']]['primitives'][0]
         count = native.vertex_counts[oid]
@@ -70,7 +73,8 @@ def check(session, slot, tick, glb):
             actual = struct.iter_unpack('<3f', glb.view(acc['bufferView']))
             original = struct.iter_unpack(layout, buffer)
             assert max(math.dist(mirror(p), q) for p,q in zip(original, actual, strict=True)) < 1e-5
-    return set(submitted)
+    assert all(next(source, None) is None for source in nodes.values())
+    return objects
 
 
 if __name__ == '__main__':
