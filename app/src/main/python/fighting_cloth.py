@@ -146,6 +146,7 @@ class ClothMesh:
             targets.update(piece.binding.targets)
             sources.update(reads)
         self.representatives.update((v, v) for v in split_joints)
+        self.normal_sources = frozenset(sources - targets - {None})
 
     def reset(self):
         for piece in self.pieces:
@@ -155,10 +156,10 @@ class ClothMesh:
         for piece in self.pieces:
             piece.step(worlds)
 
-    def vertices(self, worlds):
+    def vertices(self, worlds, preceding=None):
         positions, normals = {}, {}
         for piece in self.pieces:
-            points, directions = piece.vertices(worlds)
+            points, directions = piece.vertices(worlds, preceding)
             positions.update(points)
             normals.update(directions)
         return positions, normals
@@ -310,6 +311,8 @@ class PelvisCloth:
             normal = (self.surface.destinations[v], self.rest_normals[v]) if v in self.rest_normals else None
             self.representatives[v] = seen.setdefault((origin, normal), v)
         self.rest_positions = self.surface.rest if self.surface else {}
+        self.normal_sources = (frozenset(self.surface.sources) - self.binding.targets - {None}
+                               if self.surface else frozenset())
         self.reset()
 
     def reset(self):
@@ -330,7 +333,7 @@ class PelvisCloth:
         updated.append(list(zip(root, ring, velocities, shifts)))
         return [add(a, d) for a, d in zip(root, ring)], next_bias
 
-    def vertices(self, worlds):
+    def vertices(self, worlds, preceding=None):
         inverse = vec32(inverse_affine(worlds[self.parent]))
         points = []
         for i, hem in enumerate(self.hem):
@@ -340,8 +343,8 @@ class PelvisCloth:
         positions = self.binding.positions(points)
         normals = self.rest_normals
         if self.surface and not self.initial:
-            normals = (self.surface.normals(positions, points) if self.particle_normals
-                       else self.surface.normals(positions))
+            inputs = preceding | positions if preceding else positions
+            normals = self.surface.normals(inputs, points) if self.particle_normals else self.surface.normals(inputs)
         return positions, normals
 
     def bake(self, model, worlds):

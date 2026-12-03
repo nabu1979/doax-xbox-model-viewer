@@ -265,6 +265,28 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(surface.normals({})[9], (0., 0., 0.))
         self.assertEqual(surface.normals({}, ((0.,0.,0.), (0.,0.,0.), (0.,1.,0.)))[9], (0., 0., 1.))
 
+    def test_disc3_cloth_normal_reads_chest_after_lnk_before_cloth_positions(self):
+        from types import SimpleNamespace
+        from doa3_chest import Disc3Chest
+        from doa3_cloth import Disc3Skirt, Disc3Surface
+        from model_skeleton import identity
+
+        chest = Disc3Chest.__new__(Disc3Chest)
+        chest.shapes = {1: ((0., 0., 0.), (0., 0., 1.), (0., 0., -1.))}
+        cloth = Disc3Skirt.__new__(Disc3Skirt)
+        cloth.parent, cloth.initial, cloth.particle_normals = 0, False, False
+        cloth.hem, cloth.history, cloth.rest_normals = [], [], {}
+        rest = {1: (0., 0., 0.), 2: (1., 0., 0.), 3: (0., 1., 0.)}
+        cloth.surface = Disc3Surface((1, 2, 3), ((0, 1, 2, 0),), {3: (0, 1)}, rest, {})
+        cloth.binding = SimpleNamespace(positions=lambda points: {2: rest[2]})
+        for weight in (1., -1., 0.):
+            preceding = chest.surface_positions({1, 2}, weight)
+            self.assertEqual(preceding, {1: (0., 0., weight)})
+            positions, normals = cloth.vertices([identity()], preceding)
+            self.assertEqual(positions, {2: rest[2]})
+            self.assertEqual(normals, cloth.surface.normals(preceding | positions))
+            self.assertEqual(normals == cloth.surface.normals(positions), weight == 0.)
+
     def test_disc3_cloth_keeps_direction_when_contact_table_is_absent(self):
         from doa3_cloth import Disc3Skirt
         from model_skeleton import f32, identity

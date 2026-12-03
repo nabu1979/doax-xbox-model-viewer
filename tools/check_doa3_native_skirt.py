@@ -165,7 +165,7 @@ class Disc3Cloth:
         if self.surface:
             assert strands.targets[obj].isdisjoint(self.surface.sources)
 
-    def check_surface(self, tick, raw):
+    def check_surface(self, tick, raw, preceding=None):
         n = self.native
         inverse = struct.unpack('<16f', n.cpu.mem_read(n.inverses + 64*self.parent, 64))
         points = []
@@ -178,7 +178,8 @@ class Disc3Cloth:
         if tick and self.work_indices:
             assert self.normal_work is not None
             assert all(math.dist(points[i], self.normal_work[i]) < 1e-5 for i in self.work_indices)
-        normals = self.surface.normals(positions, self.normal_work or ()) if self.surface and tick else {}
+        inputs = preceding | positions if preceding else positions
+        normals = self.surface.normals(inputs, self.normal_work or ()) if self.surface and tick else {}
         writes = n.writes[self.obj]
         expected = {32*v+i for v in positions for i in range(12)}
         expected.update(32*v+i for v in normals for i in range(12,24))
@@ -307,7 +308,7 @@ def combined_buffer(frames, strands=None, *, shared_raw=None):
     return merged
 
 
-def compare_state(cloth, portable, raw, worlds):
+def compare_state(cloth, portable, raw, worlds, preceding=None):
     n = cloth.native
     states = bytes(n.cpu.mem_read(n.states, 64*cloth.columns*(cloth.levels+1)))
     worst = 0.
@@ -323,7 +324,7 @@ def compare_state(cloth, portable, raw, worlds):
         error = math.dist(hem, struct.unpack_from('<3f', states, root+64*cloth.levels))
         assert math.isfinite(error) and error < 1e-5, (col, 'hem', error)
         worst = max(worst, error)
-    for values, offset in zip(portable.vertices(worlds), (0, 12)):
+    for values, offset in zip(portable.vertices(worlds, preceding), (0, 12)):
         for vertex, value in values.items():
             error = math.dist(value, struct.unpack_from('<3f', raw, 32*vertex+offset))
             assert math.isfinite(error) and error < 1e-5, (vertex, offset, error)
@@ -378,12 +379,21 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     from check_doa3_chest import NativeChest
     chests = [chest for n in [*(piece.native for piece in pieces), strands, shared.native if shared else None]
               if (chest := NativeChest.on_mesh(session, n)) is not None]
+    source_vertices = {}
+    if session.chest and session.chest.obj == cloth.obj:
+        for piece in pieces:
+            if piece.surface:
+                source_vertices[piece] = session.chest.shapes.keys() & set(piece.surface.sources) - piece.binding.targets
     maxima = (0., 0.)
     state_error = 0.
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
         for chest in chests:
             assert chest.step(worlds[0]) == session.chest.weight(clip, frame)
+        # Capture only authored LNK inputs, after its real writer and before the
+        # cloth writer. All other fixed inputs retain the original XPR values.
+        prior = {p: {v: struct.unpack('<3f', p.native.cpu.mem_read(p.native.buffers[p.obj]+32*v, 12))
+                     for v in vertices} for p, vertices in source_vertices.items()}
         frames = [(piece, piece.step(frame, worlds)) for piece in pieces]
         if strands:
             strands.frame(frame, worlds)
@@ -392,8 +402,10 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
             if simulations:
                 portable = simulations[piece.record_offset]
                 portable.step(worlds)
-                state_error = max(state_error, compare_state(piece, portable, raw, worlds))
-            maxima = tuple(map(max, maxima, piece.check_surface(frame, raw)))
+                preceding = (session.chest.surface_positions(portable.normal_sources, session.chest.weight(clip, frame))
+                             if session.chest and session.chest.obj == cloth.obj else None)
+                state_error = max(state_error, compare_state(piece, portable, raw, worlds, preceding))
+            maxima = tuple(map(max, maxima, piece.check_surface(frame, raw, prior.get(piece))))
     if simulations:
         print('Maximum particle state and rendered vertex distance', state_error)
     if candidate:

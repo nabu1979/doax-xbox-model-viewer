@@ -100,6 +100,15 @@ class Disc3Chest:
             self.history.append(next(self.steps))
         return self.history[tick]
 
+    def surface_positions(self, vertices, weight):
+        """Positions written by LNK before the garment reads its normal sources."""
+        result = {}
+        for vertex in vertices & self.shapes.keys():
+            rest, plus, minus = self.shapes[vertex]
+            side = plus if weight >= 0. else minus
+            result[vertex] = tuple(f32(a + abs(weight)*(b-a)) for a, b in zip(rest, side))
+        return result
+
     def bake(self, model, weight):
         side, amount = (1 if weight >= 0. else 2), abs(weight)
         out = bytearray(model)

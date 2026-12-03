@@ -102,13 +102,13 @@ def rendered_stream(session, slot, tick):
     return obj, raw, vertices, later
 
 
-def check(iso, fighter, costume):
+def check(iso, fighter, costume, motions=(0, 1, 12, 60, 61)):
     with iso.open('rb') as f:
         session = open_session(f.fileno(), fighter, -1, costume, fighter)
     assert not session.ultimate and session.chest is not None
     port = session.chest
     offsets = upper_offsets(False, session.rig, 17, session.select)
-    for slot in (0, 1, 12, 60, 61):
+    for slot in motions:
         clip = session.clips[slot]
         native = NativeChest(session)
         assert port.obj == native.obj
@@ -130,5 +130,10 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('--character', default='kasumi')
     parser.add_argument('--costume', type=int, default=0)
+    parser.add_argument('--motion-key', action='append', type=lambda value: int(value, 0),
+                        help='Personal, common, or linked viewer motion key; repeat to select several')
     args = parser.parse_args()
-    check(args.iso, args.character, args.costume)
+    if args.motion_key:
+        check(args.iso, args.character, args.costume, args.motion_key)
+    else:
+        check(args.iso, args.character, args.costume)

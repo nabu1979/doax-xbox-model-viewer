@@ -309,7 +309,11 @@ class FightingSkin:
 
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
-        garments = {obj: cloth.vertices(worlds) for obj, cloth in self.cloths.items()}
+        garments = {}
+        for obj, cloth in self.cloths.items():
+            preceding = (chest.surface_positions(cloth.normal_sources, chest_weight)
+                         if not self.session.ultimate and chest and obj == chest.obj else None)
+            garments[obj] = cloth.vertices(worlds, preceding)
         rigid_hair = self.hair.rigid_matrices(worlds) if self.hair else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)

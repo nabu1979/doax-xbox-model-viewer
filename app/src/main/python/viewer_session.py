@@ -397,24 +397,28 @@ def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
 
 
 DOA2U_CHEST_MODELS = (
-    'aya00', 'aya01', 'aya02', 'aya03', 'aya04', 'aya05', 'aya06', 'aya08', 'aya10',
-    'hel00', 'hel01', 'hel02', 'hel03', 'hel04', 'hel05', 'hel06', 'hel07', 'hel11',
-    'kas00', 'kas01', 'kas02', 'kas03', 'kas04', 'kas05', 'kas06', 'kas08',
-    'kor00', 'kor01', 'kor02', 'kor03', 'kor04', 'kor05', 'kor06', 'kor07', 'kor08',
-    'lei00', 'lei01', 'lei02', 'lei03', 'lei04', 'lei05', 'lei06', 'lei07', 'lei09', 'lei17',
-    'lei18',
-    'tin00', 'tin01', 'tin02', 'tin03', 'tin04', 'tin05', 'tin06', 'tin07', 'tin10',
+    'aya00', 'aya01', 'aya02', 'aya03', 'aya04', 'aya05', 'aya06', 'aya07', 'aya08', 'aya09',
+    'aya10',
+    'hel00', 'hel01', 'hel02', 'hel03', 'hel04', 'hel05', 'hel06', 'hel07', 'hel08', 'hel11',
+    'kas00', 'kas01', 'kas02', 'kas03', 'kas04', 'kas05', 'kas06', 'kas07', 'kas08', 'kas09',
+    'kas69', 'kas70', 'kas71', 'kas72', 'kas73', 'kas74', 'kas75', 'kas76', 'kas77', 'kas79',
+    'kor00', 'kor01', 'kor02', 'kor03', 'kor04', 'kor05', 'kor06', 'kor07', 'kor08', 'kor09',
+    'kor10',
+    'lei00', 'lei01', 'lei02', 'lei03', 'lei04', 'lei05', 'lei06', 'lei07', 'lei08', 'lei09',
+    'lei17', 'lei18', 'lei19', 'lei20', 'lei21',
+    'tin00', 'tin01', 'tin02', 'tin03', 'tin04', 'tin05', 'tin06', 'tin07', 'tin08', 'tin09',
+    'tin10',
 )
 
 
 DOA3_CHEST_MODELS = (
-    'aya00',
+    'aya00', 'aya03', 'aya04',
     'gok00',
-    'hik00',
-    'kas00', 'kas01',
+    'hik00', 'hik01',
+    'kas00', 'kas01', 'kas02', 'kas15', 'kas16',
     'kor02',
-    'lei00', 'lei01',
-    'tin00', 'tin01',
+    'lei00', 'lei01', 'lei02',
+    'tin00', 'tin01', 'tin02',
 )
 
 
@@ -632,7 +636,7 @@ class FightingPose:
             hair_normals = {}
             hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
                                                all_objects=True, select=self.select, normals_out=hair_normals, body_objects=self.body_strands) if self.has_hair else (None, None))
-            cloths = Disc3Skirt.for_actor(self.model, self.cat, self.stem)
+            cloths = Disc3Skirt.for_actor(model, self.cat, self.stem)
             surfaces = {}
             if cloths:
                 offsets = upper_offsets(False, self.rig, 17, self.select)

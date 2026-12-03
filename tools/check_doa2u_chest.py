@@ -42,7 +42,7 @@ class NativeChest:
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
 
 
-def check(iso, character='kasumi', outfit=0):
+def check(iso, character='kasumi', outfit=0, motions=(0, 1, 12, 60, 61)):
     from check_doa2u_body import NativeActor, retail_pose_frames
     from doa2u_chest import Disc2Chest
     from viewer_session import open_session
@@ -50,7 +50,7 @@ def check(iso, character='kasumi', outfit=0):
         session = open_session(f.fileno(), character, -1, outfit, character)
     assert session.ultimate
     port = Disc2Chest(session.model, session.cat, session.rig, session.select)
-    for slot in (0, 1, 12, 60, 61):
+    for slot in motions:
         clip = session.clips[slot]
         actor = NativeActor(session.rig, bytes(session.model), bytes(session.cat), session.select, hair=False)
         original = NativeChest(session)
@@ -71,5 +71,10 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('--character', default='kasumi')
     parser.add_argument('--costume', type=int, default=0)
+    parser.add_argument('--motion-key', action='append', type=lambda value: int(value, 0),
+                        help='Personal, common, or linked viewer motion key; repeat to select several')
     args = parser.parse_args()
-    check(args.iso, args.character, args.costume)
+    if args.motion_key:
+        check(args.iso, args.character, args.costume, args.motion_key)
+    else:
+        check(args.iso, args.character, args.costume)
