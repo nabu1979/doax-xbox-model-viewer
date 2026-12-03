@@ -2,6 +2,8 @@
 import math
 import struct
 
+from itertools import chain
+
 from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
@@ -59,7 +61,7 @@ class FightingSkin:
         self.secondary_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
         self.skirt = None
-        self.accessories = {}
+        self.accessories = accessory_draws(session.cat)
         self.seams = {}
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
@@ -76,7 +78,6 @@ class FightingSkin:
             if self.hair:
                 self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))
-            self.accessories = accessory_draws(session.cat)
             self.draws.extend((bone, obj) for obj,(bone, _) in self.accessories.items())
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
@@ -89,8 +90,12 @@ class FightingSkin:
         session = self.session
         model, cat, rig = session.model, session.cat, session.rig
         meshes = {}
-        draws = primary_body_draws(model, cat, rig, self.joints) if session.ultimate else (
-            (1, bone, obj) for bone, obj in self.draws)
+        if session.ultimate:
+            primary = primary_body_draws(model, cat, rig, self.joints)
+            attachments = ((1, bone, obj) for obj, (bone, _) in self.accessories.items())
+            draws = chain(primary, attachments)
+        else:
+            draws = ((1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:
             if session.ultimate:
                 mesh = read_mesh(model, obj, ultimate=True)

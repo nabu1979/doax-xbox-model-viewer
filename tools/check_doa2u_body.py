@@ -180,6 +180,56 @@ class NativeActor:
         return result
 
 
+def retail_accessories(native, worlds):
+    """Capture normal-view CAT type-3 mode-1 draws from the retail Disc 2 renderer."""
+    from unicorn import UC_HOOK_CODE
+
+    replay = native.native
+    start, end = struct.unpack_from('<2I', native.cat, 8)
+    section = native.cat[start:end]
+    records = []
+    for at in range(0, len(section)-7, 8):
+        kind, pos = struct.unpack_from('<II', section, at)
+        if kind == 255:
+            break
+        if kind == 3 and section[pos+2] == 1:
+            records.append(section[pos:pos+28])
+    if not records:
+        return {}
+    # Host supplies the mesh buffers and intercepts the final device draw.
+    replay.write(replay.game.worlds, replay.worlds)
+    replay.write(replay.game.objects, replay.objects)
+    for bone, world in enumerate(worlds):
+        replay.cpu.mem_write(replay.worlds + 64*bone, struct.pack('<16f', *world))
+    draws = []
+    def capture(cpu, address, size, user):
+        handle = cpu.reg_read(UC_X86_REG_ECX)
+        draws.append((handle, struct.unpack('<16f', cpu.mem_read(0xea6080, 64))))
+    replay.cpu.mem_write(0x288aa0, b'\xc3')
+    hook = replay.cpu.hook_add(UC_HOOK_CODE, capture, begin=0x288aa0, end=0x288aa0)
+    result = {}
+    try:
+        for record in records:
+            obj, = struct.unpack_from('<H', record)
+            replay.install_buffer(native.model, obj)
+            replay.cpu.mem_write(0x1100000, record)
+            replay.call(0x4e0f0, 0x1101000, 0x1100000)
+            draws.clear()
+            replay.write(0x8504ec, 0)
+            replay.call(0x56750, 0x1101000)
+            (handle, matrix), = draws
+            assert handle == replay.read(replay.objects+4*obj)
+            replay.write(0x8504ec, 0x8000)
+            replay.call(0x56750, 0x1101000)
+            assert len(draws) == 1
+            raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
+            result[obj] = (matrix, raw)
+    finally:
+        replay.cpu.hook_del(hook)
+        replay.write(0x8504ec, 0)
+    return result
+
+
 def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
@@ -220,10 +270,13 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
     if overlaps:
         for obj, (world, data) in native.shared_draws(worlds, overlaps).items():
             expected[obj] = [rigid(row[:3], row[3:], world) for row in struct.iter_unpack('<3f3f8x', data)]
+    if native.select_id == 5:
+        assert len(expected) == 31  # Original primary and joint meshes.
+    for obj, (matrix, raw) in retail_accessories(native, worlds).items():
+        assert obj not in expected
+        expected[obj] = [rigid(row[:3], row[3:], matrix) for row in struct.iter_unpack('<6f8x', raw)]
     nodes = [node for node in actual.doc['nodes'] if 'mesh' in node]
     assert len(expected) == len(nodes)
-    if native.select_id == 5:
-        assert len(nodes) == 31
     pos_error = normal_error = 0.
     for node in nodes:
         obj = int(node['name'].removeprefix(stem+'_obj_'))

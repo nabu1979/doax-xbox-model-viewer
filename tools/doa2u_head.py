@@ -12,11 +12,11 @@ from doa2u_pose import pose_matrices, prepare, hair_worlds
 from doa2u_skirt import Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
-from doa3_object import add_object
+from doa3_object import accessory_draws, add_object
 from exporter import Document, add_materials, apply, pack
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_pose import euler, inverse_rigid, multiply
-from joints import inverse_affine
+from joints import inverse_affine, xyz
 from playback import gl_matrix, mirror
 from rig import Rig
 
@@ -228,6 +228,11 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
             pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
             normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
+    for obj, (bone, offset) in accessory_draws(companion).items():
+        mesh = reflected(read_mesh(model, obj, ultimate=True))
+        world = worlds[bone].copy()
+        world[12:15] = xyz(world, offset, True)
+        add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(world)
     for (a,b), (obj, samples, targets) in joints.items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
         mesh = bend_joint(reflected(read_mesh(model, obj, ultimate=True)), samples, targets, relative, allow_overwrite=True)
