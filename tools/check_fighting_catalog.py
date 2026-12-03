@@ -35,9 +35,9 @@ def check(iso):
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / 'frame.glb'
         for fighter, _ in first.characters:
-            base = first if fighter == 'kasumi' else load(fighter, 0)
+            base = first if fighter == 'kasumi' else load(fighter, -1)
             for outfit, _ in base.outfits:
-                session = base if outfit == 0 else load(fighter, outfit)
+                session = base if outfit == base.outfit else load(fighter, outfit)
                 assert {0, 1, 12, 60, 61} <= session.clips.keys()
                 live = Glb(session.live_preview(0, 0))
                 session.frame(0, 1)

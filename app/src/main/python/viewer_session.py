@@ -9,7 +9,11 @@ from playback import Playback
 
 # Personal banks retain the original engine names, including bayman.mot for Leon.
 PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
-                  "brad": "suiken", "christie": "gokei", "bayman": "sambo"}
+                  "hayate": "ninja", "brad": "suiken", "christie": "gokei", "bayman": "sambo"}
+
+
+# Selector 14 starts at 05 and has no 00 entry on the Japanese DOA3 disc.
+DOA3_DEFAULT_OUTFITS = {"hitomi": 5}
 
 
 def personal_bank(fighter):
@@ -32,7 +36,7 @@ def personal_bank_entries(entries, *, ultimate):
     return banks
 
 
-def open_session(fd, character, outfit, fighting_outfit=0, fighter="kasumi"):
+def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
     disc = Disc(fd)
     if b'doa2.xbe' in disc.root:
         executable = b'doa2.xbe'
@@ -50,7 +54,7 @@ def open_session(fd, character, outfit, fighting_outfit=0, fighter="kasumi"):
 
 class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
-    def __init__(self, disc, executable, edition, fighting_outfit=0, fighter="kasumi"):
+    def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
         from doa2u_head import restore_member
         from doa3_motion import read_clip
         from fighting_costumes import wardrobe
@@ -68,10 +72,10 @@ class FightingPose:
         supported["ein"] = (3, "ein" if self.ultimate else "kte", "アイン")
         supported["leon"] = (8, "leo" if self.ultimate else "bay", "レオン")
         supported.update(tina=(1, "tin", "ティナ"), hika=(7, "hel" if self.ultimate else "hik", "エレナ"))
-        if self.ultimate:
-            supported["bayman"] = (24, "bay", "バイマン")
-            supported["hitomi"] = (21, "kor", "ヒトミ")
-        else:
+        supported["bayman"] = (24, "bay" if self.ultimate else "sam", "バイマン")
+        supported["hitomi"] = (21 if self.ultimate else 14, "kor", "ヒトミ")
+        if not self.ultimate:
+            supported["hayate"] = (11, "nin", "ハヤテ")
             supported.update(brad=(19, "sui", "ブラッド・ウォン"), christie=(20, "gok", "クリスティ"))
         self.select, prefix, _ = supported[fighter]
         self.fighter = fighter
@@ -87,6 +91,8 @@ class FightingPose:
                 raise ValueError(f"ISOに必要な資産がありません ({name})")
             item = entries[idx]
             return disc.read(base + item.offset, item.size)
+        if fighting_outfit == -1:
+            fighting_outfit = 0 if self.ultimate else DOA3_DEFAULT_OUTFITS.get(fighter, 0)
         if self.ultimate:
             dvd = archive(b'doa2/datadvd.afs')
             hdd = archive(b'doa2/datahdd2.afs')
@@ -98,7 +104,7 @@ class FightingPose:
             # These HDD pairs have byte-identical namesakes. Use the verified first pair.
             first_hdd_pair = {'bayman': 274, 'ein': 288, 'hitomi': 312}.get(fighter)
             allowed = {"kasumi": (0, 1, 2, 3), "ayane": (0, 1, 2, 3),
-                       "hitomi": (0, 1, 3)}.get(fighter, (0,))
+                       "hitomi": (0, 1, 2, 3)}.get(fighter, (0,))
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
@@ -135,10 +141,10 @@ class FightingPose:
             catalog = {a['select']: a for a in wardrobe(self.rig, {'loadfile.afs': members}, edition)}
             actor = catalog[self.select]
             base_stems = {key: v['stem'].lower() for key, (select, _, _) in supported.items()
-                          for v in catalog[select]['variants'] if v['costume'] == 0}
+                          for v in catalog[select]['variants'] if v['costume'] == DOA3_DEFAULT_OUTFITS.get(key, 0)}
             choices = {v['costume']: v for v in actor['variants']}
             allowed = {"kasumi": KASUMI_BODY_COSTUMES, "ayane": (0, 1, 2, 3, 4),
-                       "zack": (0, 1)}.get(fighter, (0,))
+                       "zack": (0, 1, 2), "hitomi": (5,)}.get(fighter, (0,))
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
                            if i in allowed and dvd[1][v['xpr']].size >= 40
                            and dvd[1][v['cat']].size >= 20]

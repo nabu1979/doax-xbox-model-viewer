@@ -9,7 +9,7 @@ from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI,
 from viewer_session import open_session
 
 
-def check(iso, fighter, object_id, first_stage, expected):
+def check(iso, fighter, object_id, first_stage, expected, *, expected_count=1):
     with iso.open('rb') as source:
         session = open_session(source.fileno(), fighter, -1, 0, fighter)
     if session.edition != 'DOA3 Japan 3.1':
@@ -91,8 +91,8 @@ def check(iso, fighter, object_id, first_stage, expected):
                 print(fighter, object_id, stage, texture, hex(coord), rgb)
             matches += 1
         offset += 4 * words
-    if matches != 1:
-        raise ValueError(f"Expected one matching material, found {matches}")
+    if matches != expected_count:
+        raise ValueError(f"Expected {expected_count} matching materials, found {matches}")
 
 
 if __name__ == '__main__':
@@ -103,3 +103,7 @@ if __name__ == '__main__':
     check(path, 'hika', 2, (6, 1, 3, 0x400), [
         (6, 0, (2, 2, 0)), (3, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
     ])
+    for fighter, obj, base, env, count in [('hayate', 0, 32, 2, 2), ('bayman', 2, 25, 0, 1)]:
+        check(path, fighter, obj, (base, 0, 3, 0x1000400), [
+            (base, 0x30000, (2, 2, 0)), (env, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
+        ], expected_count=count)

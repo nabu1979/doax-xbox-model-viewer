@@ -72,6 +72,45 @@ class FightingModelsTest(unittest.TestCase):
         mesh = read_object(model, 0)
         self.assertEqual(mesh.subsets, ((0, (0, 1, 2, 4, 3, 5)),))
 
+    def test_zero_normals_confined_to_a_collapsed_triangle(self):
+        model, _, _ = two_strip_model()
+        vertex_base, = struct.unpack_from('<I', model, 8)
+        for vertex in range(3):
+            struct.pack_into('<6f', model, vertex_base + 32 * vertex, 2., 0., 0., 0., 0., 0.)
+        mesh = read_object(model, 0)
+        self.assertEqual(mesh.positions[:3], (mesh.positions[3],) * 3)
+        self.assertEqual(mesh.normals[:3], (mesh.normals[3],) * 3)
+        self.assertEqual(len(set(mesh.uvs[:3])), 3)
+        # A distinct nonzero normal at the same position is ambiguous.
+        struct.pack_into('<6f', model, vertex_base + 32 * 4, 2., 0., 0., 0., 1., 0.)
+        with self.assertRaisesRegex(ValueError, "Ambiguous normal"):
+            read_object(model, 0)
+        struct.pack_into('<f', model, vertex_base, 1.)
+        with self.assertRaisesRegex(ValueError, "visible triangle"):
+            read_object(model, 0)
+
+    def test_reflection_and_uv_materials_can_share_a_texture(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from exporter import Document, add_materials
+        from model_format import ReflectionTexture
+
+        doc = Document()
+        doc.json['materials'] = [None, None]
+        texture = SimpleNamespace(width=2, height=1)
+        payload = (0, texture, b'', None, None)
+        pixels = bytes((0, 0, 0, 255, 255, 255, 255, 255))
+        with patch('exporter.tr.texture_payloads', return_value=[payload]), patch(
+                'exporter.tr.decode', return_value=pixels) as decode:
+            add_materials(doc, 'test', b'', {ReflectionTexture(0): 0, 0: 1})
+            reflection, textured = [m['pbrMetallicRoughness'] for m in doc.json['materials']]
+            self.assertEqual(reflection['baseColorFactor'], [.5, .5, .5, 1.])
+            self.assertEqual(textured['baseColorTexture']['index'], 0)
+            self.assertEqual(len(doc.json['images']), 1)
+            decode.return_value = pixels[:-1] + bytes([254])
+            with self.assertRaisesRegex(ValueError, "translucent reflection"):
+                add_materials(doc, 'test', b'', {ReflectionTexture(0): 0})
+
     def test_null_texture_uses_verified_diffuse_stage(self):
         from model_format import DiffuseMaterial
 

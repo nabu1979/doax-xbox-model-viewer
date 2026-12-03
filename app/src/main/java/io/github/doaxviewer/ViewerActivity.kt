@@ -746,7 +746,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun load(uri: Uri, savedSlot: Int = -1, savedTick: Int = 0,
                      selectingDisc: Boolean = false, notice: String? = null, keepView: Boolean = false,
-                     poseSession: PyObject? = null, fighterCostume: Int = 0, fighter: String = "kasumi") {
+                     poseSession: PyObject? = null, fighterCostume: Int = -1, fighter: String = "kasumi") {
         val previousDisc = iso ?: discPrefs.getString("uri", null)?.let(Uri::parse)
         val previousSlot = displayedSlot
         val previousTick = displayedTick

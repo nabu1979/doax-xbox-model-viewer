@@ -139,7 +139,19 @@ def add_materials(doc, label, model, mats):
     # Keep image order identical to the existing one-stage exports.
     textured = []
     for key, index in mats.items():
-        if isinstance(key, mf.DiffuseMaterial):
+        if isinstance(key, mf.ReflectionTexture):
+            # Both retail stages use camera-space lookup coordinates. The
+            # portable base color is the opaque first map's linear-light mean.
+            _, rgba = pixels(key.texture)
+            if min(rgba[3::4]) != 255:
+                raise ValueError("Unsupported translucent reflection map")
+            linear = [(v / 255 / 12.92 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                      for v in range(256)]
+            count = len(rgba) // 4
+            color = [round(math.fsum(linear[v] for v in rgba[c::4]) / count, 7) for c in range(3)]
+            j['materials'][index] = dict(name=f'{label}_{key.texture}_reflection', doubleSided=True,
+                pbrMetallicRoughness=dict(baseColorFactor=[*color, 1.], metallicFactor=0, roughnessFactor=1))
+        elif isinstance(key, mf.DiffuseMaterial):
             j['materials'][index] = dict(doubleSided=True, alphaMode='OPAQUE',
                 pbrMetallicRoughness=dict(baseColorFactor=key.rgba, metallicFactor=0, roughnessFactor=1))
         else:

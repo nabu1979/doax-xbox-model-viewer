@@ -6,7 +6,7 @@ import struct
 
 from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
-from model_format import DiffuseMaterial, Mesh
+from model_format import DiffuseMaterial, Mesh, ReflectionTexture
 from disc import Disc
 from fighting_hair import sample_hair
 from rig import Rig
@@ -58,9 +58,14 @@ def read_object(model, ordinal, *, base_color_only=False):
             obj+104 <= index_data <= header-2*count):
         raise ValueError("Invalid vertex or index buffer")
     positions, normals, uvs = [], [], []
+    zero_normals = set()
     for pos in range(vertex_data, vertex_data+32*vertices, 32):
         x,y,z,nx,ny,nz,u,v = struct.unpack_from('<8f', model, pos)
-        if not all(map(math.isfinite,(x,y,z,nx,ny,nz,u,v))) or abs(math.hypot(nx,ny,nz)-1) > 0.01:
+        if not all(map(math.isfinite,(x,y,z,nx,ny,nz,u,v))):
+            raise ValueError("Unsupported vertex data")
+        if nx == ny == nz == 0:
+            zero_normals.add(len(positions))
+        elif abs(math.hypot(nx,ny,nz)-1) > 0.01:
             raise ValueError("Unsupported vertex data")
         positions.append((x,y,-z))
         normals.append((nx,ny,-nz))
@@ -85,11 +90,16 @@ def read_object(model, ordinal, *, base_color_only=False):
         if stages == 3 and base_color_only:
             # Three-stage cloth pass. Only its authored base color is portable
             # in this inspection mode. Validate the two ancillary stage records.
-            if (len(record) < 41 or record[28] not in (0, 1) or record[29:31] != (3, 0x400)
+            if (len(record) < 41 or record[28] not in (0, 1) or record[29] != 3
+                    or record[30] not in (0x400, 0x1000400)
                     or record[31] >= textures or record[32:34] != (1, 4)
                     or record[34] not in (0x400, 0x1000400)
                     or record[35:39] != (0x888, 0, 5, 1024)):
                 raise ValueError("Unsupported three-stage material")
+            if record[30] == 0x1000400:
+                if record[28] != 0 or record[34] != 0x1000400:
+                    raise ValueError("Unsupported reflection texture coordinates")
+                material = ReflectionTexture(texture)
         elif stages != 1:
             raise ValueError("Requires a single base color texture")
         if stages == 1 and record[27:31] == (0x888, 0, 5, 0x400):
@@ -134,6 +144,29 @@ def read_object(model, ordinal, *, base_color_only=False):
         raise ValueError("Unconsumed index data")
     if not subsets:
         raise ValueError("No drawable triangles")
+    if zero_normals:
+        # Hitomi's mirrored boots each contain one triangle collapsed to a
+        # single position. Keep its indices and UVs; glTF needs unit normals.
+        collapsed = set()
+        for _, faces in subsets:
+            for j in range(0, len(faces), 3):
+                a, b, c = faces[j:j+3]
+                affected = zero_normals.intersection((a, b, c))
+                if affected:
+                    if not positions[a] == positions[b] == positions[c]:
+                        raise ValueError("Zero normal on visible triangle")
+                    collapsed.update(affected)
+        if collapsed != zero_normals:
+            raise ValueError("Unresolved zero normal")
+        matching = {positions[i]: set() for i in collapsed}
+        for i, point in enumerate(positions):
+            if point in matching and i not in collapsed:
+                matching[point].add(normals[i])
+        for i in collapsed:
+            candidates = matching[positions[i]]
+            if len(candidates) != 1:
+                raise ValueError("Ambiguous normal at collapsed triangle")
+            normals[i], = candidates
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 

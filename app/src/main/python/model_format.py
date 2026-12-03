@@ -21,6 +21,11 @@ class DiffuseMaterial:
     rgba: tuple
 
 
+@dataclass(frozen=True)
+class ReflectionTexture:
+    texture: int
+
+
 def read_mesh(data, index, *, ultimate=False):
     if data[20:24] != b'MDL\0':
         raise ValueError('Missing model user record')
