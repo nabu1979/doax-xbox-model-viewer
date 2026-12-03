@@ -401,16 +401,16 @@ TIE_OUTFITS = frozenset((*range(1, 10), *range(24, 31), *range(121, 124),
 
 
 # Single rigid attachment and four CAT chains, verified on each wearer.
-COMMON_SINGLE_TIES = frozenset((53, 54, 55, 56, 57,))
+COMMON_SINGLE_TIES = frozenset((53, 54, 55, 56, 57, 214, 215, 216, 217, 255, 256, 257, 258, 326, 327,))
 SINGLE_TIES = {
-    "hitomi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
-    "ayane": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
-    "kasumi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
+    "hitomi": COMMON_SINGLE_TIES,
+    "ayane": COMMON_SINGLE_TIES,
+    "kasumi": COMMON_SINGLE_TIES,
     "tina": COMMON_SINGLE_TIES,
+    "helena": COMMON_SINGLE_TIES,
+    "leifang": COMMON_SINGLE_TIES,
     "lisa": COMMON_SINGLE_TIES,
     "christie": COMMON_SINGLE_TIES,
-    "helena": COMMON_SINGLE_TIES | {214, 215, 216, 217},
-    "leifang": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 326, 327},
 }
 
 
