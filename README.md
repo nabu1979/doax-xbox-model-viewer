@@ -4,6 +4,10 @@
 
 開発ブランチでは **DOA2 Ultimate Disc 2** と **DOA3 日本版3.1** も再生できます。設定で各ISOを一度登録すると、通常画面のタイトル欄で切り替えられます。DOA2Uは天狗を対象外とした14人、DOA3は通常の対戦キャラクター17人に対応します。DOA2Uでは衣装164着（髪型を含めて248通り）、DOA3では通常17人でディスクに登録された全88通りの衣装を選べます。衣装の対応数は基本モデルの表示・保存を基準にしています。DOA3のかすみの9着（06〜08、11〜16）はスカートと太ももの接触を表示・保存に反映します。ほかの衣装固有の布や装飾は検証が残っています。DOA3のヒトミは原作の先頭にある衣装05で開きます。対戦2作ではISOにある個人モーション（DOA2Uは3,979本、DOA3は5,322本）を選んで再生し、指定したフレームをテクスチャ付き静止GLBに保存できます。[対応表と照合結果](docs/research/2026-12-03-fighting-costume-extension.md)
 
+**[0.4.16-preview APKをダウンロード（arm64・29.5 MB）](https://drive.google.com/file/d/1jDbQxq5Dm5EVdFmvosw17QFaWG_7H9B4/view?usp=drivesdk)**
+
+初期表示は3作品の全対応キャラクターで立ち姿になりました。対戦2作品はDOA2Uの個人モーション3,979本、DOA3の5,322本を選べます。ランチャーはDOAXのボールAの三角形を描いたワイヤーフレームです。[人物別の初期姿勢](docs/research/2026-12-03-fighter-standing-poses.md)・[アイコンの原データと作り方](docs/research/2026-12-03-launcher-ball.md)
+
 **[0.4.15-preview APKをダウンロード（arm64・29.3 MB）](https://drive.google.com/file/d/1l28cRXYnELf18WbPyKN72U8altg9xFhl/view?usp=drivesdk)**
 
 0.4.15-previewではDOA2Uのかすみを76着から選べます。衣装31では腕と髪の接触を含む姿勢を再生でき、停止したフレームをテクスチャ付きGLBに保存できます。[追加衣装とAndroidでの検証](docs/research/2026-12-03-fighting-wardrobes.md#かすみの追加33着と衣装39)
