@@ -107,3 +107,16 @@ if __name__ == '__main__':
         check(path, fighter, obj, (base, 0, 3, 0x1000400), [
             (base, 0x30000, (2, 2, 0)), (env, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
         ], expected_count=count)
+
+    # The two coincident skirt surfaces bind different base images in the game.
+    for fighter, costume, obj, textures in (
+            ('ayane', 0, 3, (55, 56)), ('leifan', 0, 2, (19, 20, 48)),
+            ('leifan', 1, 2, (17, 18, 46)), ('leifan', 2, 2, (17, 18, 46)),
+            ('leifan', 3, 2, (17, 18, 46))):
+        for texture in textures:
+            check(path, fighter, obj, (texture, 0, 0, 0x400),
+                  [(texture, 0, (4, 2, 0))], costume=costume)
+    for texture, reflection in ((54, 1), (55, 2)):
+        check(path, 'ayane', 3, (texture, 0, 3, 0x400), [
+            (texture, 0, (2, 2, 0)), (reflection, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
+        ], costume=1)
