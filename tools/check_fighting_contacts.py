@@ -10,7 +10,13 @@ from fighting_hair import doa3_hair_worlds, project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
 
-ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0}}
+ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0, 4: 0x3ce80}}
+
+DOA3_CONTACT_REGS = {
+    1: (UC_X86_REG_ECX, UC_X86_REG_EDX),
+    2: (UC_X86_REG_EAX, UC_X86_REG_EDI),
+    4: (UC_X86_REG_ECX, UC_X86_REG_EAX),
+}
 
 
 def contacts(cat):
@@ -62,7 +68,7 @@ def sample_grid(replay, cat):
             if replay.ultimate:
                 replay.call(ip, dst, src)
             else:
-                regs = (UC_X86_REG_ECX, UC_X86_REG_EDX) if kind == 1 else (UC_X86_REG_EAX, UC_X86_REG_EDI)
+                regs = DOA3_CONTACT_REGS[kind]
                 replay.cpu.reg_write(regs[0], dst)
                 replay.cpu.reg_write(regs[1], src)
                 replay.call(ip)
@@ -83,7 +89,7 @@ def substitute_contacts(replay):
             sp = cpu.reg_read(UC_X86_REG_ESP)
             dest, params = struct.unpack('<2I', cpu.mem_read(sp+4, 8))
         else:
-            regs = (UC_X86_REG_ECX, UC_X86_REG_EDX) if kind == 1 else (UC_X86_REG_EAX, UC_X86_REG_EDI)
+            regs = DOA3_CONTACT_REGS[kind]
             dest, params = (cpu.reg_read(reg) for reg in regs)
         point = struct.unpack('<3f', cpu.mem_read(dest, 12))
         args = struct.unpack('<6f', cpu.mem_read(params, 24))
@@ -97,15 +103,17 @@ def substitute_contacts(replay):
         replay.cpu.mem_write(ip, bytes((0xc3,)))
 
 
-def main(iso, motion, costume=None):
+def main(iso, motion, costume=None, character='kasumi'):
+    select = 5
     if costume is None:
         edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
     else:
         from viewer_session import FightingPose, open_session
         with iso.open('rb') as file:
-            session = open_session(file.fileno(), 'kasumi', -1, costume, 'kasumi')
+            session = open_session(file.fileno(), character, -1, costume, character)
         if not isinstance(session, FightingPose):
             raise ValueError('Select a supported fighting-game ISO')
+        select = session.select
         edition, ultimate, rig = session.edition, session.ultimate, session.rig
         model, cat, clip = bytes(session.model), bytes(session.cat), session.clips[motion]
     reference = Replay(ultimate, rig, model, cat)
@@ -113,7 +121,7 @@ def main(iso, motion, costume=None):
     portable = Replay(ultimate, rig, model, cat)
     substitute_contacts(portable)
     world_count = max(reference.pose_bones)+1
-    offsets = upper_offsets(ultimate, rig, 17 if not ultimate and world_count > 2 else 2)
+    offsets = upper_offsets(ultimate, rig, 17 if not ultimate and world_count > 2 else 2, select)
     if ultimate and world_count > 2:
         from doa2u_pose import pose_matrices, prepare
         prepared = prepare(rig, session.select)
@@ -138,5 +146,8 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('--motion', type=int, default=12)
     parser.add_argument('--costume', type=int, help='Use the wardrobe entry selected by the viewer')
+    parser.add_argument('--character', default='kasumi', help='Fighter ID for the selected wardrobe entry')
     args = parser.parse_args()
-    main(args.iso, args.motion, args.costume)
+    if args.character != 'kasumi' and args.costume is None:
+        parser.error('--character requires --costume')
+    main(args.iso, args.motion, args.costume, args.character)

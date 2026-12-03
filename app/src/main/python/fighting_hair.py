@@ -56,8 +56,18 @@ def project_contact(kind, args, point, *, ultimate):
         radius = args[3]
     elif kind == 3 and ultimate:
         center, radius = args[:3], args[3]
-    elif kind == 4 and ultimate:
+    elif kind == 4:
         radii = args[3:6]
+        if not ultimate:
+            # The x87 handler keeps normalized Z on its stack; X and Y are stored floats.
+            local = [(v-c)/r for v,c,r in zip(point, args[:3], radii)]
+            local[:2] = map(f32, local[:2])
+            distance = math.hypot(*local)
+            if distance >= 1.:
+                return point, False
+            distance = f32(distance)
+            scale = (1.-distance)/distance if distance else 1.
+            return tuple(f32(v+d*scale*r) for v,d,r in zip(point,local,radii)), True
         local = [f32(f32(v-c)/r) for v,c,r in zip(point, args[:3], radii)]
         distance = ultimate_length(local)
         if distance >= 1.:
@@ -135,6 +145,8 @@ def read_head_strands(model, cat, ultimate):
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
+    bones = (0, 1, 2, 8, 14) if ultimate else (0, 1, 2, 6, 8, 12, 14)
+    shapes_supported = (1, 2, 3, 4) if ultimate else (1, 2, 4)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
         if kind == 255:
@@ -142,13 +154,17 @@ def read_head_strands(model, cat, ultimate):
         if kind != 1 or data[p+1] != 1:
             continue
         count = data[p]
-        if not 1 <= count <= 16 or data[p+2:p+4] != bytes((0, 1)):
+        source, parent = data[p+2:p+4]
+        anchor_offset, = struct.unpack_from('<I', data, p+68)
+        # With no vertex anchor, both source object selectors use the CAT root.
+        fixed_root = source == 0 or (source == 1 and not anchor_offset)
+        if not 1 <= count <= 16 or parent != 1 or not fixed_root:
             raise ValueError('Unsupported head chain')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
         while data[contact+1] != 255:
             bone, typ, *args = struct.unpack_from('<BBxx6f', data, contact)
-            if bone not in ((0, 1, 2, 8, 14) if ultimate else (0, 1, 14)) or typ not in ((1,2,3,4) if ultimate else (1,2)):
+            if bone not in bones or typ not in shapes_supported:
                 raise ValueError('Unsupported head-chain contact')
             shapes.append((bone, typ, args))
             contact += 28

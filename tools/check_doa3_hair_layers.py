@@ -1,4 +1,4 @@
-"""Check Kasumi's ordinary-view head layers against the Japanese DOA3 3.1 executable."""
+"""Check Ordinary-view head layers against the Japanese DOA3 3.1 executable."""
 import argparse
 import math
 from pathlib import Path
@@ -80,7 +80,8 @@ if __name__ == '__main__':
     cli.add_argument('--costume', type=int, required=True)
     cli.add_argument('--motion', type=int, default=12)
     cli.add_argument('--tick', type=int, default=17)
+    cli.add_argument('--character', default='kasumi')
     args = cli.parse_args()
     with args.iso.open('rb') as disc:
-        actor = open_session(disc.fileno(), 'kasumi', -1, args.costume, 'kasumi')
+        actor = open_session(disc.fileno(), args.character, -1, args.costume, args.character)
     print('Verified head layer objects', sorted(check(actor, args.motion, args.tick, Glb(args.glb.read_bytes()))))

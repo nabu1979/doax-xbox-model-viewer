@@ -63,7 +63,7 @@ DOA2U_HAIR_MODELS = {
     "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
     "leifan": (3, 44, 45, 46), "tina": (*range(11), *range(12, 17)),
 }
-DOA3_HAIR_MODELS = {"hitomi": (2, 4, 5, 9, 10, 11), "tina": (0, 1, 2, 3)}
+DOA3_HAIR_MODELS = {"hika": (0, 1, 2), "hitomi": (2, 4, 5, 9, 10, 11), "tina": (0, 1, 2, 3)}
 
 
 def disc2_hairstyles(fighter, variants, available):

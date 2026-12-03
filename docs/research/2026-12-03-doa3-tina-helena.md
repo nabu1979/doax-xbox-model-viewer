@@ -24,3 +24,21 @@ Androidのx86_64エミュレーターで2人を通常画面から選択し、再
 ```sh
 PYTHONPATH=app/src/main/python:tools python tools/check_doa3_material_stages.py DOA3.iso
 ```
+
+## エレナの髪と身体の接触
+
+衣装00・01・02では通常視点の頭部レイヤー2個を復元し、16節のポニーテールを含む9本の毛束を動かす。髪の位置は頭部・胴体・骨盤・脚に付いたCATの接触形状から計算し、シーク先やGLB保存でも同じフレームまで再生する。各衣装で三角形1,044枚と埋め込み画像1枚が加わる。[髪の計算](../../app/src/main/python/fighting_hair.py)・[対象衣装](../../app/src/main/python/viewer_session.py)
+
+| 衣装 | メッシュ | 三角形 | 埋め込み画像 |
+| --- | ---: | ---: | ---: |
+| 00 | 31 | 13,446 | 51 |
+| 01 | 35 | 15,326 | 42 |
+| 02 | 31 | 13,446 | 49 |
+
+各衣装で個人モーション000・001・012・060・061の全298フレームの髪頂点と内部状態を原作の更新関数に照合し、差は既存の許容値1×10⁻⁵以内。各モーションの末尾・先頭・中央、計45姿勢で表示と保存を比較し、衣装ごとの18フレーム目のGLBをBlender 4.3.2で開いた。衣装00のモーション060で頭と胴体以外の接触形状を外すと、ポニーテールの頂点は最大0.251モデル単位ずれる。原作の楕円体投影関数は `0x3ce80`。衣装00の接触形状について13,310点を比較し、接触判定と返された座標がすべて一致した。[頂点と内部状態](../../tools/check_fighting_hair.py)・[接触判定](../../tools/check_fighting_contacts.py)・[通常視点の描画レイヤー](../../tools/check_doa3_hair_layers.py)
+
+```sh
+PYTHONPATH=app/src/main/python:tools python tools/check_fighting_contacts.py DOA3.iso --character hika --costume 0 --motion 61
+```
+
+衣装03には別のメッシュ選択指定がある。上表は衣装00・01・02の平坦なステージでの原作計算との比較で、ゲーム画面との目視比較は未実施。
