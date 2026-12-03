@@ -81,7 +81,7 @@ class FightingSkin:
                 self.draws.extend((parent, obj) for parent, obj, _ in self.hair.direct_parts)
                 self.draws.extend(hair_layer_draws(session.cat))
             self.draws.extend((bone, obj) for obj,(bone, _) in self.accessories.items())
-            self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
+            self.split_wrists = uses_wrist_matrices(self.draws, self.joints) or bool(self.hair and self.hair.world_count > 17)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
 
@@ -134,19 +134,20 @@ class FightingSkin:
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
                 if self.hair and obj in self.hair.target_bones:
-                    if bone != self.hair.target_bones[obj]:
-                        raise ValueError("Strand and mesh bones do not match")
+                    # Embedded strands write mesh-local vertices. The draw's bone places them in the scene.
+                    if obj in self.hair.draw_offsets and bone != self.hair.target_bones[obj]:
+                        raise ValueError("Strand and draw bones do not match")
                     # Most hair follows the head normal even as its position changes.
                     for strand in self.hair.strands:
                         for ring in strand.copies.get(obj, ()):
                             for vertex in ring:
                                 positions[vertex] = (0., 0., 0.)
-                                influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
+                                influences[vertex] = (self.bone('hair', obj, vertex, bone), 0, 0, 0)
                     if surface := self.hair.surfaces.get(obj):
                         for vertex in surface.destinations:
                             positions[vertex] = (0., 0., 0.)
                             normals[vertex] = (0., 1., 0.)
-                            influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
+                            influences[vertex] = (self.bone('hair', obj, vertex, bone), 0, 0, 0)
                 if cloth := self.cloths.get(obj):
                     if bone != cloth.parent:
                         raise ValueError("Cloth and primary mesh bones do not match")
@@ -297,7 +298,7 @@ class FightingSkin:
                 matrix = multiply(blended(axes[a,b],step), worlds[a])
             else:
                 if kind in ('hair', 'hair_anchor'):
-                    parent = worlds[self.hair.target_bones[a]]
+                    parent = worlds[rest[1] if kind == 'hair' else self.hair.target_bones[a]]
                     matrix = parent.copy()
                     origin = self.hair.draw_offsets.get(a, (0., 0., 0.))
                     if kind == 'hair':

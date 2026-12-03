@@ -200,7 +200,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
-    bones = (*range(17), *CONTACT_FRAMES) if ultimate else range(17)
+    bones = (*range(17), *CONTACT_FRAMES) if ultimate else (*range(17), 19, 20)
     shapes_supported = range(6)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
@@ -565,7 +565,7 @@ def doa3_hair_worlds(rig, offsets, pose, world_count):
     if world_count <= 2:
         return upper_pose(False, offsets, pose)
     from doa3_motion import pose_matrices
-    return pose_matrices(rig, offsets, pose)
+    return pose_matrices(rig, offsets, pose, wrists=world_count > 17)
 
 
 def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5, normals_out=None, body_objects=()):

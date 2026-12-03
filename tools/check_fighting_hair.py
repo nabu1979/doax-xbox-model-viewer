@@ -16,7 +16,7 @@ from playback import mirror
 from model_pose import identity
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
 from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_ECX
-from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
+from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
 
 
 @dataclass(frozen=True)
@@ -263,6 +263,21 @@ class Replay:
             # Use the retail builder, including its original bone remapping and rotations.
             self.cpu.mem_write(0x875c20, b''.join(struct.pack('<16f', *m) for m in worlds))
             self.call(0x4b920, 0)
+        if not self.ultimate and self.pose_bones.intersection((19, 20)):
+            # Run the Japanese 3.1 wrist follow-up on all seventeen supplied body matrices.
+            self.cpu.mem_write(self.worlds, b''.join(struct.pack('<16f', *m) for m in worlds[:17]))
+            bp = self.stack + 256
+            self.write(bp+12, self.worlds)
+            self.write(bp-12, 0)
+            self.cpu.reg_write(UC_X86_REG_ESP, self.stack)
+            self.cpu.reg_write(UC_X86_REG_EBP, bp)
+            self.cpu.emu_start(0x9f385, 0x9f532, count=10000)
+            assert self.cpu.reg_read(UC_X86_REG_EIP) == 0x9f532
+            worlds = list(worlds)
+            for bone in (19, 20):
+                actual = struct.unpack('<16f', self.cpu.mem_read(self.worlds+64*bone, 64))
+                assert max(abs(x-y) for x,y in zip(actual,worlds[bone],strict=True)) < 1e-5
+                worlds[bone] = actual
         for bone in self.pose_bones:
             if self.ultimate and bone >= 128:
                 continue
@@ -444,7 +459,7 @@ def check_costume_motion(iso, character, costume, motion, last=None):
     for tick in range(last+1):
         pose = clip.sample(tick)
         worlds = (pose_matrices(prepared, pose) if ultimate else
-                  doa3_hair_worlds(session.rig, offsets, pose, 17))
+                  doa3_hair_worlds(session.rig, offsets, pose, max(17, actor.world_count)))
         original = native.frame(tick, worlds)
         vertex, state = compare_frame(native, actor, original, actor.step(worlds))
         for contact, (parent, angles) in actor.extended.items():

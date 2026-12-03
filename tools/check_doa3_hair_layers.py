@@ -30,7 +30,7 @@ def check(session, slot, tick, glb):
               if any(p.shared_normals for p in pieces)}
     shared_raw = {}
     for frame in range(tick+1):
-        worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame))
+        worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame), wrists=bool(native.pose_bones & {19, 20}))
         native.frame(frame, worlds)
         for obj, pieces in garments.items():
             garment_frames[obj] = [(c, c.step(frame, worlds)) for c in pieces]
@@ -75,8 +75,13 @@ def check(session, slot, tick, glb):
         submitted.append((oid, world))
     primary = rigid_draws(session.cat)
     for obj, bone in native.embedded_parents.items():
-        assert primary.count((bone, obj)) == 1
-        submitted.insert(0, (obj, worlds[bone]))
+        draw_bone, = (b for b, o in primary if o == obj)
+        if draw_bone == bone:
+            matrix = worlds[bone]
+        else:
+            assert (bone, draw_bone) in ((4, 19), (10, 20)) and draw_bone in native.pose_bones
+            matrix = struct.unpack('<16f', cpu.mem_read(native.worlds+64*draw_bone, 64))
+        submitted.insert(0, (obj, matrix))
     objects = {obj for obj, _ in submitted}
     assert objects == native.targets.keys() - {native.head}
     nodes = {obj: iter([n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{obj}'])
