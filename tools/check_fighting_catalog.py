@@ -90,7 +90,7 @@ def check_sampled_poses(session, iso, fighter, outfit, live, path):
                 check_doa3_body(iso, outfit, slot, tick, path, fighter)
                 if session.stem in Disc3Skirt.stems:
                     check_doa3_cloth(iso, fighter, outfit, slot, tick, simulation=True, candidate=path)
-                for parent, obj in Disc3Skirt.panels.get(session.stem, ()):
+                for parent, obj in Disc3Skirt.panel_meshes(session.stem):
                     check_doa3_cloth(iso, fighter, outfit, slot, tick, simulation=True, candidate=path, parent=parent, obj=obj)
                 if session.has_hair:
                     check_doa3_layers(session, slot, tick, Glb(path.read_bytes()))

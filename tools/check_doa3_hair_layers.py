@@ -8,7 +8,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EDI, UC_X86_REG_ESP
 
 from check_fighting_hair import Replay
-from check_doa3_native_skirt import Disc3Cloth
+from check_doa3_native_skirt import Disc3Cloth, combined_buffer
 from doa3_cloth import Disc3Skirt
 from check_reference import Glb
 from doa3_motion import pose_matrices
@@ -22,15 +22,15 @@ def check(session, slot, tick, glb):
     assert not session.ultimate and session.has_hair
     native = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
     offsets = upper_offsets(False, session.rig, 17, session.select)
-    garments = {obj: Disc3Cloth(session, parent=bone, obj=obj)
-                for bone, obj in Disc3Skirt.panels.get(session.stem, ())
+    garments = {obj: Disc3Cloth.for_mesh(session, bone, obj)
+                for bone, obj in Disc3Skirt.panel_meshes(session.stem)
                 if obj in native.embedded_parents}
     garment_frames = {}
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame))
         native.frame(frame, worlds)
-        for obj, cloth in garments.items():
-            garment_frames[obj] = cloth.step(frame, worlds)
+        for obj, pieces in garments.items():
+            garment_frames[obj] = [(c, c.step(frame, worlds)) for c in pieces]
     cpu = native.cpu
     observed = []
     def collect(machine, addr, size, user):
@@ -81,7 +81,7 @@ def check(session, slot, tick, glb):
         assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(world), strict=True)) < 1e-5
         prim = glb.doc['meshes'][node['mesh']]['primitives'][0]
         count = native.vertex_counts[oid]
-        buffer = (garments[oid].with_strands(garment_frames[oid], native) if oid in garments
+        buffer = (combined_buffer(garment_frames[oid], native) if oid in garments
                   else cpu.mem_read(native.buffers[oid], 32*count))
         for attribute, layout in (('POSITION', '<3f20x'), ('NORMAL', '<12x3f8x')):
             acc = glb.doc['accessors'][prim['attributes'][attribute]]

@@ -105,21 +105,70 @@ class SkirtBinding:
         return positions
 
 
+class ClothMesh:
+    """Independent cloth simulations that write different vertices of one draw mesh."""
+    def __init__(self, pieces):
+        self.pieces = pieces
+        self.obj, self.parent = pieces[0].obj, pieces[0].parent
+        self.world_count = max(piece.world_count for piece in pieces)
+        self.representatives = {}
+        self.rest_normals = {}
+        self.rest_positions = {}
+        sources, targets = set(), set()
+        for piece in pieces:
+            reads = set(piece.surface.sources) if piece.surface else set()
+            if (piece.parent != self.parent or piece.obj != self.obj
+                    or self.representatives.keys() & piece.representatives.keys()
+                    or sources & piece.binding.targets or targets & reads):
+                raise ValueError('Cloth simulations on this mesh depend on each other')
+            self.representatives.update(piece.representatives)
+            self.rest_normals.update(piece.rest_normals)
+            self.rest_positions.update(piece.rest_positions)
+            targets.update(piece.binding.targets)
+            sources.update(reads)
+
+    def reset(self):
+        for piece in self.pieces:
+            piece.reset()
+
+    def step(self, worlds):
+        for piece in self.pieces:
+            piece.step(worlds)
+
+    def vertices(self, worlds):
+        positions, normals = {}, {}
+        for piece in self.pieces:
+            points, directions = piece.vertices(worlds)
+            positions.update(points)
+            normals.update(directions)
+        return positions, normals
+
+    def bake(self, model, worlds):
+        for piece in self.pieces:
+            model = piece.bake(model, worlds)
+        return model
+
+
 class PelvisCloth:
-    """Read a single registered closed cloth record on the actor's pelvis."""
+    """Read the particle grid and mesh bindings of one CAT cloth record."""
     contact_frames = {}
     parent = 2
     panels = {}
+    open_panels = {}
 
     @classmethod
     def for_actor(cls, model, cat, stem):
         skirt = cls.for_costume(model, cat, stem)
         result = {skirt.obj: skirt} if skirt else {}
         required = set(cls.panels.get(stem.lower(), ()))
-        if not required:
+        # Open strips can share their parent and object; the CAT directory slot distinguishes them.
+        opened = set(cls.open_panels.get(stem.lower(), ()))
+        if not required and not opened:
             return result
         start, end = struct.unpack_from('<2I', cat, 8)
         section = memoryview(cat)[start:end]
+        matched = set()
+        parts = {obj: [piece] for obj, piece in result.items()}
         for at in range(0, len(section) - 7, 8):
             kind, pos = struct.unpack_from('<2I', section, at)
             if kind == 255:
@@ -128,14 +177,19 @@ class PelvisCloth:
                 continue
             mode, space, parent, separate, obj = section[pos:pos+5]
             if (mode, space, separate) == (0, 1, 0) and (parent, obj) in required:
-                if obj in result:
-                    raise ValueError('Unexpected garment binding')
-                result[obj] = cls(model, section, pos)
+                if (parent, obj) in matched or obj in result:
+                    raise ValueError('Unexpected duplicate closed garment record')
+                matched.add((parent, obj))
+            elif (mode, space, separate) == (1, 1, 0) and (at//8, parent, obj) in opened:
+                opened.remove((at//8, parent, obj))
+            else:
+                continue
+            parts.setdefault(obj, []).append(cls(model, section, pos))
         else:
             raise ValueError('Unterminated secondary directory')
-        if any(obj not in result for _, obj in required):
+        if required != matched or opened:
             raise ValueError('Missing garment record')
-        return result
+        return {obj: pieces[0] if len(pieces) == 1 else ClothMesh(pieces) for obj, pieces in parts.items()}
 
     @classmethod
     def for_costume(cls, model, cat, stem):
@@ -183,6 +237,7 @@ class PelvisCloth:
         self.world_count = max(ordinary | parents | {self.parent}) + 1
         header, = struct.unpack_from('<I', model, 40+4*self.obj)
         count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
+        self.record_offset = pos
         self.binding = SkirtBinding.read(section, pos, count)
         self.surface = self.surface_type.read(section, normals, model, self.stream, count) if normals else None
         self.rest_normals = ({v: struct.unpack_from('<3f', model, self.stream+32*v+12)
@@ -197,6 +252,10 @@ class PelvisCloth:
             origin = keys[v] if v in keys else self.surface.rest[v]
             normal = (self.surface.destinations[v], self.rest_normals[v]) if v in self.rest_normals else None
             self.representatives[v] = seen.setdefault((origin, normal), v)
+        self.rest_positions = self.surface.rest if self.surface else {}
+        self.reset()
+
+    def reset(self):
         self.history = None
         self.hem = None
         self.initial = True

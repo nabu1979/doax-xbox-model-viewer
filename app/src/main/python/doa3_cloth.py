@@ -1,9 +1,10 @@
 """DOA3 pelvis cloth and normal reconstruction using the Japanese 3.1 arithmetic."""
+from itertools import groupby
 import math
 
 from doa2u_hair_normals import SecondarySurface
 from fighting_cloth import PelvisCloth, add, subtract, scale
-from fighting_hair import bone_transform, normalized, vec32
+from fighting_hair import bone_transform, constrain_contact, normalized, vec32
 from joints import inverse_affine
 from model_skeleton import f32
 
@@ -65,6 +66,26 @@ def project_capsule(args, a, b):
     return first, add(b, correction)
 
 
+def project_sphere(args, a, b):
+    # The original stores X and Y, and keeps Z on the x87 stack through the projection.
+    origin = [v-c for v, c in zip(a, args[:3])]
+    edge = [v-u for u, v in zip(a, b)]
+    origin[:2] = map(f32, origin[:2])
+    edge[:2] = map(f32, edge[:2])
+    t = closest_parameter(origin, edge)
+    if t is None:
+        return a, b
+    x, y, z = (u+t*v for u, v in zip(origin, edge))
+    x, y = f32(x), f32(y)
+    dist = math.sqrt(x*x+y*y+z*z)
+    if dist >= args[3]:
+        return a, b
+    size = f32(dist)
+    factor = (args[3]-size)/size if size else 1.
+    correction = x*factor, y*factor, z*factor
+    return add(a, correction), add(b, correction)
+
+
 def project_ellipsoid(args, a, b):
     center, radii = args[:3], args[3:]
     origin = [f32((x-c)/r) for x, c, r in zip(a, center, radii)]
@@ -83,10 +104,10 @@ def project_ellipsoid(args, a, b):
     return add(a, correction), add(b, correction)
 
 
-def constrain_ring(root, ring, width, both):
-    # Shared endpoints are updated in order, starting with the closing edge.
-    for i in range(len(ring)):
-        x, y, z = ((p+d)-(q+e) for p, d, q, e in zip(root[i], ring[i], root[i-1], ring[i-1]))
+def constrain_ring(root, ring, width, both, edges):
+    # Neighboring edges share updated particles, so traversal order matters.
+    for i, j in edges:
+        x, y, z = ((p+d)-(q+e) for p, d, q, e in zip(root[i], ring[i], root[j], ring[j]))
         x = f32(x)
         distance = math.sqrt(x*x + y*y + z*f32(z))
         if both or distance > width:
@@ -94,7 +115,7 @@ def constrain_ring(root, ring, width, both):
             factor = (size-width)*.5/size
             correction = x*factor, f32(y*factor), f32(f32(z)*factor)
             ring[i] = subtract(ring[i], correction)
-            ring[i-1] = add(ring[i-1], correction)
+            ring[j] = add(ring[j], correction)
 
 
 class Disc3Skirt(PelvisCloth):
@@ -111,6 +132,21 @@ class Disc3Skirt(PelvisCloth):
         "kas16": ((0, 1),),
     }
 
+    open_panels = {
+        "hik00": ((10, 2, 4), (11, 2, 4)),
+        "hik02": ((10, 2, 3), (11, 2, 3)),
+        "kas11": ((21, 0, 1),),
+        "kas12": ((15, 0, 1),),
+        "kas13": ((14, 0, 1),),
+        "kas14": ((21, 0, 1),),
+        "kas15": ((15, 0, 1),),
+        "kas16": ((14, 0, 1),),
+    }
+
+    @classmethod
+    def panel_meshes(cls, stem):
+        return set(cls.panels.get(stem, ())) | {(parent, obj) for _, parent, obj in cls.open_panels.get(stem, ())}
+
     @staticmethod
     def column_bias(angle, root, radial, vertical):
         if angle == -1:
@@ -122,7 +158,19 @@ class Disc3Skirt(PelvisCloth):
 
     def __init__(self, model, section, pos):
         super().__init__(model, section, pos)
-        project = {2: project_capsule, 4: project_ellipsoid}
+        self.open_strip = section[pos] == 1
+        columns = len(self.roots)
+        if self.open_strip:
+            pivot = section[pos+7]
+            pivot = columns//2 if pivot == 255 else pivot
+            if pivot >= columns:
+                raise ValueError('Invalid open cloth center column')
+            self.edges = [(i, i+1) for i in range(pivot)]
+            self.edges.extend((i, i-1) for i in range(columns-1, pivot, -1))
+        else:
+            self.edges = [(i, i-1) for i in range(columns)]
+        self.point_contacts = [(bone, list(group)) for bone, group in groupby(self.contacts, key=lambda v: v[0])]
+        project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
 
     def advance_particle(self, level, i, root, bias, updated):
@@ -174,11 +222,15 @@ class Disc3Skirt(PelvisCloth):
                 ring.append((x, y, z))
                 velocities.append(velocity)
                 shifts.append(shift)
-            constrain_ring(root, ring, width, self.flags & 0x10)
+            constrain_ring(root, ring, width, self.flags & 0x10, self.edges)
+            if self.open_strip and self.flags & 4 and self.point_contacts:
+                for i in (0, len(ring)-1):
+                    ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], self.lengths[i],
+                                                poses, inverses, False)
             ends = [add(a, d) for a, d in zip(root, ring)]
             for bone, project, args in self.volumes:
                 local = [bone_transform(inverses[bone], p, True, False) for p in ends]
-                for i in range(len(local)):
+                for i in range(int(self.open_strip), len(local)):
                     local[i-1], local[i] = project(args, local[i-1], local[i])
                 ends = [bone_transform(poses[bone], p, True, False) for p in local]
             ring = [subtract(p, a) for p, a in zip(ends, root)]

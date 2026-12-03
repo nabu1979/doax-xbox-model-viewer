@@ -18,7 +18,7 @@ from check_reference import Glb
 
 class Disc3Cloth:
     """Original cloth registration, particle buffers and render writes on a flat stage."""
-    def __init__(self, session, *, parent=2, obj=None):
+    def __init__(self, session, *, parent=2, obj=None, entry=None):
         if session.edition != 'DOA3 Japan 3.1':
             raise ValueError('Expected DOA3 Japan 3.1')
         model, cat = bytes(session.model), bytes(session.cat)
@@ -26,7 +26,12 @@ class Disc3Cloth:
         start, end = struct.unpack_from('<II', cat, 8)
         data = cat[start:end]
         assert len(data) <= n.records - n.section
-        at = skirt_record(data, parent, obj)
+        if entry is None:
+            at = skirt_record(data, parent, obj)
+        else:
+            kind, at = struct.unpack_from('<2I', data, entry*8)
+            assert kind == 2 and data[at:at+5] == bytes((1, 1, parent, 0, obj))
+        self.record_offset = at
         self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
         header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
         count, self.stream = struct.unpack_from('<2I', model, header+16)
@@ -87,20 +92,26 @@ class Disc3Cloth:
             n.call(0x3ec90, n.records, 1)
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
 
-    def with_strands(self, raw, strands):
-        """Overlay disjoint writes from the retail strand update to the same draw buffer."""
+    @classmethod
+    def for_mesh(cls, session, parent, obj):
+        opened = [entry for entry, bone, oid in Disc3Skirt.open_panels.get(session.stem, ())
+                  if (bone, oid) == (parent, obj)]
+        pieces = []
+        has_closed = (parent, obj) in Disc3Skirt.panels.get(session.stem, ())
+        if opened and parent == 2 and session.stem in Disc3Skirt.stems:
+            has_closed |= Disc3Skirt.for_costume(session.model, session.cat, session.stem).obj == obj
+        if not opened or has_closed:
+            pieces.append(cls(session, parent=parent, obj=obj))
+        pieces.extend(cls(session, parent=parent, obj=obj, entry=entry) for entry in opened)
+        return pieces
+
+    def check_strand_writes(self, strands):
         obj = self.obj
         assert obj in strands.embedded_parents and strands.embedded_parents[obj] == self.parent
-        hair_writes = strands.writes[obj]
-        assert not hair_writes.intersection(self.native.writes[obj])
+        assert strands.writes[obj].isdisjoint(self.native.writes[obj])
         if self.surface:
-            assert not strands.targets[obj].intersection(self.surface.sources)
+            assert strands.targets[obj].isdisjoint(self.surface.sources)
         assert obj not in strands.normal_targets, 'Check cloth inputs to the strand normal table'
-        original = strands.cpu.mem_read(strands.buffers[obj], len(raw))
-        merged = bytearray(raw)
-        for offset in hair_writes:
-            merged[offset] = original[offset]
-        return merged
 
     def check_surface(self, tick, raw):
         n = self.native
@@ -126,6 +137,28 @@ class Disc3Cloth:
                 worst = max(worst, error)
             errors.append(worst)
         return errors
+
+
+def combined_buffer(frames, strands=None):
+    """Reconstruct a mesh from the actual independent retail writes to its shared stream."""
+    first, base = frames[0]
+    obj = first.obj
+    merged = bytearray(base)
+    written = set(first.native.writes[obj])
+    for piece, raw in frames[1:]:
+        assert (piece.parent, piece.obj, len(raw)) == (first.parent, obj, len(base))
+        touched = piece.native.writes[obj]
+        assert written.isdisjoint(touched)
+        for offset in touched:
+            merged[offset] = raw[offset]
+        written.update(touched)
+    if strands:
+        for piece, _ in frames:
+            piece.check_strand_writes(strands)
+        original = strands.cpu.mem_read(strands.buffers[obj], len(base))
+        for offset in strands.writes[obj]:
+            merged[offset] = original[offset]
+    return merged
 
 
 def compare_state(cloth, portable, raw, worlds):
@@ -173,7 +206,8 @@ def compare_saved(glb, stem, cloth, raw):
 def check(iso, character, costume, motion, tick, *, simulation=False, candidate=None, parent=2, obj=None):
     with iso.open('rb') as source:
         session = open_session(source.fileno(), character, -1, costume, character)
-    cloth = Disc3Cloth(session, parent=parent, obj=obj)
+    pieces = Disc3Cloth.for_mesh(session, parent, obj)
+    cloth = pieces[0]
     strands = None
     if candidate and (cloth.parent, cloth.obj) in session.body_strands:
         strands = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
@@ -181,26 +215,30 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     clip = session.clips[motion]
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
-    portable = Disc3Skirt.for_actor(session.model, session.cat, session.stem).get(cloth.obj) if simulation else None
-    if simulation and portable is None:
-        raise ValueError('This costume has no portable DOA3 cloth simulation')
+    simulations = {}
+    if simulation:
+        mesh = Disc3Skirt.for_actor(session.model, session.cat, session.stem).get(cloth.obj)
+        if mesh is None:
+            raise ValueError('This costume has no portable DOA3 cloth simulation')
+        simulations = {c.record_offset: c for c in getattr(mesh, 'pieces', (mesh,))}
+        assert simulations.keys() == {piece.record_offset for piece in pieces}
     maxima = (0., 0.)
     state_error = 0.
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
-        raw = cloth.step(frame, worlds)
+        frames = [(piece, piece.step(frame, worlds)) for piece in pieces]
         if strands:
             strands.frame(frame, worlds)
-        if portable:
-            portable.step(worlds)
-            state_error = max(state_error, compare_state(cloth, portable, raw, worlds))
-        errors = cloth.check_surface(frame, raw)
-        maxima = tuple(map(max, maxima, errors))
-    if portable:
+        for piece, raw in frames:
+            if simulations:
+                portable = simulations[piece.record_offset]
+                portable.step(worlds)
+                state_error = max(state_error, compare_state(piece, portable, raw, worlds))
+            maxima = tuple(map(max, maxima, piece.check_surface(frame, raw)))
+    if simulations:
         print('Maximum particle state and rendered vertex distance', state_error)
     if candidate:
-        if strands:
-            raw = cloth.with_strands(raw, strands)
+        raw = combined_buffer(frames, strands)
         print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, cloth, raw))
     print(session.stem, motion, tick+1, 'frames, maximum position / normal distances', *maxima)
 

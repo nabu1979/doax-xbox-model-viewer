@@ -189,6 +189,25 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
+    def test_cloth_on_one_mesh_rejects_cross_panel_normal_inputs(self):
+        from types import SimpleNamespace
+        from fighting_cloth import ClothMesh
+
+        def panel(position, normal, source):
+            return SimpleNamespace(parent=0, obj=1, world_count=1,
+                                   binding=SimpleNamespace(targets={position}),
+                                   surface=SimpleNamespace(sources=(source,)),
+                                   representatives={position: position, normal: normal},
+                                   rest_normals={normal: (0., 1., 0.)}, rest_positions={})
+
+        first = panel(1, 2, 1)
+        second = panel(3, 4, 3)
+        self.assertEqual(set(ClothMesh([first, second]).representatives), {1, 2, 3, 4})
+        second.surface.sources = (1,)
+        for pieces in ([first, second], [second, first]):
+            with self.assertRaisesRegex(ValueError, 'depend on each other'):
+                ClothMesh(pieces)
+
     def test_shin_cloth_limits_angle_radius_and_descent_in_parent_space(self):
         from doa2u_skirt import ColumnLimit, column_angle
 

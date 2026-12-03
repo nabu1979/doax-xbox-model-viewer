@@ -231,7 +231,7 @@ class FightingSkin:
                     if self.hair:
                         self.hair.links = [None]*len(self.hair.strands)
                     for cloth in self.cloths.values():
-                        cloth.history = None
+                        cloth.reset()
                     self.secondary_tick = -1
                 world_count = max([self.hair.world_count if self.hair else 0] +
                                   [cloth.world_count for cloth in self.cloths.values()])
@@ -278,7 +278,7 @@ class FightingSkin:
                 cloth_points, cloth_normals = garments[a]
                 if vertex in cloth_normals:
                     matrix = normal_frame(parent, cloth_normals[vertex])
-                    point = cloth_points.get(vertex, cloth.surface.rest[vertex])
+                    point = cloth_points.get(vertex, cloth.rest_positions[vertex])
                 else:
                     matrix = parent.copy()
                     point = cloth_points[vertex]

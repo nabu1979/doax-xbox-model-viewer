@@ -290,22 +290,27 @@ def normalized(v, length, ultimate):
     return vec32(scale(v, factor))
 
 
-def constrain(strand, anchor, direction, worlds, inverses, ultimate):
+def constrain_contact(contacts, anchor, direction, length, worlds, inverses, ultimate):
     end = vec32(add(anchor, direction))
-    for i, (bone, shapes) in enumerate(strand.contacts):
+    for i, (bone, shapes) in enumerate(contacts):
         local = bone_transform(inverses[bone], end, True, ultimate)
         changed = False
         for _, typ, args in shapes:
             local, hit = project_contact(typ, args, local, ultimate=ultimate)
             local = vec32(local)
             changed |= hit
-        if changed or i == len(strand.contacts)-1:
+        if changed or i == len(contacts)-1:
             end = bone_transform(worlds[bone], local, True, ultimate)
-    length = strand.length
-    if strand.contacts:
+    if contacts:
         direction = vec32(sub(end, anchor))
         if not ultimate:
             direction = normalized(direction, length, False)
+    return direction
+
+
+def constrain(strand, anchor, direction, worlds, inverses, ultimate):
+    length = strand.length
+    direction = constrain_contact(strand.contacts, anchor, direction, length, worlds, inverses, ultimate)
     x, y, z = direction
     if ultimate:
         y = max(-length, min(length, y))
