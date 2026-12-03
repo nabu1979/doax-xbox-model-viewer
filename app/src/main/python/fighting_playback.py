@@ -1,7 +1,7 @@
 """Display the two fighting games using compact glTF skins and the original MOT clocks."""
 import struct
 
-from doa2u_head import draw_bone, primary_draws, uses_split_wrists
+from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
@@ -64,7 +64,7 @@ class FightingSkin:
         session = self.session
         model, cat, rig = session.model, session.cat, session.rig
         meshes = {}
-        draws = primary_draws(cat) if session.ultimate else (
+        draws = primary_body_draws(model, cat, rig, self.joints) if session.ultimate else (
             (1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:
             if session.ultimate:

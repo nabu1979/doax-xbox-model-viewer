@@ -96,6 +96,79 @@ class NativeActor:
         return struct.iter_unpack('<3f3f8x',n.cpu.mem_read(self.vertices,count*32))
 
 
+    def shared_draws(self, worlds, objects):
+        """Run registration, the vertex writer and both retail draw lists on shared buffers."""
+        from unicorn import UC_HOOK_CODE
+        n = self.native
+        ctx, cat_addr, obj_base = 0x1100000, 0x1200000, 0x1280000
+        matrices, inverses, rigid, palette = 0x1290000, 0x1291000, 0x1292000, 0x1292010
+        buffer = 0x1300000
+        main, end, _, joint_section = struct.unpack_from('<4I', self.cat, 4)
+        joint_addr = cat_addr + end
+        assert joint_addr+len(self.cat)-joint_section <= obj_base
+        n.cpu.mem_write(cat_addr+main, bytes(self.cat[main:end]))
+        n.cpu.mem_write(joint_addr, bytes(self.cat[joint_section:]))
+        for pos in range(main, end-7, 8):
+            value, tag = struct.unpack_from('<Ii', self.cat, pos)
+            assert tag
+            if tag == 1:
+                break
+        else:
+            raise ValueError("Missing primary CAT draw list")
+        object_table = 0xeb34a0
+        n.write(ctx, object_table, n.read(self.actor+0x34), cat_addr+main+value)
+        n.write(ctx+0x28, matrices)
+        n.write(ctx+0x30, 0x5af30, 0x5b940)
+        joint_bones = {a for a, _ in self.records}
+        for i, matrix in enumerate(worlds):
+            n.cpu.mem_write(matrices+64*i, struct.pack('<16f', *matrix))
+            if i in joint_bones:
+                n.cpu.mem_write(inverses+64*i, struct.pack('<16f', *inverse_affine(matrix)))
+        count, = struct.unpack_from('<I', self.model, 24)
+        for obj in range(count):
+            n.write(object_table+4*obj, obj_base+64*obj)
+        sizes = {}
+        for obj, _, _ in self.records.values():
+            ptr, = struct.unpack_from('<I', self.model, 40+4*obj)
+            count, start = struct.unpack_from('<2I', self.model, ptr+32)
+            size = count*32
+            assert size and buffer+size < self.joints
+            n.cpu.mem_write(buffer, self.model[start:start+size])
+            n.write(obj_base+64*obj+0x24, buffer)
+            n.buffers[obj], sizes[obj] = buffer, size
+            buffer += size
+        n.call(0x639d0, 0, joint_addr)
+        assert n.read(0x855b5c) == len(self.records)
+        n.call(0x63940, 0, matrices, inverses)
+        captures = {}
+        def draw(cpu, address, size, user):
+            pointer = cpu.reg_read(UC_X86_REG_ECX)
+            obj, rem = divmod(pointer-obj_base, 64)
+            assert rem == 0
+            if obj in objects:
+                target = n.read(pointer+0x24)
+                if address == palette:
+                    assert cpu.reg_read(UC_X86_REG_EDX) == 1
+                    ptr, = struct.unpack_from('<I', self.model, 40+4*obj)
+                    assert struct.unpack_from('<I', self.model, ptr+4) == (0,)
+                world = bytes(cpu.mem_read(0xea6730 if address == palette else 0xea6080, 64))
+                captures.setdefault(obj, []).append((target, world, bytes(cpu.mem_read(target, sizes[obj]))))
+        for callback in (rigid, palette):
+            n.cpu.mem_write(callback, b'\xc3')
+            n.cpu.hook_add(UC_HOOK_CODE, draw, begin=callback, end=callback)
+        n.write(0x64c8a8, rigid, palette)
+        n.call(0x5aef0, ctx, 0)
+        assert set(captures) == objects and all(len(rows) == 1 for rows in captures.values())
+        n.call(0x63840, 0, matrices, rigid)
+        result = {}
+        for obj, rows in captures.items():
+            first, second = rows
+            assert first == second, f"Retail draws differ for shared OBJ {obj}"
+            _, world, vertices = first
+            result[obj] = struct.unpack('<16f', world), vertices
+        return result
+
+
 def compare_meshes(native, worlds, head, blob, stem="kas00"):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
@@ -123,6 +196,10 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
         relative = multiply(worlds[b],inverse_affine(worlds[a]))
         rows = native.joint_vertices(obj,samples,targets,relative)
         expected[obj] = [rigid(row[:3],row[3:],worlds[a]) for row in rows]
+    overlaps = {o for _, _, o in primary_draws(cat)} & {o for o, _, _ in native.records.values()}
+    if overlaps:
+        for obj, (world, data) in native.shared_draws(worlds, overlaps).items():
+            expected[obj] = [rigid(row[:3], row[3:], world) for row in struct.iter_unpack('<3f3f8x', data)]
     nodes = [node for node in actual.doc['nodes'] if 'mesh' in node]
     assert len(expected) == len(nodes)
     if native.select_id == 5:
@@ -131,7 +208,11 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
     for node in nodes:
         obj = int(node['name'].removeprefix(stem+'_obj_'))
         matrix = node.get('matrix',identity())
-        attrs = actual.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
+        primitives = actual.doc['meshes'][node['mesh']]['primitives']
+        if obj in overlaps:
+            assert all(actual.doc['materials'][p['material']].get('alphaMode', 'OPAQUE') == 'OPAQUE'
+                       for p in primitives)
+        attrs = primitives[0]['attributes']
         def vectors(name):
             accessor = actual.doc['accessors'][attrs[name]]
             return struct.iter_unpack('<3f',actual.view(accessor['bufferView']))

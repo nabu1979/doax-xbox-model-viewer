@@ -26,6 +26,12 @@ class ReflectionTexture:
     texture: int
 
 
+@dataclass(frozen=True)
+class UvOverlay:
+    base: int
+    overlay: int
+
+
 def read_mesh(data, index, *, ultimate=False):
     if data[20:24] != b'MDL\0':
         raise ValueError('Missing model user record')
@@ -58,6 +64,13 @@ def read_mesh(data, index, *, ultimate=False):
             if rgba[3] != 1. or not all(0. <= channel <= 1. for channel in rgba):
                 raise ValueError('Unsupported untextured diffuse color')
             material = DiffuseMaterial(tuple(rgba))
+        elif ultimate and (size, stages, kind) == (192, 4, 0):
+            first, repeated, overlay, last = [unpack(data, cursor+112+16*i, '4I') for i in range(4)]
+            if (first[0] >= textures or overlay[0] >= textures or first[1:] != (0, 3, 0x400)
+                    or repeated != (first[0], 0, 4, 0x400) or overlay[1:] != (0, 4, 0x400)
+                    or last != (0x888, 0, 5, 0) or unpack(data, cursor+32, '4f') != (1.,)*4):
+                raise ValueError('Unsupported four-stage UV overlay')
+            material = UvOverlay(first[0], overlay[0])
         else:
             if kind == 2:
                 # Disc 2 sends this class through the direct draw path (0x288bb2).

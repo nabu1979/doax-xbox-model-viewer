@@ -170,6 +170,28 @@ def draw_bone(rig, selector):
     return slot
 
 
+def primary_body_draws(model, companion, exe, joints):
+    """Leave shared, singly transformed objects to the CAT joint writer."""
+    joint_bones = {obj: a for (a, _), (obj, _, _) in joints.items()}
+    for op, selector, obj in primary_draws(companion):
+        if obj not in joint_bones:
+            yield op, selector, obj
+            continue
+        # Disc 2 updates this same vertex buffer before both draws. For the
+        # verified opaque parts both passes use the joint's world matrix.
+        if op == 1:
+            bone = draw_bone(exe, selector)
+        else:
+            start = exe.pos(0x64c8b0 + 16*selector)
+            bone, offsets = palette_operations(exe.data[start:start+16], used_count=1)[0]
+            pointer, = struct.unpack_from('<I', model, 40+4*obj)
+            weights, = struct.unpack_from('<I', model, pointer+4)
+            if weights or offsets:
+                raise ValueError("Shared CAT object uses a distinct primary palette")
+        if bone != joint_bones[obj]:
+            raise ValueError("Shared CAT object uses a distinct primary bone")
+
+
 def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_object=None, stem="kas00", select=5):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + select*4))
@@ -182,7 +204,8 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_ob
         return Mesh(tuple(map(mirror, mesh.positions)), tuple(map(mirror, mesh.normals)),
                     mesh.uvs, (), mesh.subsets)
 
-    for op, selector, obj in primary_draws(companion):
+    joints = joint_records(companion, skip_empty_slots=True)
+    for op, selector, obj in primary_body_draws(model, companion, exe, joints):
         mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             has_hair = selector == 1 if hair_object is None else obj == hair_object
@@ -198,7 +221,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_ob
             pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
             normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
-    for (a,b), (obj, samples, targets) in joint_records(companion, skip_empty_slots=True).items():
+    for (a,b), (obj, samples, targets) in joints.items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
         mesh = bend_joint(reflected(read_mesh(model, obj, ultimate=True)), samples, targets, relative, allow_overwrite=True)
         add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])

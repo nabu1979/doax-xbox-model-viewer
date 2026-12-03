@@ -156,10 +156,31 @@ def add_materials(doc, label, model, mats):
                 pbrMetallicRoughness=dict(baseColorFactor=key.rgba, metallicFactor=0, roughnessFactor=1))
         else:
             textured.append(key)
-    for key in sorted(textured, key=lambda k: k if isinstance(k,tuple) else (k,-1)):
-        i = key[0] if isinstance(key,tuple) else key
-        tex,rgba = pixels(i)
-        if isinstance(key,tuple):
+    def texture_order(key):
+        if isinstance(key, mf.UvOverlay):
+            return (key.base, key.overlay, 1)
+        return key if isinstance(key, tuple) else (key, -1)
+
+    for key in sorted(textured, key=texture_order):
+        i = texture_order(key)[0]
+        tex, rgba = pixels(i)
+        name = f'{label}_{i}'
+        if isinstance(key, mf.UvOverlay):
+            layer, over = pixels(key.overlay)
+            if (layer.width, layer.height) != (tex.width, tex.height) or min(rgba[3::4]) != 255:
+                raise ValueError("Unsupported UV overlay dimensions or base alpha")
+            # The second stage blends the opaque base with itself. The third
+            # blends all four channels with the overlay at the same UV.
+            merged = bytearray(rgba)
+            for pos in range(0, len(over), 4):
+                alpha = over[pos+3]
+                for channel in range(pos, pos+4):
+                    mixed = over[channel]*alpha + rgba[channel]*(255-alpha)
+                    merged[channel] = (mixed+127)//255
+            rgba = bytes(merged)
+            name += f'_uv{key.overlay}'
+        elif isinstance(key, tuple):
+            name += f'_env{key[1]}'
             # A view-dependent environment lookup has no direct glTF equivalent.
             # Bake its average alpha-weighted reflection into the textured color.
             _, env = pixels(key[1])
@@ -178,7 +199,6 @@ def add_materials(doc, label, model, mats):
         j['bufferViews'].append(dict(buffer=0,byteOffset=len(doc.binary),byteLength=len(png)))
         doc.binary.extend(png)
         index = len(j['images'])
-        name = f'{label}_{i}' if key == i else f'{label}_{i}_env{key[1]}'
         j['images'].append(dict(name=name,bufferView=view,mimeType='image/png'))
         j['textures'].append(dict(source=index))
         j['materials'][mats[key]] = dict(name=name,doubleSided=True,
