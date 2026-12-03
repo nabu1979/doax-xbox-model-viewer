@@ -41,12 +41,17 @@ def joint_records(companion, *, skip_empty_slots=False, seam_sources=None):
         # DOA2 Ultimate uses the value 1 for unused joint directory slots.
         offsets = [offset for offset in offsets if offset != 1]
     records = {}
+    allowed = {1} if seam_sources is None else {1, 0x11, 0x21, 0x31}
+    if not skip_empty_slots:
+        allowed.add(0)
     for start, end in zip(offsets, offsets[1:] + [len(section)]):
         if not first <= start <= end-12:
             raise ValueError("Invalid joint record span")
         targets, frame, obj, bone_a, bone_b, flags = struct.unpack_from('<2I4B', section, start)
+        # DOA3 0x51f6c exchanges only the wrist parent for a zero-flag record.
+        if not skip_empty_slots and flags == 0 and bone_b in (19, 20):
+            bone_b = 39 - bone_b
         pair = bone_a, bone_b
-        allowed = (1,) if seam_sources is None else (1, 0x11, 0x21, 0x31)
         if (pair in records or flags not in allowed or frame < start+12
                 or frame+160 > targets or targets+4 > end):
             raise ValueError("Unsupported CAT joint record")

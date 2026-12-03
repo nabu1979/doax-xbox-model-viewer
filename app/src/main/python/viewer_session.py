@@ -34,11 +34,10 @@ class FightingPose:
 
         self.edition = edition
         self.ultimate = executable == b'doa2.xbe'
-        supported = {"kasumi": (5, "kas", "かすみ")}
-        if self.ultimate:
-            supported.update(ayane=(13, "aya", "あやね"), ryu=(4, "ryu", "リュウ・ハヤブサ"), zack=(0, "zac", "ザック"))
-        else:
-            supported["ayane"] = (13, "aya", "あやね")
+        supported = {
+            "kasumi": (5, "kas", "かすみ"), "ayane": (13, "aya", "あやね"),
+            "ryu": (4, "ryu", "リュウ・ハヤブサ"), "zack": (0, "zac", "ザック"),
+        }
         self.select, prefix, _ = supported[fighter]
         self.fighter = fighter
         self.has_hair = fighter == "kasumi"
@@ -60,11 +59,11 @@ class FightingPose:
             mot_archive = archive(b'doa2/datahdd.afs')
             names = {path:{i:{'name':e.name} for i,e in enumerate(data[1])} for path,data in archives.items()}
             actor, = wardrobe(self.rig, names, edition, only_select=self.select)
-            # kas00 has DVD/HDD namesakes. kas01 has exactly one pair on this disc.
+            # kas00 has DVD/HDD namesakes. The other verified costumes have a unique pair.
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
-                if idx not in ((0,1) if fighter == 'kasumi' else (0,)):
+                if idx not in ((0, 1, 2, 3) if fighter == 'kasumi' else (0,)):
                     continue
                 stem = f'{prefix}{idx:02d}'
                 eligible = ('doa2/datadvd.afs',) if fighter == 'kasumi' and idx == 0 else tuple(archives)

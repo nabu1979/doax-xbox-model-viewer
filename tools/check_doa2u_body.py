@@ -183,7 +183,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
     parser.add_argument('--character', default='kasumi')
-    parser.add_argument('--costume', type=int, choices=(0,1), default=0)
+    parser.add_argument('--costume', type=int, default=0)
     parser.add_argument('--motion', type=int, required=True)
     parser.add_argument('--tick', type=int, help='Also compare all mesh vertices at this zero-based frame')
     parser.add_argument('--compare-glb', type=Path, help='A full-body GLB saved on Android at that frame')

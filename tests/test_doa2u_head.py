@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from doa2u_head import head_parts, restore_member
+from doa2u_head import head_parts, primary_draws, restore_member
 from doa3_neck import joint_records
 from check_doa2u_bust import Geometry, check_pose
 
@@ -44,12 +44,31 @@ class UltimateHeadTest(unittest.TestCase):
 
     def test_only_rigid_head_and_eyes_are_selected(self):
         script = bytes((2,1,9, 1,0,11, 1,17,2, 1,1,1, 1,21,3, 0))
-        data = struct.pack('<8I', 32,20,32+len(script),0,0, 2,0xffffffff,12) + script
+        data = struct.pack('<11I', 32,20,44+len(script),0,0, 2,0xffffffff,24,1,0,0) + script
         self.assertEqual(head_parts(data), {1:1, 17:2, 21:3})
         self.assertEqual(head_parts(data, bust=True), {0:11, 1:1, 17:2, 21:3})
         with self.assertRaisesRegex(ValueError, 'Unterminated'):
             head_parts(
-                struct.pack('<8I', 32,20,32+len(script)-1,0,0, 2,0xffffffff,12) + script[:-1])
+                struct.pack('<11I', 32,20,44+len(script)-1,0,0, 2,0xffffffff,24,1,0,0) + script[:-1])
+
+    def test_primary_draw_descriptor_can_follow_a_scalar(self):
+        script = bytes((1, 0, 7, 0))
+        def companion(descriptors):
+            return struct.pack('<5I', 32, 20, 20 + len(descriptors) * 8 + len(script), 0, 0) + b''.join(
+                struct.pack('<II', value, kind) for value, kind in descriptors) + script
+        self.assertEqual(list(primary_draws(companion([(2, 12), (24, 1), (0, 0)]))), [(1, 0, 7)])
+        for bad in ([(2, 12), (0, 0)], [(24, 1), (24, 1), (0, 0)], [(4, 1), (0, 0)]):
+            with self.subTest(descriptors=bad), self.assertRaises(ValueError):
+                list(primary_draws(companion(bad)))
+
+    def test_doa3_zero_flags_swap_only_the_parent_wrist(self):
+        for a, b, expected in [(5, 20, (5, 19)), (11, 19, (11, 20)), (19, 0, (19, 0))]:
+            header = struct.pack('<5I', 1, 20, 20, 20, 20)
+            record = struct.pack('<2I4B', 180, 20, 7, a, b, 0) + bytes(164)
+            cat = header + struct.pack('<2I', 8, 0) + record
+            self.assertEqual(set(joint_records(cat)), {expected})
+            with self.assertRaisesRegex(ValueError, 'Unsupported CAT joint'):
+                joint_records(cat, skip_empty_slots=True)
 
     def test_empty_joint_slots_are_specific_to_ultimate(self):
         header = struct.pack('<5I', 32, 20, 20, 20, 20)

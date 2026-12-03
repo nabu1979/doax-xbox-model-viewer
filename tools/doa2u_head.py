@@ -80,10 +80,20 @@ def primary_draws(cat):
     tag, base, end = struct.unpack_from('<3I', cat)
     if tag != 0x20 or not 20 <= base <= end - 12 or end > len(cat):
         raise ValueError("Invalid CAT main section")
-    kind, variant, script = struct.unpack_from('<3I', cat, base)
-    if (kind, variant) != (2, 0xffffffff) or not 12 <= script < end - base:
-        raise ValueError("Unsupported Kasumi draw list")
-    pos = base + script
+    # The loader at 0x5ba47 reads (value, tag) pairs. Tag 1 registers the
+    # primary list; a costume can have other descriptors in front of it.
+    scripts = []
+    for pos in range(base, end-7, 8):
+        value, kind = struct.unpack_from('<II', cat, pos)
+        if kind == 0:
+            break
+        if kind == 1:
+            scripts.append(base + value)
+    else:
+        raise ValueError("Unterminated CAT descriptor table")
+    if len(scripts) != 1 or not pos+8 <= scripts[0] < end:
+        raise ValueError("Unsupported primary draw list")
+    pos = scripts[0]
     while pos < end:
         op = cat[pos]
         if op == 0:

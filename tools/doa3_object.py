@@ -17,7 +17,7 @@ from joints import inverse_affine
 from model_skeleton import multiply
 
 
-KASUMI_BODY_COSTUMES = {0, 1}
+KASUMI_BODY_COSTUMES = {0, 1, 6, 11, 14}
 
 
 def strip_faces(strip, positions, normals):
@@ -85,7 +85,8 @@ def read_object(model, ordinal, *, base_color_only=False):
             # Three-stage cloth pass. Only its authored base color is portable
             # in this inspection mode. Validate the two ancillary stage records.
             if (len(record) < 41 or record[28:31] != (0, 3, 1024)
-                    or record[31] >= textures or record[32:35] != (1, 4, 0x1000400)
+                    or record[31] >= textures or record[32:34] != (1, 4)
+                    or record[34] not in (0x400, 0x1000400)
                     or record[35:39] != (0x888, 0, 5, 1024)):
                 raise ValueError("Unsupported three-stage material")
         elif stages != 1:
