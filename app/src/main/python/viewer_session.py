@@ -37,6 +37,8 @@ class FightingPose:
         supported = {
             "kasumi": (5, "kas", "かすみ"), "ayane": (13, "aya", "あやね"),
             "ryu": (4, "ryu", "リュウ・ハヤブサ"), "zack": (0, "zac", "ザック"),
+            "janlee": (2, "jan", "ジャン・リー"), "genfu": (6, "gen", "ゲン・フー"),
+            "bass": (9, "bas", "バース"), "leifan": (12, "lei", "レイファン"),
         }
         self.select, prefix, _ = supported[fighter]
         self.fighter = fighter
