@@ -396,7 +396,7 @@ def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
     return FightingPose(disc, executable, edition, fighting_outfit, fighter)
 
 
-DOA2U_CHEST_MODELS = ('kas00', 'kas01', 'kas02', 'kor01', 'kor02')
+DOA2U_CHEST_MODELS = ('aya00', 'aya02', 'aya03', 'aya05', 'aya08', 'aya10', 'hel00', 'hel07', 'hel11', 'kas00', 'kas01', 'kas02', 'kas03', 'kas08', 'kor00', 'kor01', 'kor02', 'kor08', 'lei04', 'lei07', 'lei09', 'tin00', 'tin01', 'tin04', 'tin10',)
 
 
 class FightingPose:

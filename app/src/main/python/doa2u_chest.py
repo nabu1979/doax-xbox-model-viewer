@@ -62,8 +62,6 @@ class Disc2Chest:
             if remainder or vertex >= total or vertex in self.shapes:
                 raise ValueError('Invalid APV position offset')
             values = tuple(struct.unpack_from('<3f', apv, form+12*i) for form in forms)
-            if struct.unpack_from('<3f', model, self.start+offset) != values[0]:
-                raise ValueError('APV neutral disagrees with model')
             self.shapes[vertex] = values
         self.clip = None
 

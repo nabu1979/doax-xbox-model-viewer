@@ -298,8 +298,6 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
         if op == 1:
             points = list(mesh.positions)
             normals = list(mesh.normals)
-            if chest and obj == chest.obj:
-                points, normals = zip(*((r[:3], r[3:]) for r in struct.iter_unpack('<6f8x', chest.stream())))
             if sel >= 128:
                 sel = native.native.cpu.mem_read(0x64c930 + sel, 1)[0]
             if head is not None and obj == native.native.head:
@@ -327,6 +325,20 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
                         normals[v] = struct.unpack_from('<3f', raw, 32*v+12)
                 else:
                     points, normals = zip(*((r[:3], r[3:]) for r in struct.iter_unpack('<6f8x', raw)))
+            if chest and obj == chest.obj:
+                source = chest.native
+                pose_writes = source.writes[obj]
+                replay = native.native
+                assert pose_writes.isdisjoint(replay.writes.get(obj, ())), 'Chest and strand write the same vertex component'
+                if cloth_frames and obj in cloth_frames:
+                    assert pose_writes.isdisjoint(cloth_frames[obj][2]), 'Chest and cloth write the same vertex component'
+                changed = {i//32 for i in pose_writes}
+                assert changed.isdisjoint(replay.anchor_sources.get(obj, ())), 'Strand anchor reads a chest vertex'
+                assert changed.isdisjoint(replay.normal_sources.get(obj, ())), 'Strand surface reads a chest vertex'
+                raw = chest.stream()
+                points = list(points)
+                for vertex in changed:
+                    points[vertex] = struct.unpack_from('<3f', raw, 32*vertex)
             expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,normals,strict=True)]
         else:
             at = rig.pos(0x64c8b0+16*sel)
@@ -466,6 +478,12 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         frames = [(garment, garment.step(frame, worlds)[0]) for garment in garments]
         if frame == tick:
             cloth_frames = mesh_buffers(frames)
+            if chest:
+                vertices = {i//32 for i in chest.native.writes[chest.obj]}
+                for piece in garments:
+                    if piece.obj == chest.obj:
+                        assert vertices.isdisjoint(piece.normal_sources), 'Cloth surface reads a chest vertex'
+
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds).get(native.native.head)
         shared_draws = {obj: submit.step(frame, worlds, native.native) for obj, submit in shared.items()}
