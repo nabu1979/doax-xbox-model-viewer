@@ -11,6 +11,10 @@
 
 タッグ単体は相方名で検索できます。「相方と同時開始する単体のみ」を選ぶと、原作で同時に始まる本人と相方のモーション番号を確認できます。連結は人物の行動データで順序と開始フレームが分かるものを選べます。「切替先の先頭まで」と表示する項目は、行動の終わりに次のモーションを選んだ瞬間までを再生します。どちらも表示中のフレームをテクスチャ付きの静止GLBに保存できます。[モーションの対応範囲とAndroidでの確認](docs/research/2026-12-03-fighting-shared-motions.md)
 
+**[0.4.18-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/12zbszSxPH95mLcvrkhBaMXKdsLpdQa-V/view?usp=drivesdk)**
+
+3作品共通の専用再生エンジンを搭載しました。モーションを初めて選ぶと端末内で髪・衣装を含む姿勢を準備し、再生中はAndroidからFilamentへ直接渡します。DOA3のかすみは5着それぞれで3種類の髪型を選べます。胸の揺れと停止GLBを検証したDOA2Uの94モデル・DOA3の22モデルを含みます。[再生・保存の検証結果](docs/research/2026-12-04-motion-engine.md)・[衣装と髪型の対応](docs/research/2026-12-03-fighting-wardrobes.md#doa3日本版31の衣装と髪型)
+
 **[0.4.17-preview APKをダウンロード（arm64・29.8 MB）](https://drive.google.com/file/d/1yVQjwSiVIxoJkJUL4Pq5F5s5PqFVyTvO/view)**
 
 DOA2Uは272枚、DOA3は173枚の布で原作の動きを再現します。DOA3のかすみ9着とヒトミ09ではスカートと太ももの接触も補正します。両作品のティナの初期衣装は、左右の腕に付いた計18本の装飾が動き、停止した姿勢でGLBに残ります。エレナはDOA2Uの全13モデルとDOA3の全4着で髪が動きます。[衣装別の対応範囲・検証結果・APKのSHA-256](docs/research/2026-12-04-android-preview.md)
@@ -50,8 +54,6 @@ DOA2Uは272枚、DOA3は173枚の布で原作の動きを再現します。DOA3�
 **[0.4.3-preview（arm64・約29 MB）をダウンロード](https://drive.google.com/file/d/1-Sy22JKCW9q99SsQFtkHGtOgxSa3rLMr/view?usp=drivesdk)**　自動回転はモデルを上から見て時計回りです。[背景3種と床4状態の比較画像](https://drive.google.com/file/d/1B1b7YdUrIkXPwe35SW12DNrlDctzH_BE/view?usp=drivesdk)
 
 [0.4.1-preview（arm64）を試す](https://drive.google.com/file/d/119MPawjYTif1HvVgQaYFqYPfvZUmvMsf/view)　この開発版はDOAXの肌色とワイヤーフレーム表示を修正し、再生設定を追加しています。[ヒトミの修正前後の比較画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)
-
-開発ブランチには3作品共通の専用再生エンジンを組み込んでいます。選んだモーションを端末内で準備した後、髪・衣装を含む姿勢をAndroidからFilamentへ渡します。次回ビルド用に、胸の揺れと停止GLBを検証したDOA2Uの94モデル、DOA3の22モデルも登録しました。モデル数には髪型違いを含みます。[再生方式と測定結果](docs/research/2026-12-04-motion-engine.md)・[衣装別の照合記録](docs/research/fighting-wardrobe-verification.csv)
 
 ## 使い方
 
