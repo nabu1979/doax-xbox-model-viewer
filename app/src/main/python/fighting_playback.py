@@ -97,7 +97,8 @@ class FightingSkin:
             strand_start = len(primary)
             attachments = ((1, bone, obj) for obj, (bone, _) in self.attachment_records)
             strands = ((1, parent, obj) for parent, obj, _ in (self.hair.direct_parts if self.hair else ()))
-            draws = chain(primary, strands, attachments)
+            cloth_draws = ((1, bone, obj) for _, bone, obj in Disc2Skirt.separate_panels.get(session.stem, ()))
+            draws = chain(primary, strands, attachments, cloth_draws)
         else:
             strand_start = self.primary_draw_count
             draws = ((1, bone, obj) for bone, obj in self.draws)

@@ -225,6 +225,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
     layers = list(strand_layers)
     layers.extend((obj, bone, offset, None) for obj, (bone, offset) in accessory_records(companion, disc2_layers=True))
+    layers.extend((obj, bone, None, worlds[bone]) for _, bone, obj in Disc2Skirt.separate_panels.get(stem, ()))
     for obj, bone, offset, world in layers:
         mesh = reflected(read_mesh(model, obj, ultimate=True))
         if world is None:

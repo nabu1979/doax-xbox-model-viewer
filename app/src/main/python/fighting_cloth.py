@@ -177,6 +177,7 @@ class PelvisCloth:
     panels = {}
     open_panels = {}
     axis_panels = {}
+    separate_panels = {}
 
     @classmethod
     def for_actor(cls, model, cat, stem):
@@ -186,7 +187,8 @@ class PelvisCloth:
         # Open strips can share their parent and object; the CAT directory slot distinguishes them.
         opened = set(cls.open_panels.get(stem.lower(), ()))
         axis_panels = set(cls.axis_panels.get(stem.lower(), ()))
-        if not required and not opened and not axis_panels:
+        separate_panels = set(cls.separate_panels.get(stem.lower(), ()))
+        if not (required or opened or axis_panels or separate_panels):
             return result
         start, end = struct.unpack_from('<2I', cat, 8)
         section = memoryview(cat)[start:end]
@@ -205,6 +207,8 @@ class PelvisCloth:
                 matched.add((parent, obj))
             elif (mode, space, separate) == (1, 1, 0) and (at//8, parent, obj) in opened:
                 opened.remove((at//8, parent, obj))
+            elif (mode, space, separate) == (1, 1, 1) and (at//8, parent, obj) in separate_panels:
+                separate_panels.remove((at//8, parent, obj))
             elif space == 2 and mode in (0, 1) and not separate and (at//8, parent, obj) in axis_panels:
                 axis_panels.remove((at//8, parent, obj))
             else:
@@ -212,7 +216,7 @@ class PelvisCloth:
             parts.setdefault(obj, []).append(cls(model, section, pos))
         else:
             raise ValueError('Unterminated secondary directory')
-        if required != matched or opened or axis_panels:
+        if required != matched or opened or axis_panels or separate_panels:
             raise ValueError('Missing garment record')
         return {obj: pieces[0] if len(pieces) == 1 else ClothMesh(pieces) for obj, pieces in parts.items()}
 

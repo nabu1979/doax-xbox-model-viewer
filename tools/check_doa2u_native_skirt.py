@@ -43,11 +43,25 @@ class Disc2Cloth:
         start, end = struct.unpack_from('<II', cat, 8)
         section = cat[start:end]
         assert len(section) <= n.records - n.section
+        self.draw_matrix = None
         if entry is None:
             pos = skirt_record(section, parent, obj)
         else:
             kind, pos = struct.unpack_from('<2I', section, 8*entry)
-            assert kind == 2 and section[pos:pos+5] == bytes((1, 1, parent, 0, obj))
+            separate = (entry, parent, obj) in Disc2Skirt.separate_panels.get(session.stem, ())
+            assert kind == 2 and section[pos:pos+5] == bytes((1, 1, parent, int(separate), obj))
+            if separate:
+                from unicorn import UC_HOOK_CODE
+                from unicorn.x86_const import UC_X86_REG_ECX
+
+                def submitted(cpu, ip, size, user):
+                    assert self.draw_matrix is None
+                    assert cpu.reg_read(UC_X86_REG_ECX) == n.read(n.objects + 4*obj)
+                    self.draw_matrix = struct.unpack('<16f', cpu.mem_read(0xea6080, 64))
+
+                n.cpu.hook_add(UC_HOOK_CODE, submitted, begin=0x288aa0, end=0x288aa0)
+                n.cpu.mem_write(0x288aa0, bytes((0xc3,)))
+        self.separate = bool(section[pos+3])
         self.record_offset = pos
         self.parent = parent
         self.obj = section[pos+4]
@@ -157,11 +171,15 @@ class Disc2Cloth:
         # the cloth step. 0x82 and 0x86 use rotated thigh bones 6 and 12.
         n.call(0x4b920, 0)
         n.call(0x4e450, 0)
+        self.draw_matrix = None
         n.writes[self.obj].clear()
         if tick == 0:
             n.call(0x51110, n.records)
         else:
             n.call(0x51f20, n.records, 1)
+        if self.separate:
+            assert self.draw_matrix is not None
+            assert max(abs(x-y) for x,y in zip(self.draw_matrix, worlds[self.parent])) < 1e-5
         writes = n.writes[self.obj]
         vertices = {i // 32 for i in writes}
         positions = {i // 32 for i in writes if i % 32 < 12}
@@ -191,6 +209,7 @@ def garment_bindings(session):
     bindings = [(2, None, None)] if stem in Disc2Skirt.stems else []
     bindings.extend((parent, obj, None) for parent, obj in Disc2Skirt.panels.get(stem, ()))
     bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.open_panels.get(stem, ()))
+    bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.separate_panels.get(stem, ()))
     return bindings
 
 

@@ -247,7 +247,7 @@ def retail_accessories(native, worlds):
     return result
 
 
-def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None):
+def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, cloth_draws=()):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
@@ -307,7 +307,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None):
         assert len(expected) == 31  # Original primary and joint meshes.
     # Keep each submission. Lei Fang 24 queues the same translucent OBJ twice.
     by_object = {obj: [rows] for obj, rows in expected.items()}
-    for obj, matrix, raw in strand_draws + accessories:
+    for obj, matrix, raw in [*strand_draws, *accessories, *cloth_draws]:
         assert obj not in expected
         by_object.setdefault(obj, []).append([rigid(row[:3], row[3:], matrix)
                                              for row in struct.iter_unpack('<6f8x', raw)])
@@ -409,7 +409,8 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
         blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select,body_objects=session.body_strands)
-        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames)
+        cloth_draws = [(piece.obj, piece.draw_matrix, raw) for piece, raw in frames if piece.separate]
+        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames,cloth_draws)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 
