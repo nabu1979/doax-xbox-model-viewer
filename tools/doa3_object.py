@@ -1,6 +1,7 @@
 """Export a DOA3 disc costume object or assemble the neutral or posed body of a verified Kasumi costume."""
 import argparse
 from pathlib import Path
+from dataclasses import replace
 import math
 import struct
 
@@ -359,7 +360,7 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=(), cloth_surfaces=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=(), cloth_surfaces=None, authored_meshes=None):
     surfaces = dict(cloth_surfaces or {})
     if cloth_surface:
         obj, cloth_positions, cloth_normals = cloth_surface
@@ -402,6 +403,11 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     rigid = {}
     for index, (slot, ordinal) in enumerate(parts):
         mesh = read_object(model, ordinal, base_color_only=True)
+        if authored_meshes and ordinal in authored_meshes:
+            # LNK writes positions into an existing vertex buffer. Its strip
+            # indices, winding and authored shading stay fixed as the body moves.
+            rest = authored_meshes[ordinal]
+            mesh = replace(mesh, subsets=rest.subsets, normals=rest.normals)
         rigid[ordinal] = mesh
         positions = hair_objects.get(ordinal)
         normals = hair_normals.get(ordinal) if hair_normals else None

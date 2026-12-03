@@ -414,15 +414,15 @@ DOA2U_CHEST_MODELS = (
     'aya10', 'aya19',
     'hel00', 'hel01', 'hel02', 'hel03', 'hel04', 'hel05', 'hel06', 'hel07', 'hel08', 'hel11',
     'kas00', 'kas01', 'kas02', 'kas03', 'kas04', 'kas05', 'kas06', 'kas07', 'kas08', 'kas09',
-    'kas41', 'kas42', 'kas43', 'kas44', 'kas45', 'kas46', 'kas47', 'kas48', 'kas49', 'kas50',
-    'kas51', 'kas52', 'kas53', 'kas54', 'kas55', 'kas56', 'kas57', 'kas59', 'kas60', 'kas61',
-    'kas62', 'kas63', 'kas64', 'kas65', 'kas66', 'kas67', 'kas68', 'kas69', 'kas70', 'kas71',
-    'kas72', 'kas73', 'kas74', 'kas75', 'kas76', 'kas77', 'kas79',
+    'kas38', 'kas39', 'kas40', 'kas41', 'kas42', 'kas43', 'kas44', 'kas45', 'kas46', 'kas47',
+    'kas48', 'kas49', 'kas50', 'kas51', 'kas52', 'kas53', 'kas54', 'kas55', 'kas56', 'kas57',
+    'kas59', 'kas60', 'kas61', 'kas62', 'kas63', 'kas64', 'kas65', 'kas66', 'kas67', 'kas68',
+    'kas69', 'kas70', 'kas71', 'kas72', 'kas73', 'kas74', 'kas75', 'kas76', 'kas77', 'kas79',
     'kor00', 'kor01', 'kor02', 'kor03', 'kor04', 'kor05', 'kor06', 'kor07', 'kor08', 'kor09',
     'kor10',
     'lei00', 'lei01', 'lei02', 'lei03', 'lei04', 'lei05', 'lei06', 'lei07', 'lei08', 'lei09',
-    'lei17', 'lei18', 'lei19', 'lei20', 'lei21', 'lei37', 'lei38', 'lei50', 'lei65', 'lei66',
-    'lei70',
+    'lei17', 'lei18', 'lei19', 'lei20', 'lei21', 'lei37', 'lei38', 'lei43', 'lei45', 'lei46',
+    'lei50', 'lei65', 'lei66', 'lei70',
     'tin00', 'tin01', 'tin02', 'tin03', 'tin04', 'tin05', 'tin06', 'tin07', 'tin08', 'tin09',
     'tin10',
 )
@@ -434,7 +434,7 @@ DOA3_CHEST_MODELS = (
     'hik00', 'hik01',
     'kas00', 'kas01', 'kas02', 'kas06', 'kas07', 'kas08', 'kas11', 'kas12', 'kas13', 'kas14',
     'kas15', 'kas16',
-    'kor02', 'kor09', 'kor11',
+    'kor02', 'kor05', 'kor09', 'kor10', 'kor11',
     'lei00', 'lei01', 'lei02',
     'tin00', 'tin01', 'tin02',
 )
@@ -615,7 +615,9 @@ class FightingPose:
             self.chest = Disc2Chest(self.model, self.cat, self.rig, self.select)
         elif not self.ultimate and self.stem in DOA3_CHEST_MODELS:
             from doa3_chest import Disc3Chest
+            from doa3_object import read_object
             self.chest = Disc3Chest(self.model, self.cat, self.rig, self.select)
+            self.chest_rest_mesh = read_object(self.model, self.chest.obj, base_color_only=True)
         self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
@@ -666,7 +668,8 @@ class FightingPose:
                         cloth.step(worlds)
                 surfaces = {obj: cloth.vertices(worlds) for obj, cloth in cloths.items()}
             blob = body_glb(model, self.stem, self.cat, self.rig, self.select, pose,
-                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surfaces=surfaces)
+                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surfaces=surfaces,
+                            authored_meshes={self.chest.obj: self.chest_rest_mesh} if self.chest else None)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 
