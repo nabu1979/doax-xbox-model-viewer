@@ -13,7 +13,9 @@ import android.widget.*
 
 internal fun <T> chooseFavorite(
     activity: Activity, title: String, hint: String, preferenceKey: String,
-    items: List<T>, current: Int, idOf: (T) -> Int, select: (T) -> Unit
+    items: List<T>, current: Int, idOf: (T) -> Int,
+    favoriteIds: (T) -> List<Int> = { listOf(idOf(it)) },
+    selectFiltered: ((T, Set<String>) -> Unit)? = null, select: (T) -> Unit
 ) {
     val prefs = activity.getSharedPreferences("favorites", Context.MODE_PRIVATE)
     val favorites = prefs.getStringSet(preferenceKey, emptySet()).orEmpty().toMutableSet()
@@ -41,7 +43,7 @@ internal fun <T> chooseFavorite(
         fun update() {
             val term = query.text.toString().trim()
             matches = items.filter {
-                (!only.isChecked || idOf(it).toString() in favorites) &&
+                (!only.isChecked || favoriteIds(it).any { id -> id.toString() in favorites }) &&
                         it.toString().contains(term, ignoreCase = true)
             }
             empty.text = if (only.isChecked && favorites.isEmpty()) "お気に入りはまだありません"
@@ -72,14 +74,17 @@ internal fun <T> chooseFavorite(
                 text = label
                 isChecked = id == current
                 minHeight = dp(48)
-                setOnClickListener { dialog.dismiss(); select(item) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    if (only.isChecked && selectFiltered != null) selectFiltered(item, favorites) else select(item)
+                }
             }
             (row.getChildAt(1) as ToggleButton).apply {
-                isChecked = key in favorites
+                isChecked = favoriteIds(item).any { it.toString() in favorites }
                 text = if (isChecked) textOn else textOff
                 contentDescription = "$label のお気に入り"
                 setOnClickListener {
-                    if (isChecked) favorites.add(key) else favorites.remove(key)
+                    if (isChecked) favorites.add(key) else favoriteIds(item).forEach { favorites.remove(it.toString()) }
                     prefs.edit().putStringSet(preferenceKey, favorites.toSet()).apply()
                     update()
                 }

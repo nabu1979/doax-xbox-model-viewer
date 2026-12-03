@@ -42,7 +42,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var needsInitialFit = false
     private var projectionDirty = true
     private lateinit var dock: View
-    private lateinit var idlePanel: IdlePanel
     private var sideDock = false
     private lateinit var studioCamera: Camera
     private lateinit var panel: LinearLayout
@@ -70,6 +69,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var fightingCharacters = emptyList<String>()
     private var fightingOutfit = 0
     private lateinit var outfitPicker: Button
+    private lateinit var hairPicker: Button
+    private var hairGroups = emptyList<HairGroup>()
     private var wardrobe = emptyList<Outfit>()
     private var outfitId = -1
     private lateinit var status: TextView
@@ -238,6 +239,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 val fighting = fighterEdition.isNotEmpty()
                 val outfits = if (fighting) fightingOutfits else wardrobe
                 val current = if (fighting) fightingOutfit else outfitId
+                if (fighting && hairGroups.isNotEmpty()) {
+                    chooseGarment()
+                    return@setOnClickListener
+                }
                 chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${outfits.size}着）", "衣装名・番号で検索",
                     "${favoriteKey()}/outfits", outfits, current, Outfit::id) { outfit ->
                     if (outfit.id != current) iso?.let {
@@ -249,6 +254,20 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         styleButton(outfitPicker)
         selection.addView(outfitPicker, LinearLayout.LayoutParams(0, -2, .42f))
+        hairPicker = Button(this).apply {
+            text = "髪型"
+            isSingleLine = true
+            visibility = View.GONE
+            setOnClickListener {
+                if (playing) freeze()
+                orbit.cancel()
+                val group = currentHairGroup() ?: return@setOnClickListener
+                chooseFavorite(this@ViewerActivity, "髪型を選ぶ", "髪型・番号で検索",
+                    "${favoriteKey()}/outfits", group.styles, fightingOutfit, Outfit::id) { selectLook(it.id) }
+            }
+        }
+        styleButton(hairPicker)
+        selection.addView(hairPicker, LinearLayout.LayoutParams(0, -2, .26f))
         controls.addView(selection)
         this.controls = MotionControls(this, ::openMotionPicker, ::seekTo, ::togglePlayback, ::playOptions)
         controls.addView(this.controls)
@@ -273,10 +292,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
                 super.onTextChanged(text, start, before, count)
                 visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
-                if (::idlePanel.isInitialized && !text.isNullOrEmpty()) {
-                    idlePanel.show()
-                    idlePanel.schedule()
-                }
             }
         }.apply { text = "端末内のDOAX・DOA2 Ultimate・DOA3のISOを選んでください。"; setPadding(dp(4),dp(4),0,dp(2)) }
         controls.addView(status)
@@ -285,7 +300,20 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val dockBounds = if (sideDock) FrameLayout.LayoutParams(dp(276),-1,android.view.Gravity.RIGHT)
             else FrameLayout.LayoutParams(-1,-2,android.view.Gravity.BOTTOM)
         layout.addView(dock, dockBounds)
-        idlePanel = IdlePanel(dock) { playback != null && !saving && pendingSave == null && pendingImage == null }
+        val menuToggle = Button(this).apply {
+            styleButton(this)
+            fun setMenuVisible(visible: Boolean) {
+                dock.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                text = if (visible) "メニューを隠す" else "メニューを表示"
+                contentDescription = text
+            }
+            setMenuVisible(state?.getBoolean("menuVisible", true) ?: true)
+            setOnClickListener { setMenuVisible(dock.visibility != View.VISIBLE) }
+        }
+        layout.addView(menuToggle, FrameLayout.LayoutParams(-2, dp(48), android.view.Gravity.TOP or android.view.Gravity.LEFT).apply {
+            leftMargin = dp(8)
+            topMargin = dp(4)
+        })
         setContentView(layout)
         val helper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
         // Release our camera before ModelViewer's detach listener destroys the engine.
@@ -417,30 +445,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val units = 2 * near * kotlin.math.tan(Math.toRadians(OrbitCamera.FOV) / 2) / orbit.height
         val left = -.5 * orbit.width * units
         val top = .5 * orbit.height * units
-        // Extend the same image behind the dock. Fading it never changes projection.
+        // Keep the camera framing stable when the user hides the dock.
         studioCamera.setProjection(Camera.Projection.PERSPECTIVE, left, left+width*units,
             top-height*units, top, near, viewer.cameraFar.toDouble())
-    }
-
-    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (::idlePanel.isInitialized && idlePanel.touch(event)) return true
-        return super.dispatchTouchEvent(event)
-    }
-
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (::idlePanel.isInitialized) {
-            idlePanel.show()
-            idlePanel.schedule()
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun onWindowFocusChanged(focus: Boolean) {
-        super.onWindowFocusChanged(focus)
-        if (::idlePanel.isInitialized) {
-            idlePanel.suspend()
-            if (focus) idlePanel.schedule()
-        }
     }
 
     private fun resetCamera() {
@@ -639,6 +646,36 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     private fun favoriteKey() = if (fighterEdition.isEmpty()) "doax/${keys[selected]}" else "$fighterEdition/$fighterKey"
 
+    private data class HairGroup(val base: Int, val styles: List<Outfit>) {
+        val title get() = if (base == 0) "初期衣装" else "衣装%02d".format(base)
+        override fun toString() = title
+    }
+
+    private fun currentHairGroup() = hairGroups.firstOrNull { group -> group.styles.any { it.id == fightingOutfit } }
+
+    private fun selectLook(modelId: Int) {
+        if (modelId != fightingOutfit) iso?.let {
+            load(it, displayedSlot, displayedTick, keepView = true, fighterCostume = modelId, fighter = fighterKey)
+        }
+    }
+
+    private fun chooseGarment() {
+        val key = "${favoriteKey()}/outfits"
+        val favorites = getSharedPreferences("favorites", MODE_PRIVATE).getStringSet(key, emptySet()).orEmpty()
+        val current = currentHairGroup()?.styles?.firstOrNull { it.id == fightingOutfit }
+        fun preferred(group: HairGroup) = group.styles.firstOrNull { it.title == current?.title }
+            ?: group.styles.firstOrNull { it.id.toString() in favorites } ?: group.styles.first()
+        chooseFavorite(this, "衣装を選ぶ（${hairGroups.size}着）", "衣装番号で検索", key,
+            hairGroups, fightingOutfit, { preferred(it).id }, { group -> group.styles.map { it.id } },
+            selectFiltered = { group, starred ->
+                val style = preferred(group).takeIf { it.id.toString() in starred }
+                    ?: group.styles.first { it.id.toString() in starred }
+                selectLook(style.id)
+            }) {
+            selectLook(preferred(it).id)
+        }
+    }
+
     private fun openMotionPicker() {
         val current = controls.motion ?: return
         chooseFavorite(this, "モーションを選ぶ", "モーション番号で検索",
@@ -767,8 +804,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         source.isEnabled = false
         picker.isEnabled = false
         outfitPicker.isEnabled = false
+        hairPicker.isEnabled = false
         titlePicker.isEnabled = false
-        idlePanel.show()
         val requestedOutfit = outfitId
         controls.visibility = View.GONE
         contact = null
@@ -848,7 +885,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     requestedTick = loaded.tick
                     atEnd = false
                     playback = loaded.session
-                    idlePanel.schedule()
                     val fighting = fighterEdition.isNotEmpty()
                     val rows = loaded.info.getJSONArray("outfits")
                     val outfits = (0 until rows.length()).map { i ->
@@ -869,7 +905,20 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                         wardrobe = outfits
                         outfitId = current
                     }
-                    outfitPicker.text = "衣装 · ${outfits.first { it.id == current }.title}"
+                    val groups = loaded.info.optJSONArray("hairGroups")
+                    hairGroups = if (fighting && groups != null) (0 until groups.length()).map { i ->
+                        val group = groups.getJSONArray(i)
+                        val entries = group.getJSONArray(1)
+                        HairGroup(group.getInt(0), (0 until entries.length()).map { j ->
+                            val entry = entries.getJSONArray(j)
+                            Outfit(entry.getInt(0), entry.getString(1))
+                        })
+                    } else emptyList()
+                    val group = currentHairGroup()?.takeIf { fighting }
+                    hairPicker.visibility = if (group != null) View.VISIBLE else View.GONE
+                    hairPicker.isEnabled = group != null && group.styles.size > 1
+                    hairPicker.contentDescription = group?.styles?.first { it.id == current }?.let { "髪型 · ${it.title}" }
+                    outfitPicker.text = group?.title ?: "衣装 · ${outfits.first { it.id == current }.title}"
                     outfitPicker.isEnabled = true
                     titlePicker.text = when (fighterEdition) {
                         "DOA2 Ultimate Disc 2" -> "DOA2U"
@@ -917,6 +966,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        out.putBoolean("menuVisible", dock.visibility == View.VISIBLE)
         out.putInt("selected", selected)
         out.putInt("outfit", outfitId)
         out.putString("fighter", if (loadingDisc == null || loadingDisc == iso) fighterKey else "kasumi")
@@ -933,7 +983,6 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     override fun onResume() { super.onResume(); refreshView(); Choreographer.getInstance().postFrameCallback(this) }
     override fun onPause() {
         if (playing) freeze()
-        idlePanel.suspend()
         orbit.cancel()
         blinkTimeline?.suspendClock()
         Choreographer.getInstance().removeFrameCallback(this)

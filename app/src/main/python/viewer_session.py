@@ -43,6 +43,37 @@ DOA2U_OUTFITS = {
 }
 
 
+def disc2_hairstyles(fighter, variants, available):
+    """Group registered model IDs by the game's costume menu row."""
+    if fighter not in ("kasumi", "leifan"):
+        return []
+    rows = {}
+    for v in variants:
+        rows.setdefault(v["row"], []).append(v["costume"])
+    result = []
+    for models in rows.values():
+        styles = []
+        for model in dict.fromkeys(models):
+            if model not in available:
+                continue
+            if fighter == "kasumi":
+                label = ("髪を下ろす", "ポニーテール", "低いひとつ結び", "三つ編み")[model//20]
+                if model in (18, 38):
+                    label = "三つ編み" if model == 18 else "低いひとつ結び"
+            elif model in (5, 6, 10):
+                label = "お団子・髪飾り"
+            elif model in (3, 44, 45, 46):
+                label = "お団子"
+            elif model in (23, 25, 26, 30) or model < 20:
+                label = "左右の編み込み"
+            else:
+                label = "髪を下ろす"
+            styles.append((model, label))
+        if styles:
+            result.append((models[0], styles))
+    return result
+
+
 def personal_bank(fighter):
     return PERSONAL_BANKS.get(fighter, fighter) + ".mot"
 
@@ -89,6 +120,7 @@ class FightingPose:
         from rig import Rig
 
         self.edition = edition
+        self.hair_groups = []
         self.ultimate = executable == b'doa2.xbe'
         supported = {
             "kasumi": (5, "kas", "かすみ"), "ayane": (13, "aya", "あやね"),
@@ -148,6 +180,7 @@ class FightingPose:
                 if (model.size >= 40 and companion.size >= 20 and name.startswith(prefix)
                         and name.endswith('.xpr') and companion.name.lower() == name[:-4]+'.cat'):
                     choices[idx] = dict(archive=path, xpr=xpr, cat=cat, stem=name[:-4])
+            self.hair_groups = disc2_hairstyles(fighter, actor['variants'], choices)
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i in sorted(choices)]
             if fighting_outfit not in choices:
                 raise ValueError("この衣装はまだ表示できません。")
@@ -204,7 +237,7 @@ class FightingPose:
 
     def info(self):
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=[(k,c.count) for k,c in self.clips.items()],
-                               slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits))
+                               slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):
         from fighting_playback import FightingSkin

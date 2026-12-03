@@ -1,4 +1,4 @@
-"""Fit kas08's five authored hem rings around its posed thigh meshes."""
+"""Keep the verified DOA3 skirt rings outside the animated thigh meshes."""
 import math
 import struct
 
@@ -8,20 +8,22 @@ from playback import mirror
 
 
 class SkirtContact:
+    stems = {'kas06', 'kas08'}
+
     def __init__(self, model, cat, draws, read_mesh):
         start, end = struct.unpack_from('<2I', cat, 8)
         data = memoryview(cat)[start:end]
         for at in range(0, len(data)-7, 8):
             kind, offset = struct.unpack_from('<2I', data, at)
             if kind == 255:
-                raise ValueError('Missing kas08 skirt')
+                raise ValueError('Missing skirt')
             if kind == 2:
                 break
         else:
             raise ValueError('Unterminated cloth directory')
         mode, space, self.parent, separate, self.obj, columns, levels, flags = struct.unpack_from('<8B', data, offset)
         if (mode, space, self.parent, separate, self.obj, columns, levels, flags) != (0,1,2,0,6,16,5,255):
-            raise ValueError('Unexpected kas08 cloth layout')
+            raise ValueError('Unexpected skirt layout')
         roots, dest, contacts = struct.unpack_from('<3I', data, offset+64)
         legs = []
         while data[contacts+1] != 255:

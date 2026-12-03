@@ -19,16 +19,16 @@ def triangles(mesh):
     return [indices[i:i+3] for _, indices in mesh.subsets for i in range(0, len(indices), 3)]
 
 
-def check(iso):
+def check(iso, costume):
     with iso.open('rb') as disc:
-        session = open_session(disc.fileno(), 'kasumi', -1, 8, 'kasumi')
+        session = open_session(disc.fileno(), 'kasumi', -1, costume, 'kasumi')
     assert session.edition == 'DOA3 Japan 3.1'
     draws = rigid_draws(session.cat)
     cloth = SkirtContact(session.model, session.cat, draws, read_object)
     mesh = read_object(session.model, cloth.obj, base_color_only=True)
-    # Both fabric surfaces are drawn by OBJ 6 with material 36 and 37.
-    # The waistband also shares a seam with the separate torso material 25.
-    faces = [indices[i:i+3] for mat, indices in mesh.subsets if mat in (36,37)
+    # Use the original draw materials independently of the corrected vertex map.
+    fabric = {6: (35, 36), 8: (36, 37)}[costume]
+    faces = [indices[i:i+3] for mat, indices in mesh.subsets if mat in fabric
              for i in range(0,len(indices),3)]
     assert len(faces) == 320 and all(v in cloth.copies for face in faces for v in face)
     original = list(map(mirror, mesh.positions))
@@ -54,9 +54,11 @@ def check(iso):
                 return sum(len(tree.overlap(leg)) for leg in thighs)
             before += intersections(original)
             after += intersections(corrected)
-        print(slot, clip.count, 'frames, intersecting face pairs before / after', before, after, flush=True)
+        print(f'kas{costume:02d}', slot, clip.count, 'frames, intersecting face pairs before / after', before, after, flush=True)
         assert after == 0
 
 
 if __name__ == '__main__':
-    check(Path(sys.argv[sys.argv.index('--')+1]))
+    disc = Path(sys.argv[sys.argv.index('--')+1])
+    for costume in (6, 8):
+        check(disc, costume)

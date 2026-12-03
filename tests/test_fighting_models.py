@@ -33,6 +33,17 @@ def two_strip_model(parity=False):
 
 
 class FightingModelsTest(unittest.TestCase):
+    def test_ultimate_costume_rows_only_offer_present_and_distinct_models(self):
+        from viewer_session import disc2_hairstyles
+        variants = [dict(row=0, costume=i) for i in (12,12,52,72)]
+        variants += [dict(row=1, costume=i) for i in (18,18,38,18)]
+        groups = disc2_hairstyles('kasumi', variants, {52,72,18,38})
+        self.assertEqual([(base, [i for i,_ in styles]) for base,styles in groups],
+                         [(12,[52,72]), (18,[18,38])])
+        for _, styles in groups:
+            self.assertEqual(len(styles), len({label for _,label in styles}))
+        self.assertEqual(disc2_hairstyles('ayane', variants, {12}), [])
+
     def test_split_palettes_preserve_triangles_and_materials(self):
         from fighting_playback import batches
         count = 258

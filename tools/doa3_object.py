@@ -331,7 +331,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     if wrists and pose is None:
         raise ValueError("A motion sample is required for DOA3 wrist twists")
     worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=wrists)
-    if select == 5 and stem.lower() == 'kas08':
+    if select == 5 and stem.lower() in SkirtContact.stems:
         skirt = SkirtContact(model, companion, parts, read_object)
         points = skirt.points(worlds)
         hair_objects = dict(hair_objects)
