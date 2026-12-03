@@ -20,6 +20,17 @@ def ultimate_length(delta):
 
 def project_contact(kind, args, point, *, ultimate):
     """Project a hair endpoint in bone space. Return the native contact flag too."""
+    if kind == 0:
+        distances = [d for value, low, high in zip(point, args[::2], args[1::2], strict=True)
+                     for d in (f32(value-low), f32(high-value))]
+        face = min(range(6), key=distances.__getitem__)
+        distance = distances[face]
+        if distance < 0:
+            return point, False
+        axis = face//2
+        projected = list(point)
+        projected[axis] = f32(point[axis] + (distance if face%2 else -distance))
+        return tuple(projected), True
     if kind == 5 and not ultimate:
         # DOA3 keeps each coordinate inside the stored lower/upper limits.
         clamped = tuple(max(lo, min(hi, value)) for value, lo, hi in
@@ -49,7 +60,7 @@ def project_contact(kind, args, point, *, ultimate):
         else:
             raise ValueError('Unsupported hair capsule axis')
         radius = args[3]
-    elif kind == 3 and ultimate:
+    elif kind == 3:
         center, radius = args[:3], args[3]
     elif kind == 4:
         radii = args[3:6]
@@ -83,8 +94,9 @@ def project_contact(kind, args, point, *, ultimate):
     # The x87 handler keeps its second fixed coordinate on the FPU stack.
     retained = 1 if kind == 2 and args[0] == 2. else 2
     delta = [value if axis == retained else f32(value) for axis, value in enumerate(delta)]
-    distance = f32(math.hypot(*delta))
-    if distance >= radius:
+    length = math.hypot(*delta)
+    distance = f32(length)
+    if (length if kind == 3 else distance) >= radius:
         return point, False
     if distance == 0.:
         return point, True
@@ -135,28 +147,46 @@ class Strand:
     separate_draw: bool
     rigid_draw: bool
     surfaces: dict
+    parent: int
 
 
-def read_head_strands(model, cat, ultimate):
+def read_head_strands(model, cat, ultimate, body_objects=()):
     start, end = struct.unpack_from('<2I', cat, 8)
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
-    bones = (0, 1, 2, 8, 14, *CONTACT_FRAMES) if ultimate else (0, 1, 2, 4, 6, 8, 10, 12, 14)
-    shapes_supported = (1, 2, 3, 4) if ultimate else (1, 2, 4, 5)
+    bones = (*range(17), *CONTACT_FRAMES) if ultimate else range(17)
+    shapes_supported = (0, 1, 2, 3, 4) if ultimate else (0, 1, 2, 3, 4, 5)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
         if kind == 255:
             return
-        if kind != 1 or data[p+1] != 1:
+        if kind != 1:
             continue
-        count = data[p]
-        source, parent = data[p+2:p+4]
+        count, parent, source, mode = struct.unpack_from('<4B', data, p)
+        if parent != 1:
+            if not body_objects:
+                continue
+            target, = struct.unpack_from('<I', data, p+76)
+            selector, obj = struct.unpack_from('<2H', data, target)
+            if selector != 0xffff or obj not in body_objects:
+                continue
         anchor_offset, = struct.unpack_from('<I', data, p+68)
         # With no vertex anchor, both source object selectors use the CAT root.
-        fixed_root = source == 0 or (source == 1 and not anchor_offset)
-        if not 1 <= count <= 16 or parent != 1 or not fixed_root:
-            raise ValueError('Unsupported head chain')
+        fixed_root = source in (0, 1) and not anchor_offset
+        anchor = None
+        if anchor_offset and ultimate and parent != 1:
+            if source >= struct.unpack_from('<I', model, 24)[0] or anchor_offset % 32:
+                raise ValueError('Invalid strand anchor')
+            mesh, = struct.unpack_from('<I', model, 40+4*source)
+            if model[mesh:mesh+8] != b'OBJ\0\0\0\0\0':
+                raise ValueError('Unsupported strand anchor mesh')
+            vertices, stream = struct.unpack_from('<2I', model, mesh+32)
+            if anchor_offset//32 >= vertices or stream+32*vertices > len(model):
+                raise ValueError('Invalid strand anchor vertex')
+            anchor = struct.unpack_from('<3f', model, stream+anchor_offset)
+        if not 1 <= count <= 16 or not 0 <= parent < 17 or mode != 1 or (not fixed_root and anchor is None):
+            raise ValueError('Unsupported strand binding')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
         while data[contact+1] != 255:
@@ -214,7 +244,7 @@ def read_head_strands(model, cat, ultimate):
                     surfaces[oid] = Disc3Surface.read(data, relation, model, stream, size, solo_scratch=True)
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_draw, surfaces)
+        yield Strand(*a[:4], anchor if anchor is not None else a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_draw, surfaces, parent)
     raise ValueError('Missing end of secondary directory')
 
 
@@ -279,8 +309,8 @@ def constrain(strand, anchor, direction, worlds, inverses, ultimate):
 
 
 def next_links(strand, last, worlds, inverses, ultimate):
-    anchor = bone_transform(worlds[1], strand.root, True, ultimate)
-    bias = bone_transform(worlds[1], strand.bias, False, ultimate)
+    anchor = bone_transform(worlds[strand.parent], strand.root, True, ultimate)
+    bias = bone_transform(worlds[strand.parent], strand.bias, False, ultimate)
     gravity = strand.gravity*.5
     updated = []
     for i in range(len(strand.copies[strand.head])):
@@ -360,9 +390,9 @@ def vertex_frames(root, links, inverse, ultimate):
 
 class KasumiHair:
     """One independent history per actor and clip; the first step initializes all chains."""
-    def __init__(self, model, cat, *, ultimate):
+    def __init__(self, model, cat, *, ultimate, body_objects=()):
         self.ultimate = ultimate
-        self.strands = list(read_head_strands(model, cat, ultimate))
+        self.strands = list(read_head_strands(model, cat, ultimate, body_objects))
         if not self.strands:
             raise ValueError('Missing head chain')
         self.head = next((s.head for s in self.strands if not s.separate_draw), self.strands[0].head)
@@ -371,11 +401,16 @@ class KasumiHair:
         self.draw_offsets = {obj: strand.root for strand in self.strands if strand.separate_draw
                              for obj in strand.copies}
         self.rigid_draws = {obj for strand in self.strands if strand.rigid_draw for obj in strand.copies}
-        self.targets = {oid for strand in self.strands for oid in strand.copies}
+        self.target_bones = {obj: strand.parent for strand in self.strands for obj in strand.copies}
+        self.targets = set(self.target_bones)
+        if any(self.target_bones[obj] != s.parent for s in self.strands for obj in s.copies):
+            raise ValueError('Conflicting strand coordinate spaces')
+        if not set(body_objects) <= self.draw_offsets.keys():
+            raise ValueError('Missing garment strand target')
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
         self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
         parents = {parent for parent, _ in self.extended.values()}
-        self.world_count = 1 + max({1} | {k for k in contact_bones if k < 128} | parents)
+        self.world_count = 1 + max(set(self.target_bones.values()) | {k for k in contact_bones if k < 128} | parents)
         self.surfaces = {oid: surface for s in self.strands for oid,surface in s.surfaces.items()}
         self.links = [None]*len(self.strands)
 
@@ -400,7 +435,7 @@ class KasumiHair:
         positions = {oid: {} for oid in self.targets}
         for strand, links in zip(self.strands, self.links):
             origin = (0., 0., 0.) if strand.separate_draw else strand.root
-            for i, matrix in enumerate(vertex_frames(origin, links, inverses[1], self.ultimate)):
+            for i, matrix in enumerate(vertex_frames(origin, links, inverses[strand.parent], self.ultimate)):
                 for oid, rings in strand.copies.items():
                     for vertex, point in rings[i].items():
                         positions[oid][vertex] = bone_transform(matrix, point, True, self.ultimate)
@@ -454,11 +489,11 @@ def doa3_hair_worlds(rig, offsets, pose, world_count):
     return pose_matrices(rig, offsets, pose)
 
 
-def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5, normals_out=None):
+def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5, normals_out=None, body_objects=()):
     """Replay through tick and return the primary head or every target object in glTF space."""
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
-    actor = KasumiHair(model, cat, ultimate=ultimate)
+    actor = KasumiHair(model, cat, ultimate=ultimate, body_objects=body_objects)
     if ultimate:
         from doa2u_pose import hair_worlds, prepare
         prepared = prepare(rig, select)

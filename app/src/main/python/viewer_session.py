@@ -58,12 +58,30 @@ DOA2U_OUTFITS = {
 }
 
 
+# Additional directly drawn costume objects, indexed by the model stem.
+BODY_STRANDS = {
+    False: {
+        "kas00": (18, 19, 33, 34, 9, 10),
+    },
+    True: {
+        "hel02": (71, 72, 75, 76, 69, 73),
+        "kor09": (14, 15, 29, 30, 2, 3, 4, 5),
+    },
+}
+
+
 # CAT models with per-vertex hair updates checked against the original program.
 DOA2U_HAIR_MODELS = {
-    "ein": range(7), "hika": (*range(9), 10, 11, 12, 13),
-    "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
-    "leifan": (3, 20, 21, 22, 24, 27, 28, 29, *range(31, 47)), "tina": (*range(11), *range(12, 17)),
-    "ryu": (0, 1), "zack": (1, 5),
+    "ayane": (*range(18), 19),
+    "bass": (1, 6, 7),
+    "ein": range(7),
+    "hika": (*range(9), *range(10, 14)),
+    "hitomi": (*range(12), 14, 15),
+    "janlee": (2,),
+    "leifan": (0, 1, 3, 20, 21, 22, 24, 27, 28, 29, *range(31, 47)),
+    "ryu": (0, 1),
+    "tina": (*range(11), *range(12, 17)),
+    "zack": (1, 5),
 }
 DOA3_HAIR_MODELS = {
     "ayane": range(5), "brad": range(5), "christie": range(5), "ein": range(3), "hayate": range(4), "hika": range(4),
@@ -249,6 +267,7 @@ class FightingPose:
             mot_archive = dvd
         hair_models = DOA2U_HAIR_MODELS if self.ultimate else DOA3_HAIR_MODELS
         self.has_hair = fighter == 'kasumi' or self.outfit in hair_models.get(fighter, ())
+        self.body_strands = BODY_STRANDS[self.ultimate].get(self.stem, ())
         banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
         pairs = {a.name.lower()[:-4] for _,entries in archives.values() for a,b in zip(entries, entries[1:])
                  if a.size >= 40 and b.size >= 20 and a.name.lower().endswith('.xpr')
@@ -340,12 +359,12 @@ class FightingPose:
 
         clip = self.clips[slot]
         if self.ultimate:
-            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
+            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select, body_objects=self.body_strands)
         else:
             pose = clip.sample(tick)
             hair_normals = {}
             hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
-                                               all_objects=True, select=self.select, normals_out=hair_normals) if self.has_hair else (None, None))
+                                               all_objects=True, select=self.select, normals_out=hair_normals, body_objects=self.body_strands) if self.has_hair else (None, None))
             cloth = Disc3Skirt.for_costume(self.model, self.cat, self.stem)
             cloth_surface = None
             if cloth:
@@ -355,7 +374,7 @@ class FightingPose:
                     cloth.step(worlds)
                 cloth_surface = (cloth.obj, *cloth.vertices(worlds))
             blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
-                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, cloth_surface=cloth_surface)
+                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surface=cloth_surface)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

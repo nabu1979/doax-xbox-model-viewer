@@ -41,7 +41,7 @@ class Replay:
     section, records, states = 0x1c00000, 0x1c10000, 0x1c20000
     stop, stack = 0x1d22000, 0x1d30004
 
-    def __init__(self, ultimate, rig, model, cat, *, chest_contacts=True, register_hair=True):
+    def __init__(self, ultimate, rig, model, cat, *, chest_contacts=True, register_hair=True, body_objects=()):
         self.ultimate = ultimate
         self.game = DOA2U if ultimate else DOA3
         self.head = None
@@ -60,6 +60,8 @@ class Replay:
         self.buffers, self.targets, self.writes = {}, {}, {}
         self.next_buffer = 0x3000000
         self.direct_matrices = {}
+        self.rigid_objects = set()
+        self.anchor_sources = set()
         self.normal_targets = {}
         self.vertex_counts = {}
         self.pose_bones = {0, 1}
@@ -92,15 +94,27 @@ class Replay:
             kind, src = struct.unpack_from('<2I', data, at)
             if kind == 255:
                 break
-            if kind == 1 and data[src+1] == 1:
+            if kind == 1:
+                bone = data[src+1]
+                if bone != 1:
+                    target, = struct.unpack_from('<I', data, src+0x4c)
+                    selector, obj = struct.unpack_from('<2H', data, target)
+                    if selector != 0xffff or obj not in body_objects:
+                        continue
+                self.pose_bones.add(bone)
                 self.register(data, src, chest_contacts, model)
         else:
             raise ValueError('Missing end of secondary directory')
-        if self.ultimate and any(b >= 128 for b in self.pose_bones):
+        read_only = self.anchor_sources - self.buffers.keys()
+        for obj in read_only:
+            self.install_buffer(model, obj)
+            del self.targets[obj]
+        if self.ultimate and (self.rigid_objects or any(b >= 128 for b in self.pose_bones)):
             self.call(0x283730)
             self.call(0x2841a0)
         self.expected = {oid: {32*v+i for v in targets for i in range(12)}
                          for oid, targets in self.targets.items()}
+        self.expected.update({obj: set() for obj in read_only})
         for oid, vertices in self.normal_targets.items():
             self.expected[oid].update(32*v+i for v in vertices for i in range(12, 24))
 
@@ -149,6 +163,8 @@ class Replay:
 
     def register(self, data, src, chest_contacts, model):
         index = len(self.chains)
+        if self.ultimate and struct.unpack_from('<I', data, src+0x44)[0]:
+            self.anchor_sources.add(data[src+2])
         record, state = self.records+0x68*index, self.states+0x1000*index
         contact, = struct.unpack_from('<I', data, src+0x48)
         while data[contact+1] != 255:
@@ -165,6 +181,7 @@ class Replay:
             if rigid:
                 for oid, in struct.iter_unpack('<H', data[target:target+2*data[src]]):
                     assert oid < struct.unpack_from('<I', model, 24)[0]
+                    self.rigid_objects.add(oid)
                     if oid not in self.buffers:
                         self.install_buffer(model, oid)
                 continue
@@ -382,8 +399,8 @@ def check_costume_motion(iso, character, costume, motion, last=None):
     if not 0 <= last < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
     ultimate = session.ultimate
-    native = Replay(ultimate, session.rig, bytes(session.model), bytes(session.cat))
-    actor = KasumiHair(session.model, session.cat, ultimate=ultimate)
+    native = Replay(ultimate, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
+    actor = KasumiHair(session.model, session.cat, ultimate=ultimate, body_objects=session.body_strands)
     if ultimate:
         from doa2u_pose import pose_matrices, prepare
         prepared = prepare(session.rig, session.select)
@@ -403,7 +420,7 @@ def check_costume_motion(iso, character, costume, motion, last=None):
             if obj in matrices:
                 matrix = matrices[obj]
             else:
-                matrix = worlds[1].copy()
+                matrix = worlds[actor.target_bones[obj]].copy()
                 matrix[12:15] = xyz(matrix, actor.draw_offsets[obj], True)
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(matrix, source, strict=True)))
         assert matrix_error < 1e-5, (character, costume, motion, tick, matrix_error)

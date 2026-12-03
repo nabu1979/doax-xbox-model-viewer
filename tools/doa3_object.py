@@ -359,15 +359,18 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None, hair_normals=None, cloth_surface=None, body_objects=()):
     parts = rigid_draws(companion)
     animated_hair = hair_objects is not None
     if hair_objects is None:
         hair_objects = {parts[1][1]: hair_positions}
     draw_offsets = {}
     if select == 5 or animated_hair:
-        draw_offsets = {s.head: s.root for s in read_head_strands(model, companion, False) if s.separate_draw}
-        parts.extend((1, obj) for obj in draw_offsets)
+        for strand in read_head_strands(model, companion, False, body_objects):
+            if strand.separate_draw:
+                for obj in strand.copies:
+                    parts.append((strand.parent, obj))
+                    draw_offsets[obj] = strand.root
         parts.extend(hair_layer_draws(companion))
     for obj, (bone, offset) in accessory_draws(companion).items():
         parts.append((bone, obj))

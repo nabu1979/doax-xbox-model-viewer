@@ -189,17 +189,32 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
-    def test_ultimate_sphere_in_bone_space(self):
+    def test_fighting_sphere_in_bone_space(self):
         from fighting_hair import project_contact
 
         sphere = (1., 2., 3., .5, 0., 0.)
-        self.assertEqual(project_contact(3, sphere, (1., 2., 3.25), ultimate=True),
-                         ((1., 2., 3.5), True))
-        self.assertEqual(project_contact(3, sphere, (1., 2., 3.5), ultimate=True),
-                         ((1., 2., 3.5), False))
-        self.assertEqual(project_contact(3, sphere, sphere[:3], ultimate=True), (sphere[:3], True))
-        with self.assertRaises(ValueError):
-            project_contact(3, sphere, sphere[:3], ultimate=False)
+        for ultimate in (False, True):
+            with self.subTest(ultimate=ultimate):
+                self.assertEqual(project_contact(3, sphere, (1., 2., 3.25), ultimate=ultimate),
+                                 ((1., 2., 3.5), True))
+                self.assertEqual(project_contact(3, sphere, (1., 2., 3.5), ultimate=ultimate),
+                                 ((1., 2., 3.5), False))
+                self.assertEqual(project_contact(3, sphere, sphere[:3], ultimate=ultimate),
+                                 (sphere[:3], True))
+                with self.assertRaises(ValueError):
+                    project_contact(6, sphere, sphere[:3], ultimate=ultimate)
+
+    def test_garment_box_nearest_face_and_boundary(self):
+        from fighting_hair import project_contact
+
+        box = (0., 2., -1., 1., -3., 2.)
+        for ultimate in (False, True):
+            for point, expected, hit in (((1., 0., 0.), (0., 0., 0.), True),
+                                         ((1., 0., 1.75), (1., 0., 2.), True),
+                                         ((1., -1., 0.), (1., -1., 0.), True),
+                                         ((1., -1.5, 0.), (1., -1.5, 0.), False)):
+                with self.subTest(ultimate=ultimate, point=point):
+                    self.assertEqual(project_contact(0, box, point, ultimate=ultimate), (expected, hit))
 
     def test_rigid_and_eye_slots_come_from_companion(self):
         from doa3_object import upper_objects

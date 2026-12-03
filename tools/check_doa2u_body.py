@@ -24,10 +24,10 @@ class NativeActor:
     actor, pose, track_buffer = 0x1e00000, 0x1e01000, 0x1f00000
     joints, samples, targets, vertices = 0x1800000, 0x1801000, 0x1810000, 0x1820000
 
-    def __init__(self, rig, model, cat, select=5, *, hair=None):
+    def __init__(self, rig, model, cat, select=5, *, hair=None, body_objects=()):
         self.select_id = select
         self.rig, self.model, self.cat = rig, model, cat
-        self.native = n = Replay(True, rig, model, cat, register_hair=(select == 5 if hair is None else hair))
+        self.native = n = Replay(True, rig, model, cat, register_hair=(select == 5 if hair is None else hair), body_objects=body_objects)
         self.records = joint_records(cat, skip_empty_slots=True)
         offsets = rig.word(rig.pos(0x6978e0 + 4*select))
         n.write(self.actor+0x34, offsets)
@@ -364,7 +364,7 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     if tick is not None and not 0 <= tick < clip.count:
         raise ValueError('Tick outside clip')
     prepared = prepare(rig,session.select)
-    native = NativeActor(rig,model,cat,session.select,hair=session.has_hair)
+    native = NativeActor(rig,model,cat,session.select,hair=session.has_hair, body_objects=session.body_strands)
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
     used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
     head = None

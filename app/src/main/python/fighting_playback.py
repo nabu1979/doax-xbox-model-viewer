@@ -59,7 +59,7 @@ class FightingSkin:
         self.frame_slot = None
         self.secondary_slot = None
         self.secondary_tick = -1
-        self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
+        self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate, body_objects=session.body_strands) if session.has_hair else None
         self.skirt = None
         self.attachment_records = accessory_records(session.cat, disc2_layers=session.ultimate)
         self.accessories = dict(self.attachment_records)
@@ -77,7 +77,7 @@ class FightingSkin:
             self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,
                                                  session.select, session.stem)
             if self.hair:
-                self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
+                self.draws.extend((self.hair.target_bones[obj], obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))
             self.draws.extend((bone, obj) for obj,(bone, _) in self.accessories.items())
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
@@ -94,7 +94,7 @@ class FightingSkin:
         if session.ultimate:
             primary = primary_body_draws(model, cat, rig, self.joints)
             attachments = ((1, bone, obj) for obj, (bone, _) in self.attachment_records)
-            strands = ((1, 1, obj) for obj in (self.hair.draw_offsets if self.hair else ()))
+            strands = ((1, self.hair.target_bones[obj], obj) for obj in (self.hair.draw_offsets if self.hair else ()))
             draws = chain(primary, strands, attachments)
         else:
             draws = ((1, bone, obj) for bone, obj in self.draws)
@@ -129,8 +129,8 @@ class FightingSkin:
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
                 if self.hair and obj in self.hair.targets:
-                    if bone != 1:
-                        raise ValueError("Hair target is not attached to the head bone")
+                    if bone != self.hair.target_bones[obj]:
+                        raise ValueError("Strand and mesh bones do not match")
                     # Most hair follows the head normal even as its position changes.
                     for strand in self.hair.strands:
                         for ring in strand.copies.get(obj, ()):
@@ -287,17 +287,18 @@ class FightingSkin:
                 matrix = multiply(blended(axes[a,b],step), worlds[a])
             else:
                 if kind in ('hair', 'hair_anchor'):
-                    matrix = worlds[1].copy()
+                    parent = worlds[self.hair.target_bones[a]]
+                    matrix = parent.copy()
                     origin = self.hair.draw_offsets.get(a, (0., 0., 0.))
                     if kind == 'hair':
                         vertex = rest[0]
                         if vertex in hair_normals.get(a, {}):
-                            matrix = normal_frame(worlds[1], hair_normals[a][vertex])
+                            matrix = normal_frame(parent, hair_normals[a][vertex])
                             point = points[a].get(vertex, self.hair.surfaces[a].rest[vertex])
                         else:
                             point = points[a][vertex]
                         origin = tuple(p+v for p,v in zip(origin, point))
-                    matrix[12:15] = xyz(worlds[1], origin, True)
+                    matrix[12:15] = xyz(parent, origin, True)
                 else:
                     b, p = rest
                     matrix = worlds[a].copy()

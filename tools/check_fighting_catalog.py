@@ -62,8 +62,8 @@ def check_hair(session):
     else:
         offsets = upper_offsets(False, session.rig, 17, session.select)
     for clip in session.clips.values():
-        original = Replay(session.ultimate, session.rig, bytes(session.model), bytes(session.cat))
-        hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate)
+        original = Replay(session.ultimate, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
+        hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate, body_objects=session.body_strands)
         for tick in range(clip.count):
             motion = clip.sample(tick)
             worlds = ultimate_pose(prepared, motion) if session.ultimate else doa3_pose(session.rig, offsets, motion)

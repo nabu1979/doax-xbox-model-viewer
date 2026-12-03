@@ -8,11 +8,13 @@ import struct
 from check_fighting_hair import Replay, kasumi_assets, upper_offsets, upper_pose
 from fighting_hair import doa3_hair_worlds, project_contact
 from unicorn import UC_HOOK_CODE
-from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESI, UC_X86_REG_ESP
 
-ROUTINES = {True: {1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {1: 0x3c8e0, 2: 0x3cae0, 4: 0x3ce80, 5: 0x3ca50}}
+ROUTINES = {True: {0: 0x4c140, 1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {0: 0x3c720, 1: 0x3c8e0, 2: 0x3cae0, 3: 0x3cde0, 4: 0x3ce80, 5: 0x3ca50}}
 
 DOA3_CONTACT_REGS = {
+    0: (UC_X86_REG_ESI, UC_X86_REG_EAX),
+    3: (UC_X86_REG_ECX, UC_X86_REG_EDX),
     1: (UC_X86_REG_ECX, UC_X86_REG_EDX),
     2: (UC_X86_REG_EAX, UC_X86_REG_EDI),
     4: (UC_X86_REG_ECX, UC_X86_REG_EAX),
@@ -20,7 +22,7 @@ DOA3_CONTACT_REGS = {
 }
 
 
-def contacts(cat):
+def contacts(cat, body_objects=()):
     start, end = struct.unpack_from('<2I', cat, 8)
     data = cat[start:end]
     shapes = set()
@@ -28,8 +30,13 @@ def contacts(cat):
         kind, record = struct.unpack_from('<2I', data, i)
         if kind == 255:
             return sorted(shapes)
-        if kind != 1 or data[record+1] != 1:
+        if kind != 1:
             continue
+        if data[record+1] != 1:
+            ref, = struct.unpack_from('<I', data, record+76)
+            selector, obj = struct.unpack_from('<2H', data, ref)
+            if selector != 0xffff or obj not in body_objects:
+                continue
         pos, = struct.unpack_from('<I', data, record+72)
         while data[pos+1] != 255:
             shapes.add(struct.unpack_from('<BBxx6f', data, pos))
@@ -38,7 +45,7 @@ def contacts(cat):
 
 
 def sample_volume(kind, args):
-    if kind in (1, 5):
+    if kind in (0, 1, 5):
         pairs = list(zip(args[::2], args[1::2]))
         return [(lo+hi)/2 for lo,hi in pairs], [(hi-lo)/2 for lo,hi in pairs]
     if kind == 2 and args[0] == 1.:
@@ -54,10 +61,10 @@ def sample_volume(kind, args):
     raise ValueError('Unsupported contact volume')
 
 
-def sample_grid(replay, cat):
+def sample_grid(replay, cat, body_objects=()):
     src, dst = 0x18f1000, 0x18f1040
     results = {}
-    for _, kind, *args in contacts(cat):
+    for _, kind, *args in contacts(cat, body_objects):
         ip = ROUTINES[replay.ultimate][kind]
         replay.cpu.mem_write(src, struct.pack('<6f', *args))
         center, spread = sample_volume(kind, args)
@@ -106,6 +113,7 @@ def substitute_contacts(replay):
 
 def main(iso, motion, costume=None, character='kasumi'):
     select = 5
+    body_objects = ()
     if costume is None:
         edition, ultimate, rig, model, cat, clip = kasumi_assets(iso, motion=motion)
     else:
@@ -115,11 +123,12 @@ def main(iso, motion, costume=None, character='kasumi'):
         if not isinstance(session, FightingPose):
             raise ValueError('Select a supported fighting-game ISO')
         select = session.select
+        body_objects = session.body_strands
         edition, ultimate, rig = session.edition, session.ultimate, session.rig
         model, cat, clip = bytes(session.model), bytes(session.cat), session.clips[motion]
-    reference = Replay(ultimate, rig, model, cat)
-    print(edition, 'isolated samples and max component error by contact type', sample_grid(reference, cat), flush=True)
-    portable = Replay(ultimate, rig, model, cat)
+    reference = Replay(ultimate, rig, model, cat, body_objects=body_objects)
+    print(edition, 'isolated samples and max component error by contact type', sample_grid(reference, cat, body_objects), flush=True)
+    portable = Replay(ultimate, rig, model, cat, body_objects=body_objects)
     substitute_contacts(portable)
     world_count = max(reference.pose_bones)+1
     offsets = upper_offsets(ultimate, rig, 17 if not ultimate and world_count > 2 else 2, select)
