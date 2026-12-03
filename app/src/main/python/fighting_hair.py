@@ -46,7 +46,7 @@ def project_contact(kind, args, point, *, ultimate):
     elif kind == 2:
         if args[0] == 1.:
             center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
-        elif ultimate and args[0] == 0.:
+        elif args[0] == 0.:
             # The X-axis capsule stores its fixed coordinates in Z, Y order.
             center = [max(args[4], min(args[5], point[0])), args[2], args[1]]
         elif not ultimate and args[0] == 2.:

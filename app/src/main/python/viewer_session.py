@@ -214,7 +214,7 @@ class FightingPose:
             archives = {'loadfile.afs': dvd}
             mot_archive = dvd
         self.has_hair = (fighter == 'kasumi' or
-                         (not self.ultimate and fighter == 'tina' and self.outfit in (0,1,2)) or
+                         (not self.ultimate and fighter == 'tina' and self.outfit in (0,1,2,3)) or
                          (not self.ultimate and fighter == 'hitomi' and self.outfit in (2,4,5,9,10,11)) or
                          (self.ultimate and fighter == 'leifan' and self.outfit in (3,44,45,46)))
         banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
