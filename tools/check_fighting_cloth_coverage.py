@@ -61,8 +61,9 @@ def inventory(iso):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', nargs='+', type=Path)
+    args = parser.parse_args()
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(['title', 'character', 'outfit', 'model', 'CAT_slot', 'mode', 'axis',
                      'parent', 'separate_draw', 'object', 'handling'])
-    for disc in parser.parse_args().iso:
+    for disc in args.iso:
         writer.writerows(inventory(disc))

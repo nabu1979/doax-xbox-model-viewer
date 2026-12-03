@@ -170,6 +170,7 @@ class ClothMesh:
 
 
 class PelvisCloth:
+    binding_type = SkirtBinding
     """Read the particle grid and mesh bindings of one CAT cloth record."""
     contact_frames = {}
     parent = 2
@@ -281,7 +282,7 @@ class PelvisCloth:
         header, = struct.unpack_from('<I', model, 40+4*self.obj)
         count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
         self.record_offset = pos
-        self.binding = SkirtBinding.read(section, pos, count)
+        self.binding = self.binding_type.read(section, pos, count)
         self.surface = self.surface_type.read(section, normals, model, self.stream, count) if normals else None
         self.rest_normals = ({v: struct.unpack_from('<3f', model, self.stream+32*v+12)
                               for v in self.surface.destinations} if self.surface else {})

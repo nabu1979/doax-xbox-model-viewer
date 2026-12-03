@@ -1,11 +1,45 @@
 """DOA3 pelvis cloth and normal reconstruction using the Japanese 3.1 arithmetic."""
 import math
+import struct
 
 from doa2u_hair_normals import SecondarySurface
-from fighting_cloth import PelvisCloth, add, subtract, scale
+from fighting_cloth import PelvisCloth, SkirtBinding, add, subtract, scale
 from fighting_hair import bone_transform, capsule_profile, constrain_contact, normalized, vec32
 from joints import inverse_affine
 from model_skeleton import f32
+
+
+class Disc3Binding(SkirtBinding):
+    @classmethod
+    def read(cls, section, pos, count):
+        binding = super().read(section, pos, count)
+        binding.turn_columns = None
+        if section[pos+1] == 2 and binding.offset_draw and struct.unpack_from('<I', section, pos+0x54)[0]:
+            start, = struct.unpack_from('<I', section, pos+0x40)
+            xs = [struct.unpack_from('<f', section, start+16*i)[0] for i in range(section[pos+5])]
+            binding.turn_columns = xs.index(min(xs)), xs.index(max(xs))
+        return binding
+
+    def positions(self, points):
+        if self.turn_columns is None:
+            return super().positions(points)
+        left, right = (i*self.levels for i in self.turn_columns)
+        turns = []
+        for level in range(self.levels):
+            a, b = points[left+level], points[right+level]
+            phase = int(math.atan2(b[0]-a[0], b[2]-a[2])*f32(-65536/math.tau))
+            theta = (-16384-phase)*f32(math.tau/65536)
+            turns.append((f32(math.sin(theta)), f32(math.cos(theta))))
+        positions = {}
+        cursor = 0
+        for point, groups in zip(points, self.copies, strict=True):
+            for (x, y, z), vertices in groups:
+                sn, cs = turns[cursor]
+                cursor = (cursor+1) % self.levels
+                displacement = (x*cs+z*sn, y, z*cs-x*sn)
+                current = add(point, displacement)
+                positions.update((v, current) for v in vertices)
+        return positions
 
 
 class Disc3Surface(SecondarySurface):
@@ -126,7 +160,98 @@ def constrain_ring(root, ring, width, both, edges):
             ring[j] = add(ring[j], correction)
 
 
+class Disc3ColumnLimit:
+    """Limit a column in the XY plane while the limb bends and twists along Z."""
+
+    # The Japanese 3.1 XBE builds these four points from table 0x322bf8.
+    guides = ((5, (.2, 0., 0.)), (11, (-.2, 0., 0.)),
+              (3, (0., 0., .2)), (9, (0., 0., .2)))
+
+    def __init__(self, section, pos, roots, angles):
+        axis, self.cx, self.cy, self.arc, self.inner, self.outer = struct.unpack_from('<Iffi2f', section, pos)
+        self.first, self.last = struct.unpack_from('<2B', section, pos+0x18)
+        self.twist_start, self.twist_end, self.advance = struct.unpack_from('<3f', section, pos+0x20)
+        self.flex, = struct.unpack_from('<f', section, pos+0x30)
+        if axis != 2 or any(i >= 19 and i != 255 for i in (self.first, self.last)):
+            raise ValueError('Unsupported cloth guide')
+        self.columns = [int(math.atan2(y, x)*f32(65536/math.tau)) if angle == -1 else angle+16384
+                        for (x, y, _), angle in zip(roots, angles, strict=True)]
+
+    @staticmethod
+    def signed(angle):
+        angle &= 65535
+        return angle-65536 if angle > 32768 else angle
+
+    def guide_point(self, worlds, index):
+        if index == 255:
+            return (0., 0., 0.)
+        if index < 15:
+            return worlds[index][12:15]
+        bone, offset = self.guides[index-15]
+        return bone_transform(worlds[bone], vec32(offset), True, False)
+
+    def set_frame(self, worlds, inverse, roots, bend):
+        first = self.guide_point(worlds, self.first)
+        last = self.guide_point(worlds, self.last)
+        x, _, z = bone_transform(inverse, subtract(last, first), False, False)
+        rotation = int(math.atan2(x, z)*f32(65536/math.tau))
+        reverse = 32768 if self.advance < 0. else 0
+        self.turn = self.signed(rotation-reverse)
+        angle = self.signed(self.turn-reverse)
+        tilt = math.tan(max(-10922, min(10922, angle))*f32(math.tau/65536)) * self.flex
+        self.bends = [f32(bend-tilt*x) if (angle >= 0 and x > 0.) or (angle < 0 and x < 0.) else bend
+                      for x, _, _ in roots]
+
+    @staticmethod
+    def rotate(root, vector, pivot, sn, cs):
+        x, y, z = root
+        dx, dy, dz = vector
+        return ((f32(x*cs-(z-pivot)*sn), y, f32(x*sn+(z-pivot)*cs+pivot)),
+                (f32(dx*cs-dz*sn), dy, f32(dx*sn+dz*cs)))
+
+    def constrain(self, column, root, vector, heights):
+        height = heights[column]
+        twist = 0
+        if abs(height) > self.twist_start:
+            pivot = min(abs(height), self.twist_end)
+            if self.advance < 0.:
+                pivot = -pivot
+            twist = self.turn
+            if abs(height) < self.twist_end:
+                twist = int((abs(height)-self.twist_start)/(self.twist_end-self.twist_start)*twist)
+            theta = twist*f32(math.tau/65536)
+            root, vector = self.rotate(root, vector, pivot, f32(math.sin(theta)), f32(math.cos(theta)))
+        x, y, z = vector
+        bound = height+self.advance
+        end = f32(height+z)
+        if (self.advance > 0 and end < bound) or (self.advance < 0 and end > bound):
+            z = f32(bound-end+z)
+            end = f32(bound)
+        heights[column] = end
+
+        rx, ry = root[0]+x-self.cx, f32(root[1]+y-self.cy)
+        angle = int(math.atan2(ry, rx)*f32(-65536/math.tau))
+        delta = self.signed(-self.columns[column]-angle)
+        correction = max(-self.arc, min(self.arc, delta))-delta
+        if correction:
+            theta = correction*f32(math.tau/65536)
+            sn, cs = math.sin(theta), f32(math.cos(theta))
+            rx, ry = rx*cs-ry*sn, f32(rx*sn+ry*cs)
+        radius = f32(math.sqrt(rx*rx+ry*ry))
+        clamped = max(self.inner, min(self.outer, radius))
+        if radius and clamped != radius:
+            factor = clamped/radius
+            rx, ry = rx*factor, f32(ry*factor)
+        if correction or (radius and clamped != radius):
+            x, y = f32(rx-root[0]+self.cx), f32(ry-root[1]+self.cy)
+        if twist:
+            theta = -twist*f32(math.tau/65536)
+            return self.rotate(root, (x, y, z), pivot, math.sin(theta), f32(math.cos(theta)))
+        return root, (x, y, z)
+
+
 class Disc3Skirt(PelvisCloth):
+    binding_type = Disc3Binding
     ultimate = False
     vertex_header = 16
     surface_type = Disc3Surface
@@ -143,6 +268,7 @@ class Disc3Skirt(PelvisCloth):
     axis_panels = {
         "gok03": ((17, 0, 0),),
         "gok04": ((18, 0, 0),),
+        "kte00": ((17, 4, 10), (18, 10, 26)),
         "sam00": ((6, 0, 0),),
         "sui00": ((25, 7, 19), (26, 13, 38)),
         "tin00": ((33, 0, 1), (36, 7, 14), (37, 13, 28)),
@@ -219,6 +345,14 @@ class Disc3Skirt(PelvisCloth):
         # CAT axis 2 spreads the cloth in XY and applies its axial bias along Z.
         self.radial_axis = 1 if section[pos+1] == 2 else 2
         super().__init__(model, section, pos)
+        self.column_limit = None
+        offset, = struct.unpack_from('<I', section, pos+0x54)
+        if offset and self.radial_axis == 1:
+            at, = struct.unpack_from('<I', section, pos+0x3c)
+            count = len(self.roots)
+            angles = struct.unpack_from(f'<{count}i', section, at) if at else [-1]*count
+            self.column_limit = Disc3ColumnLimit(section, offset, self.roots, angles)
+            self.world_count = max(15, self.world_count)
         project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
 
@@ -234,9 +368,10 @@ class Disc3Skirt(PelvisCloth):
         z = f32(f32(shift[2]*self.follow)+velocity[2]) + bias[2]
         a, b, c = updated[-1][i][1] if level else scale(bias, self.decay)
         dx, dy, dz = direction
-        x = f32(x + f32((a-dx)*self.bend))
-        y = f32(y + (b-dy)*self.bend)
-        z = f32(z + f32(c-dz)*self.bend)
+        bend = self.column_limit.bends[i] if self.column_limit else self.bend
+        x = f32(x + f32((a-dx)*bend))
+        y = f32(y + (b-dy)*bend)
+        z = f32(z + f32(c-dz)*bend)
         size = math.sqrt(x*x + y*y + z*z)
         if size > self.limit:
             f = self.limit/size
@@ -249,6 +384,10 @@ class Disc3Skirt(PelvisCloth):
         inverses = {b: vec32(inverse_affine(worlds[b])) for b in self.bones}
         root = [bone_transform(poses[self.parent], p, True, False) for p in self.roots]
         bias = [bone_transform(poses[self.parent], p, False, False) for p in self.bias]
+        heights = [p[2] for p in self.roots] if self.column_limit and not self.initial else None
+        if heights is not None:
+            local_parent = vec32(inverse_affine(worlds[self.parent]))
+            self.column_limit.set_frame(worlds, local_parent, self.roots, self.bend)
         updated = []
         floor = f32(.002)
         for level, width in enumerate(self.rings):
@@ -277,6 +416,13 @@ class Disc3Skirt(PelvisCloth):
                 velocities.append(velocity)
                 shifts.append(shift)
             constrain_ring(root, ring, width, self.flags & 0x10, edges)
+            if heights is not None:
+                for i in range(len(root)):
+                    local = bone_transform(local_parent, root[i], True, False)
+                    direction = bone_transform(local_parent, ring[i], False, False)
+                    local, direction = self.column_limit.constrain(i, local, direction, heights)
+                    root[i] = bone_transform(poses[self.parent], local, True, False)
+                    ring[i] = bone_transform(poses[self.parent], direction, False, False)
             if open_level and self.flags & 4 and self.point_contacts:
                 # Both endpoint calls reuse the final column's segment length in DOA3.
                 contact_length = self.lengths[-1]

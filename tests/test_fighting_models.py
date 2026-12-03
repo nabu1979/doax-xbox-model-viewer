@@ -264,6 +264,36 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertAlmostEqual(bias[2], .25, places=5)
         self.assertEqual(bias[1], -.5)
 
+    def test_disc3_cloth_guides_follow_the_limb_and_preserve_the_angular_wrap(self):
+        from doa3_cloth import Disc3ColumnLimit
+        from model_skeleton import identity
+
+        data = bytearray(52)
+        struct.pack_into('<Iffi2f', data, 0, 2, 0., 0., 8192, .02, .2)
+        struct.pack_into('<2B', data, 24, 3, 17)
+        struct.pack_into('<3f', data, 32, .2, .4, -.03)
+        limit = Disc3ColumnLimit(data, 0, [(0., 1., 0.)], [-1])
+        self.assertEqual(limit.columns, [16383])
+        worlds = [list(identity()) for _ in range(15)]
+        worlds[3][12:15] = [1., 2., 3.]
+        self.assertEqual(tuple(limit.guide_point(worlds, 3)), (1., 2., 3.))
+        self.assertAlmostEqual(limit.guide_point(worlds, 17)[2], 3.2, places=6)
+        self.assertEqual(limit.signed(32768), 32768)
+        self.assertEqual(limit.signed(32769), -32767)
+
+    def test_disc3_cloth_column_limits_reach_and_inner_radius_in_the_xy_plane(self):
+        from doa3_cloth import Disc3ColumnLimit
+
+        data = bytearray(52)
+        struct.pack_into('<Iffi2f', data, 0, 2, 0., 0., 8192, .125, .5)
+        struct.pack_into('<3f', data, 32, .25, .5, -.0625)
+        limit = Disc3ColumnLimit(data, 0, [(1., 0., 0.)], [-1])
+        heights = [0.]
+        root, direction = limit.constrain(0, (0., 0., 0.), (.03125, 0., 0.), heights)
+        self.assertEqual(root, (0., 0., 0.))
+        self.assertEqual(direction, (.125, 0., -.0625))
+        self.assertEqual(heights, [-.0625])
+
     def test_disc3_tapered_capsule_projects_points_and_cloth_edges(self):
         from doa3_cloth import project_tapered_capsule
         from fighting_hair import project_contact

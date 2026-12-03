@@ -6,14 +6,22 @@ import struct
 
 from check_doa2u_native_skirt import skirt_record
 from check_fighting_hair import Replay
-from doa3_cloth import Disc3Skirt, Disc3Surface
-from fighting_cloth import SkirtBinding
+from doa3_cloth import Disc3Binding, Disc3Skirt, Disc3Surface
 from doa3_motion import pose_matrices
 from fighting_hair import bone_transform, upper_offsets
 from joints import inverse_affine
-from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ESI
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EDX, UC_X86_REG_ESI
 from viewer_session import open_session
 from check_reference import Glb
+
+
+def guide_points(native, worlds):
+    # The pose loop at 90e8c stores the body joint centers for the current actor.
+    # 455b0 computes the four additional guide points using the retail XBE table.
+    for i, world in enumerate(worlds[:15]):
+        native.cpu.mem_write(0x5985a0+16*i, struct.pack('<4f', *world[12:16]))
+    native.cpu.reg_write(UC_X86_REG_EDX, 0)
+    native.call(0x455b0)
 
 
 class Disc3Cloth:
@@ -32,6 +40,7 @@ class Disc3Cloth:
             kind, at = struct.unpack_from('<2I', data, entry*8)
             assert kind == 2 and tuple(data[at:at+2]) in ((1, 1), (0, 2), (1, 2))
             assert data[at+2:at+5] == bytes((parent, 0, obj))
+        self.guided = data[at+1] == 2 and bool(struct.unpack_from('<I', data, at+0x54)[0])
         self.record_offset = at
         self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
         header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
@@ -53,7 +62,7 @@ class Disc3Cloth:
             for field in range(4, 24, 4):
                 relocate(normals+field)
             self.surface = Disc3Surface.read(data, normals, model, self.stream, count)
-        self.binding = SkirtBinding.read(data, at, count)
+        self.binding = Disc3Binding.read(data, at, count)
         self.shared_normals = set()
         self.directory_slot = None
         # Sibling positions must be independent. A second writer for the same
@@ -66,7 +75,7 @@ class Disc3Cloth:
                 self.directory_slot = offset // 8
             if kind != 2 or other == at or data[other+2:other+5] != data[at+2:at+5]:
                 continue
-            sibling = SkirtBinding.read(data, other, count)
+            sibling = Disc3Binding.read(data, other, count)
             assert self.binding.targets.isdisjoint(sibling.targets)
             if self.surface:
                 assert sibling.targets.isdisjoint(self.surface.sources)
@@ -92,6 +101,8 @@ class Disc3Cloth:
         for slot, world in enumerate(worlds):
             n.cpu.mem_write(n.worlds+64*slot, struct.pack('<16f', *world))
             n.cpu.mem_write(n.inverses+64*slot, struct.pack('<16f', *inverse_affine(world)))
+        if self.guided:
+            guide_points(n, worlds)
         n.writes[self.obj].clear()
         if tick == 0:
             n.cpu.reg_write(UC_X86_REG_EAX, n.records)
@@ -156,6 +167,7 @@ class SharedClothBuffer:
         n = self.native = Replay(False, session.rig, bytes(session.model), bytes(session.cat), register_hair=False)
         self.obj = prototype.obj
         self.count = len(pieces)
+        self.guided = any(piece.guided for piece in pieces)
         n.install_buffer(bytes(session.model), self.obj)
         start, end = struct.unpack_from('<II', session.cat, 8)
         data = session.cat[start:end]
@@ -183,6 +195,8 @@ class SharedClothBuffer:
         for bone, world in enumerate(worlds):
             n.cpu.mem_write(n.worlds+bone*64, struct.pack('<16f', *world))
             n.cpu.mem_write(n.inverses+bone*64, struct.pack('<16f', *inverse_affine(world)))
+        if self.guided:
+            guide_points(n, worlds)
         n.writes[self.obj].clear()
         if tick:
             n.call(0x3ec90, n.records, self.count)
