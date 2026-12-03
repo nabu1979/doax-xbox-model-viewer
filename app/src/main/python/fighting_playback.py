@@ -57,8 +57,8 @@ class FightingSkin:
             self.offsets = self.prepared[0]
         else:
             self.draws = rigid_draws(session.cat)
-            if session.select == 5 and session.stem.lower() in SkirtContact.stems:
-                self.skirt = SkirtContact(session.model, session.cat, self.draws, read_object)
+            self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,
+                                                 session.select, session.stem)
             if self.hair:
                 self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))

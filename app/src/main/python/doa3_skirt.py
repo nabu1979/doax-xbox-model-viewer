@@ -10,7 +10,15 @@ from playback import mirror
 class SkirtContact:
     stems = {'kas06', 'kas07', 'kas08', 'kas11', 'kas12', 'kas13', 'kas14', 'kas15', 'kas16'}
 
-    def __init__(self, model, cat, draws, read_mesh):
+    @classmethod
+    def for_costume(cls, model, cat, draws, read_mesh, select, stem):
+        if select == 5 and stem.lower() in cls.stems:
+            return cls(model, cat, draws, read_mesh)
+        if select == 14 and stem.lower() == 'kor09':
+            return cls(model, cat, draws, read_mesh, expected_object=3)
+        return None
+
+    def __init__(self, model, cat, draws, read_mesh, *, expected_object=6):
         start, end = struct.unpack_from('<2I', cat, 8)
         data = memoryview(cat)[start:end]
         for at in range(0, len(data)-7, 8):
@@ -22,7 +30,7 @@ class SkirtContact:
         else:
             raise ValueError('Unterminated cloth directory')
         mode, space, self.parent, separate, self.obj, columns, levels, flags = struct.unpack_from('<8B', data, offset)
-        if (mode, space, self.parent, separate, self.obj, columns, flags) != (0,1,2,0,6,16,255) or levels not in (5,6):
+        if (mode, space, self.parent, separate, self.obj, columns, flags) != (0,1,2,0,expected_object,16,255) or levels not in (5,6):
             raise ValueError('Unexpected skirt layout')
         _, dest, contacts = struct.unpack_from('<3I', data, offset+64)
         legs = []
