@@ -73,7 +73,7 @@ class SecondarySurface:
     @classmethod
     def read(cls, data, at, model, stream, vertex_count):
         count, sources, constants, strips, front, back = struct.unpack_from('<6I', data, at)
-        if not 0 < count <= 256:
+        if not sources or not 0 < count <= (len(data) - sources) // 4:
             raise ValueError('Unsupported secondary normal source table')
         offsets = struct.unpack_from(f'<{count}I', data, sources)
         if any(offset % 32 or offset//32 >= vertex_count for offset in offsets):

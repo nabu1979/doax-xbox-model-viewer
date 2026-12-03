@@ -186,7 +186,16 @@ def limit_floor(direction, anchor_y, length, floor):
 
 class Disc2Skirt:
     """Simulate a ring at a time, from waistband to hem, in retail evaluation order."""
-    stems = {'kas04', 'kas11', 'kas12', 'kas31', 'aya09', 'kor03', 'lei09'}
+    stems = {
+        'aya03', 'aya04', 'aya06', 'aya09',
+        'bas05',
+        'kas04', 'kas05', 'kas11', 'kas12', 'kas15', 'kas24', 'kas25', 'kas31',
+        'kas35', 'kas44', 'kas45', 'kas51', 'kas52', 'kas55', 'kas64', 'kas65',
+        'kas71', 'kas72', 'kas75',
+        'kor03', 'kor07', 'kor14', 'kor15',
+        'lei09', 'lei15', 'lei29', 'lei35',
+        'tin06',
+    }
     parent = 2
 
     @classmethod
