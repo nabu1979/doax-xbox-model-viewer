@@ -1,6 +1,7 @@
 """Run with blender -b -P tools/check_doa3_skirt.py -- path/to/DOA3.iso."""
 from pathlib import Path
 import sys
+import struct
 
 from mathutils.bvhtree import BVHTree
 
@@ -19,7 +20,7 @@ def triangles(mesh):
     return [indices[i:i+3] for _, indices in mesh.subsets for i in range(0, len(indices), 3)]
 
 
-def check(iso, costume, slots=None, character="kasumi"):
+def check(iso, costume, slots=None, character="kasumi", *, native_cloth=False):
     with iso.open('rb') as disc:
         session = open_session(disc.fileno(), character, -1, costume, character)
     assert session.edition == 'DOA3 Japan 3.1'
@@ -52,6 +53,11 @@ def check(iso, costume, slots=None, character="kasumi"):
     for slot in session.clips if slots is None else slots:
         clip = session.clips[slot]
         before = after = 0
+        original_cloth = None
+        if native_cloth:
+            from check_doa3_native_skirt import Disc3Cloth
+            original_cloth = Disc3Cloth(session, parent=cloth.parent, obj=cloth.obj)
+            native_pairs = native_frames = 0
         for tick in range(clip.count):
             worlds = pose_matrices(session.rig, offsets, clip.sample(tick))
             thighs = [BVHTree.FromPolygons([xyz(worlds[b], p, True) for p in pts], ts, all_triangles=True)
@@ -66,8 +72,16 @@ def check(iso, costume, slots=None, character="kasumi"):
                 return sum(len(tree.overlap(leg)) for leg in thighs)
             before += intersections(original)
             after += intersections(corrected)
+            if original_cloth:
+                raw = original_cloth.step(tick, worlds)
+                pairs = intersections(list(struct.iter_unpack('<3f20x', raw)))
+                native_pairs += pairs
+                native_frames += bool(pairs)
         print(session.stem, slot, clip.count, 'frames, intersecting face pairs before / after', before, after, flush=True)
         assert after == 0
+        if original_cloth:
+            print(session.stem, slot, 'retail cloth intersecting face pairs', native_pairs,
+                  'affected frames', native_frames, flush=True)
 
 
 if __name__ == '__main__':
@@ -77,7 +91,9 @@ if __name__ == '__main__':
     parser.add_argument('--character', choices=('kasumi','hitomi'), default='kasumi')
     parser.add_argument('--costumes', nargs='+', type=int)
     parser.add_argument('--motions', nargs='+', type=int)
+    parser.add_argument('--native-cloth', action='store_true',
+                        help='Also measure original Xbox cloth vertices on the same thighs (requires Unicorn)')
     args = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
     defaults = [9] if args.character == 'hitomi' else sorted(int(s[3:]) for s in SkirtContact.stems)
     for costume in args.costumes or defaults:
-        check(args.disc, costume, args.motions, args.character)
+        check(args.disc, costume, args.motions, args.character, native_cloth=args.native_cloth)
