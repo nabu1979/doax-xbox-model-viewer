@@ -8,16 +8,16 @@ from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
 from model_format import DiffuseMaterial, Mesh, ReflectionTexture
 from disc import Disc
-from fighting_hair import sample_hair
+from fighting_hair import read_head_strands, sample_hair
 from rig import Rig
 from doa3_motion import opening_motion, pose_matrices, read_clip
 from doa3_neck import (neck_record, neutral_neck, joint_records, bind_matrices, bend_joint,
                        copy_joint_seams, normalize_companion)
-from joints import inverse_affine
+from joints import inverse_affine, xyz
 from model_skeleton import multiply
 
 
-KASUMI_BODY_COSTUMES = {0, 1, 6, 11, 12, 14, 15}
+KASUMI_BODY_COSTUMES = {0, 1, 3, 5, 6, 8, 11, 12, 14, 15}
 
 
 def strip_faces(strip, positions, normals):
@@ -314,7 +314,10 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     parts = rigid_draws(companion)
     if hair_objects is None:
         hair_objects = {parts[1][1]: hair_positions}
+    draw_offsets = {}
     if select == 5:
+        draw_offsets = {s.head: s.root for s in read_head_strands(model, companion, False) if s.separate_draw}
+        parts.extend((1, obj) for obj in draw_offsets)
         parts.extend(hair_layer_draws(companion))
     seam_sources = {}
     records = joint_records(companion, seam_sources=seam_sources)
@@ -337,8 +340,13 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=hair_objects.get(ordinal))
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
-        node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(worlds[slot])]
-        nodes[slot] = node
+        world = worlds[slot]
+        if ordinal in draw_offsets:
+            world = list(world)
+            world[12:15] = xyz(world, draw_offsets[ordinal], True)
+        node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(world)]
+        if ordinal not in draw_offsets:
+            nodes[slot] = node
     for (a, b), (ordinal, values, targets) in records.items():
         relative = multiply(worlds[b], inverse_affine(worlds[a]))
         mesh = read_object(model, ordinal, base_color_only=True)

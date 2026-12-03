@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 from check_fighting_hair import Replay, kasumi_assets, upper_offsets, upper_pose
-from fighting_hair import project_contact
+from fighting_hair import doa3_hair_worlds, project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESP
 
@@ -38,6 +38,8 @@ def sample_volume(kind, args):
         return (args[1], (args[4]+args[5])/2, args[2]), (args[3], args[3]+(args[5]-args[4])/2, args[3])
     if kind == 2 and args[0] == 0.:
         return ((args[4]+args[5])/2, args[2], args[1]), (args[3]+(args[5]-args[4])/2, args[3], args[3])
+    if kind == 2 and args[0] == 2.:
+        return (args[1], args[2], (args[4]+args[5])/2), (args[3], args[3], args[3]+(args[5]-args[4])/2)
     if kind == 3:
         return args[:3], (args[3],)*3
     if kind == 4:
@@ -110,15 +112,20 @@ def main(iso, motion, costume=None):
     print(edition, 'isolated samples and max component error by contact type', sample_grid(reference, cat), flush=True)
     portable = Replay(ultimate, rig, model, cat)
     substitute_contacts(portable)
-    offsets = upper_offsets(ultimate, rig)
-    if max(reference.pose_bones) > 1:
+    world_count = max(reference.pose_bones)+1
+    offsets = upper_offsets(ultimate, rig, 17 if not ultimate and world_count > 2 else 2)
+    if ultimate and world_count > 2:
         from doa2u_pose import pose_matrices, prepare
         prepared = prepare(rig, session.select)
     worst = 0.
     for frame in range(clip.count):
         pose = clip.sample(frame)
-        worlds = (pose_matrices(prepared, pose) if max(reference.pose_bones) > 1
-                  else upper_pose(ultimate, offsets, pose))
+        if not ultimate:
+            worlds = doa3_hair_worlds(rig, offsets, pose, world_count)
+        elif world_count > 2:
+            worlds = pose_matrices(prepared, pose)
+        else:
+            worlds = upper_pose(True, offsets, pose)
         a, b = reference.frame(frame, worlds), portable.frame(frame, worlds)
         for oid in a:
             worst = max(worst, *(math.dist(p, q) for p,q in zip(a[oid], b[oid], strict=True)))

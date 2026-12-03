@@ -47,8 +47,10 @@ def project_contact(kind, args, point, *, ultimate):
         if args[0] == 1.:
             center = [args[1], max(args[4], min(args[5], point[1])), args[2]]
         elif ultimate and args[0] == 0.:
-            # Disc 2's X-axis capsule stores its fixed coordinates in Z, Y order.
+            # The X-axis capsule stores its fixed coordinates in Z, Y order.
             center = [max(args[4], min(args[5], point[0])), args[2], args[1]]
+        elif not ultimate and args[0] == 2.:
+            center = [args[1], args[2], max(args[4], min(args[5], point[2]))]
         else:
             raise ValueError('Unsupported hair capsule axis')
         radius = args[3]
@@ -73,8 +75,9 @@ def project_contact(kind, args, point, *, ultimate):
             return point, False
         scale = f32(f32(radius-distance)/distance) if distance else 1.
         return tuple(f32(v+f32(d*scale)) for v,d in zip(point,delta)), True
-    # The DOA3 x87 handlers keep Z in ST and spill X, Y and the length to float32.
-    delta[0], delta[1] = f32(delta[0]), f32(delta[1])
+    # The x87 handler keeps its second fixed coordinate on the FPU stack.
+    retained = 1 if kind == 2 and args[0] == 2. else 2
+    delta = [value if axis == retained else f32(value) for axis, value in enumerate(delta)]
     distance = f32(math.hypot(*delta))
     if distance >= radius:
         return point, False
@@ -124,6 +127,7 @@ class Strand:
     contacts: list
     head: int
     copies: dict
+    separate_draw: bool = False
 
 
 def read_head_strands(model, cat, ultimate):
@@ -144,7 +148,7 @@ def read_head_strands(model, cat, ultimate):
         shapes = []
         while data[contact+1] != 255:
             bone, typ, *args = struct.unpack_from('<BBxx6f', data, contact)
-            if bone not in ((0, 1, 2, 8, 14) if ultimate else (0, 1)) or typ not in ((1,2,3,4) if ultimate else (1,2)):
+            if bone not in ((0, 1, 2, 8, 14) if ultimate else (0, 1, 14)) or typ not in ((1,2,3,4) if ultimate else (1,2)):
                 raise ValueError('Unsupported head-chain contact')
             shapes.append((bone, typ, args))
             contact += 28
@@ -154,16 +158,16 @@ def read_head_strands(model, cat, ultimate):
         copies = {}
         for block in (p+76, sibling):
             if not block:
-                if ultimate:
-                    continue
-                raise ValueError('Missing secondary hair target')
+                continue
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
-            if (selector != 0xfffe or oid >= struct.unpack_from('<I', model, 24)[0] or oid in copies
-                    or (not ultimate and block == p+76 and oid != 5)):
+            direct = not ultimate and selector == 0xffff and block == p+76 and not sibling
+            if ((selector != 0xfffe and not direct) or oid >= struct.unpack_from('<I', model, 24)[0]
+                    or oid in copies or (not ultimate and block == p+76 and not direct and oid != 5)):
                 raise ValueError('Unexpected hair mesh selector')
             if block == p+76:
                 head = oid
+                separate_draw = direct
             obj, = struct.unpack_from('<I', model, 40+4*oid)
             if model[obj:obj+8] != b'OBJ\0\0\0\0\0':
                 raise ValueError('Expected a rigid hair mesh')
@@ -172,7 +176,7 @@ def read_head_strands(model, cat, ultimate):
                 raise ValueError('Invalid hair vertex stream')
             copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
-        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies)
+        yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw)
     raise ValueError('Missing end of secondary directory')
 
 
@@ -312,11 +316,12 @@ class KasumiHair:
     def __init__(self, model, cat, *, ultimate):
         self.ultimate = ultimate
         self.strands = list(read_head_strands(model, cat, ultimate))
-        if len(self.strands) not in ((1, 6, 8, 13) if ultimate else (9, 16)):
+        if len(self.strands) not in ((1, 6, 8, 13) if ultimate else (9, 11, 16)):
             raise ValueError('Unsupported Kasumi head chain count')
         self.head = self.strands[0].head
-        if any(strand.head != self.head for strand in self.strands):
+        if any(strand.head != self.head for strand in self.strands if not strand.separate_draw):
             raise ValueError('Inconsistent primary hair target')
+        self.draw_offsets = {strand.head: strand.root for strand in self.strands if strand.separate_draw}
         self.targets = {oid for strand in self.strands for oid in strand.copies}
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
         self.world_count = 1 + max(contact_bones | {1})
@@ -332,16 +337,17 @@ class KasumiHair:
             return
         positions = {oid: {} for oid in self.targets}
         for strand, links in zip(self.strands, self.links):
-            for i, matrix in enumerate(vertex_frames(strand.root, links, inverses[1], self.ultimate)):
+            origin = (0., 0., 0.) if strand.separate_draw else strand.root
+            for i, matrix in enumerate(vertex_frames(origin, links, inverses[1], self.ultimate)):
                 for oid, rings in strand.copies.items():
                     for vertex, point in rings[i].items():
                         positions[oid][vertex] = bone_transform(matrix, point, True, self.ultimate)
         return positions
 
 
-def upper_offsets(ultimate, rig):
+def upper_offsets(ultimate, rig, count=2):
     table = rig.word(rig.pos((0x6978e0 if ultimate else 0x2dc578) + 5*4))
-    return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in (0, 1)]
+    return [struct.unpack_from('<3f', rig.data, rig.pos(table+16*b)) for b in range(count)]
 
 
 def upper_pose(ultimate, offsets, pose):
@@ -360,6 +366,13 @@ def upper_pose(ultimate, offsets, pose):
     return chest, head
 
 
+def doa3_hair_worlds(rig, offsets, pose, world_count):
+    if world_count <= 2:
+        return upper_pose(False, offsets, pose)
+    from doa3_motion import pose_matrices
+    return pose_matrices(rig, offsets, pose)
+
+
 def sample_hair(model, cat, rig, clip, tick, *, ultimate, all_objects=False):
     """Replay through tick and return the primary head or every target object in glTF space."""
     if not 0 <= tick < clip.count:
@@ -369,10 +382,10 @@ def sample_hair(model, cat, rig, clip, tick, *, ultimate, all_objects=False):
         from doa2u_pose import hair_worlds, prepare
         prepared = prepare(rig, 5)
     else:
-        offsets = upper_offsets(False, rig)
+        offsets = upper_offsets(False, rig, 17 if actor.world_count > 2 else 2)
     for frame in range(tick+1):
         pose = clip.sample(frame)
-        worlds = hair_worlds(prepared, pose, actor.world_count) if ultimate else upper_pose(False, offsets, pose)
+        worlds = hair_worlds(prepared, pose, actor.world_count) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
         positions = actor.step(worlds, emit_vertices=frame == tick)
     reflected = {oid: {vertex: (x, y, -z) for vertex, (x,y,z) in rows.items()}
                  for oid, rows in positions.items() if all_objects or oid == actor.head}

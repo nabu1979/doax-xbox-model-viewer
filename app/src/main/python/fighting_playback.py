@@ -7,7 +7,7 @@ from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
 from doa3_object import hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
-from fighting_hair import KasumiHair, upper_pose
+from fighting_hair import KasumiHair, doa3_hair_worlds
 from joints import blended, frames, inverse_affine, xyz
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_skeleton import identity, multiply
@@ -54,6 +54,7 @@ class FightingSkin:
         else:
             self.draws = rigid_draws(session.cat)
             if self.hair:
+                self.draws.extend((1, obj) for obj in self.hair.draw_offsets)
                 self.draws.extend(hair_layer_draws(session.cat))
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
@@ -88,7 +89,9 @@ class FightingSkin:
                 weights = mesh.weights
             else:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
-                influences = [(self.bone('world', bone), 0, 0, 0)] * count
+                rigid = (self.bone('hair_anchor', obj) if self.hair and obj in self.hair.draw_offsets
+                         else self.bone('world', bone))
+                influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
                 if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
                     if bone != 1:
@@ -173,7 +176,7 @@ class FightingSkin:
                 for i in range(self.hair_tick+1, tick):
                     motion = clip.sample(i)
                     upper = (hair_worlds(self.prepared, motion, self.hair.world_count) if self.session.ultimate
-                             else upper_pose(False, self.offsets[:2], motion))
+                             else doa3_hair_worlds(self.session.rig, self.offsets, motion, self.hair.world_count))
                     self.hair.step(upper, emit_vertices=False)
                 points = self.hair.step(worlds)
                 self.hair_slot, self.hair_tick = slot, tick
@@ -196,9 +199,12 @@ class FightingSkin:
                     axes[a,b] = frames(relative, self.joint_axes[a,b])
                 matrix = multiply(blended(axes[a,b],step), worlds[a])
             else:
-                if kind == 'hair':
+                if kind in ('hair', 'hair_anchor'):
                     matrix = worlds[1].copy()
-                    matrix[12:15] = xyz(worlds[1], points[a][rest[0]], True)
+                    origin = self.hair.draw_offsets.get(a, (0., 0., 0.))
+                    if kind == 'hair':
+                        origin = tuple(p+v for p,v in zip(origin, points[a][rest[0]]))
+                    matrix[12:15] = xyz(worlds[1], origin, True)
                 else:
                     b, p = rest
                     matrix = worlds[a].copy()

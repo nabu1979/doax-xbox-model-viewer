@@ -9,7 +9,8 @@ from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC
 
 from check_fighting_hair import Replay
 from check_reference import Glb
-from fighting_hair import upper_offsets, upper_pose
+from doa3_motion import pose_matrices
+from fighting_hair import upper_offsets
 from playback import gl_matrix, mirror
 from viewer_session import open_session
 
@@ -17,9 +18,9 @@ from viewer_session import open_session
 def check(session, slot, tick, glb):
     assert not session.ultimate and session.fighter == 'kasumi'
     native = Replay(False, session.rig, session.model, session.cat)
-    offsets = upper_offsets(False, session.rig)
+    offsets = upper_offsets(False, session.rig, 17)
     for frame in range(tick+1):
-        native.frame(frame, upper_pose(False, offsets, session.clips[slot].sample(frame)))
+        native.frame(frame, pose_matrices(session.rig, offsets, session.clips[slot].sample(frame)))
     cpu = native.cpu
     observed = []
     def collect(machine, addr, size, user):
@@ -33,7 +34,7 @@ def check(session, slot, tick, glb):
     start, end = struct.unpack_from('<2I', session.cat, 8)
     section = session.cat[start:end]
     record, state = 0x1100000, 0x1101000
-    checked = set()
+    submitted = dict(native.direct_matrices)
     for at in range(0, len(section)-7, 8):
         kind, off = struct.unpack_from('<2I', section, at)
         if kind == 255:
@@ -43,7 +44,7 @@ def check(session, slot, tick, glb):
         oid, mode, bone = struct.unpack_from('<HBB', section, off)
         if bone != 1 or mode != 2:
             continue
-        assert oid in native.buffers and oid not in checked
+        assert oid in native.buffers and oid not in submitted
         cpu.mem_write(record, section[off:off+28])
         cpu.reg_write(UC_X86_REG_ECX, record)
         cpu.reg_write(UC_X86_REG_EDX, state)
@@ -56,17 +57,20 @@ def check(session, slot, tick, glb):
             assert len(observed) == int(view == 0)
         (pointer, world), = observed
         assert pointer == native.read(native.objects+4*oid)
+        submitted[oid] = world
+    assert submitted.keys() == native.targets.keys() - {native.head}
+    for oid, world in submitted.items():
         node, = (n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{oid}')
         assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(world), strict=True)) < 1e-5
         prim = glb.doc['meshes'][node['mesh']]['primitives'][0]
-        acc = glb.doc['accessors'][prim['attributes']['POSITION']]
-        actual = struct.iter_unpack('<3f', glb.view(acc['bufferView']))
         count = native.vertex_counts[oid]
-        original = struct.iter_unpack('<3f20x', cpu.mem_read(native.buffers[oid], 32*count))
-        assert max(math.dist(mirror(p), q) for p,q in zip(original, actual, strict=True)) < 1e-5
-        checked.add(oid)
-    assert checked == native.targets.keys() - {native.head}
-    return checked
+        buffer = cpu.mem_read(native.buffers[oid], 32*count)
+        for attribute, layout in (('POSITION', '<3f20x'), ('NORMAL', '<12x3f8x')):
+            acc = glb.doc['accessors'][prim['attributes'][attribute]]
+            actual = struct.iter_unpack('<3f', glb.view(acc['bufferView']))
+            original = struct.iter_unpack(layout, buffer)
+            assert max(math.dist(mirror(p), q) for p,q in zip(original, actual, strict=True)) < 1e-5
+    return set(submitted)
 
 
 if __name__ == '__main__':

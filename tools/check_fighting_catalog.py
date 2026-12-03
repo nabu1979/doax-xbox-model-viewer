@@ -51,17 +51,22 @@ def check_ultimate_pairs(iso, rig):
     assert pairs == 248, pairs
 
 
-def check_ultimate_hair(session):
+def check_hair(session):
     from check_fighting_hair import Replay, compare_frame
-    from fighting_hair import KasumiHair
-    from doa2u_pose import pose_matrices, prepare
+    from fighting_hair import KasumiHair, upper_offsets
+    from doa2u_pose import pose_matrices as ultimate_pose, prepare
+    from doa3_motion import pose_matrices as doa3_pose
 
-    prepared = prepare(session.rig, session.select)
+    if session.ultimate:
+        prepared = prepare(session.rig, session.select)
+    else:
+        offsets = upper_offsets(False, session.rig, 17)
     for clip in session.clips.values():
-        original = Replay(True, session.rig, bytes(session.model), bytes(session.cat))
-        hair = KasumiHair(session.model, session.cat, ultimate=True)
+        original = Replay(session.ultimate, session.rig, bytes(session.model), bytes(session.cat))
+        hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate)
         for tick in range(clip.count):
-            worlds = pose_matrices(prepared, clip.sample(tick))
+            motion = clip.sample(tick)
+            worlds = ultimate_pose(prepared, motion) if session.ultimate else doa3_pose(session.rig, offsets, motion)
             compare_frame(original, hair, original.frame(tick, worlds), hair.step(worlds))
 
 
@@ -70,8 +75,8 @@ def check_sampled_poses(session, iso, fighter, outfit, live, path):
     from check_doa3_costume_seams import check as check_doa3_body
     from check_doa3_hair_layers import check as check_doa3_layers
 
-    if session.ultimate and session.has_hair:
-        check_ultimate_hair(session)
+    if session.has_hair:
+        check_hair(session)
     for slot, clip in session.clips.items():
         for tick in (clip.count-1, 0, clip.count//2):
             pose = session.frame(slot, tick)

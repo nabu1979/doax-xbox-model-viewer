@@ -58,6 +58,7 @@ class Replay:
         self.write(self.game.inverses, self.inverses)
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
+        self.direct_matrices = {}
         self.vertex_counts = {}
         self.pose_bones = {0, 1}
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
@@ -69,6 +70,12 @@ class Replay:
         assert len(data) <= self.records-self.section
         cpu.mem_write(self.section, data)
         self.chains = []
+        if not ultimate:
+            def capture_draw(machine, address, size, user):
+                obj = (machine.reg_read(UC_X86_REG_EAX)-0x1b00000)//256
+                self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xa49220,64))
+            cpu.mem_write(0x17d900, b'\xc3')
+            cpu.hook_add(UC_HOOK_CODE, capture_draw, begin=0x17d900, end=0x17d900)
         for at in range(0, len(data), 8):
             kind, src = struct.unpack_from('<2I', data, at)
             if kind == 255:
@@ -97,7 +104,7 @@ class Replay:
         obj, = struct.unpack_from('<I', model, 40+4*oid)
         count, start = struct.unpack_from('<2I', model, obj+(32 if self.ultimate else 16))
         assert 0 < count*32 <= 0x40000 and start+32*count <= len(model)
-        actor_obj, buffer = 0x1b00000+256*oid, 0x1900000+0x40000*len(self.buffers)
+        actor_obj, buffer = 0x1b00000+256*oid, 0x1580000+0x40000*len(self.buffers)
         self.write(self.objects+4*oid, actor_obj)
         self.write(actor_obj+(36 if self.ultimate else 20), buffer)
         self.cpu.mem_write(buffer, model[start:start+32*count])
@@ -131,13 +138,13 @@ class Replay:
                 continue
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
-            assert selector == 0xfffe
-            if block == src+0x4c:
+            assert selector == 0xfffe or (not self.ultimate and selector == 0xffff and not sibling)
+            if block == src+0x4c and selector == 0xfffe:
                 if index:
                     assert oid == self.head
                 self.head = oid
             if oid not in self.buffers:
-                assert 0x1900000 + 0x40000*(len(self.buffers)+1) <= self.worlds
+                assert 0x1580000 + 0x40000*(len(self.buffers)+1) <= self.worlds
                 self.install_buffer(model, oid)
             self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
         secondary_fields = range(sibling, sibling+20, 4) if sibling else ()
@@ -174,6 +181,7 @@ class Replay:
             matrix = worlds[bone]
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
             self.cpu.mem_write(self.inverses+64*bone, struct.pack('<16f', *inverse_affine(matrix)))
+        self.direct_matrices.clear()
         for writes in self.writes.values():
             writes.clear()
         if tick == 0:
