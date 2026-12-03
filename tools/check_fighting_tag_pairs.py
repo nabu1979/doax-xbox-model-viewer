@@ -11,7 +11,7 @@ from disc import Disc
 from doa3_motion import FighterMotions
 from fighting_costumes import catalog_from_iso
 from unicorn import UC_HOOK_CODE
-from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EIP,
+from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP,
                                UC_X86_REG_ESI, UC_X86_REG_ESP)
 from viewer_session import action_bank, open_session
 
@@ -36,9 +36,12 @@ def dispatch_rows(rig, actor, ultimate):
 
 
 class PairDispatch:
+    action_bank_base = 0x1400000
+
     def __init__(self, rig, ultimate):
         self.ultimate = ultimate
         self.native = n = Replay(ultimate, rig, b'', b'', register_hair=False)
+        self.loaded_bank = None
         self.events = []
         self.partner_position = None
         actor, partner = (0x10cce0, 0xf1a00) if ultimate else (0xade30, 0x9bf60)
@@ -53,7 +56,7 @@ class PairDispatch:
         # The remaining calls prepare skeleton resources and stage effects.
         init = 0xf12c0 if ultimate else 0x9c4d0
         resources = (0xf08e0, 0xef0d0) if ultimate else (0x9e3e0, 0x4f520)
-        for address in (actor, init, *resources):
+        for address in (actor, *resources):
             n.cpu.mem_write(address, b'\xc3')
         for address, capture in ((actor, self.actor_event), (partner, self.partner_event),
                                  (init, self.partner_setup)):
@@ -82,14 +85,67 @@ class PairDispatch:
         heading, = struct.unpack('<H', cpu.mem_read(record+yaw, 2))
         self.setup = side, character, model_slot, location, heading, tuple(cpu.mem_read(record+flip, 2))
 
+        # Resource 0x15 supplies the actual action-pointer directory to the partner initializer.
+        # Only the selected entry needs relocation for this opening instruction.
+        n = self.native
+        action = n.read(sp+8) if self.ultimate else cpu.reg_read(UC_X86_REG_EAX)
+        mode = n.read(sp+(12 if self.ultimate else 4))
+        assert mode == 0 and action < 0x400
+        directory, = struct.unpack_from('<I', self.loaded_bank, 0x54)
+        table_entry = directory + 4*action
+        offset, = struct.unpack_from('<I', self.loaded_bank, table_entry)
+        assert offset+2 <= len(self.loaded_bank)
+        script = self.action_bank_base + offset
+        n.write(self.action_bank_base+table_entry, script)
+        slot = cpu.mem_read(record+9, 1)[0]
+        assert slot == model_slot
+        if self.ultimate:
+            n.write(0x8a3cf8 + 4*(slot*33+0x15), self.action_bank_base+directory)
+        else:
+            n.write(n.read(0x5a0cf4+28*slot)+0x54, self.action_bank_base+directory)
+        self.partner_record = record, script
+
+    def partner_opening(self, record, script):
+        """Run the partner's own interpreter up to its call selecting a MOT and start frame."""
+        n = self.native
+        if self.ultimate:
+            cursor, update, chosen = 0x70, 0xefd00, 0xee550
+        else:
+            cursor, update, chosen = 0x6c, 0x9c640, 0x9cea0
+        assert n.read(record+cursor) == script
+        n.write(n.stack, n.stop, record)
+        n.cpu.reg_write(UC_X86_REG_ESP, n.stack)
+        if not self.ultimate:
+            n.cpu.reg_write(UC_X86_REG_EBX, record)
+        def capture(cpu, address, size, data):
+            cpu.emu_stop()
+
+        hook = n.cpu.hook_add(UC_HOOK_CODE, capture, begin=chosen, end=chosen)
+        try:
+            n.cpu.emu_start(update, n.stop, count=10000)
+        finally:
+            n.cpu.hook_del(hook)
+        assert n.cpu.reg_read(UC_X86_REG_EIP) == chosen
+        sp = n.cpu.reg_read(UC_X86_REG_ESP)
+        if self.ultimate:
+            assert n.read(sp+4) == record
+            return n.read(sp+8), n.read(sp+12)
+        assert n.cpu.reg_read(UC_X86_REG_EAX) == record
+        return n.cpu.reg_read(UC_X86_REG_EDX), n.read(sp+4)
+
     def check_roles(self, entry, actor, partner, actor_row, partner_row, partner_bank, *, placement=None):
         n = self.native
+        if self.loaded_bank is not partner_bank:
+            assert self.action_bank_base+len(partner_bank) <= 0x1800000
+            n.cpu.mem_write(self.action_bank_base, partner_bank)
+            self.loaded_bank = partner_bank
+        starts = []
         base, = struct.unpack_from('<I', partner_bank)
         partner_action, = struct.unpack_from('<H', partner_bank, base + 8*partner_row)
         for side in (0, 1):
             self.events.clear()
             self.partner_position = None
-            self.setup = None
+            self.setup = self.partner_record = None
             if placement is not None:
                 yaw, mirrored, lateral, forward = placement
                 actor_base = 0x87ae30 + 0x94*side if self.ultimate else 0x59cf58 + 0x68*side
@@ -122,6 +178,12 @@ class PairDispatch:
                 expected = (1.25 + math.cos(angle)*forward + math.cos(across)*lateral, 0.,
                             -2.375 - math.sin(angle)*forward - math.sin(across)*lateral)
                 assert math.dist(self.partner_position, expected) < 1e-6, (self.partner_position, expected)
+            else:
+                # The two dispatches can reuse one partner work area. Sample before the next side runs.
+                starts.append(self.partner_opening(*self.partner_record))
+        if starts:
+            assert len(starts) == 2 and starts[0] == starts[1]
+            self.partner_start = starts[0]
         return partner_action
 
     def opening(self, bank, action):
@@ -178,7 +240,8 @@ def audit(iso):
             action, = struct.unpack_from('<H', bank, base + 8*local)
             other = dispatch.check_roles(entry, actor, partner, local, remote, banks[partner])
             slot, start = dispatch.opening(bank, action)
-            opposite, other_start = dispatch.opening(banks[partner], other)
+            opposite, other_start = dispatch.partner_start
+            assert (opposite, other_start) == dispatch.opening(banks[partner], other)
             if start == other_start == 1 and slot in tags[actor].get(partner, ()) and opposite in tags[partner].get(actor, ()):
                 verified[actor, partner, slot].add(opposite)
                 for angle, mirrored in ((0, 0), (0, 1), (16384, 0), (16384, 1), (8192, 0), (24576, 1)):
