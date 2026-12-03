@@ -14,18 +14,19 @@ from joints import inverse_affine
 from viewer_session import open_session
 
 
-def skirt_record(section):
+def skirt_record(section, parent=2, obj=None):
     candidates = []
     for offset in range(0, len(section) - 7, 8):
         kind, pos = struct.unpack_from('<II', section, offset)
         if kind == 255:
             break
-        if kind == 2 and section[pos:pos + 4] == bytes((0, 1, 2, 0)):
+        if (kind == 2 and section[pos:pos + 4] == bytes((0, 1, parent, 0))
+                and (obj is None or section[pos+4] == obj)):
             candidates.append(pos)
     else:
         raise ValueError('Unterminated secondary directory')
     if len(candidates) != 1:
-        raise ValueError('Expected one closed skirt attached to the pelvis')
+        raise ValueError(f'Expected one closed cloth record for bone {parent} and object {obj}')
     return candidates[0]
 
 
@@ -33,7 +34,7 @@ class Disc2Cloth:
     """Use slot zero of the game's secondary-update context, on a flat floor."""
     worlds, inverses = 0x875c20, 0x87afa0
 
-    def __init__(self, session, *, check_normals=False, check_particles=False):
+    def __init__(self, session, *, check_normals=False, check_particles=False, parent=2, obj=None):
         model, cat = bytes(session.model), bytes(session.cat)
         self.actor = NativeActor(session.rig, model, cat, session.select, hair=False)
         n = self.actor.native
@@ -42,7 +43,8 @@ class Disc2Cloth:
         start, end = struct.unpack_from('<II', cat, 8)
         section = cat[start:end]
         assert len(section) <= n.records - n.section
-        pos = skirt_record(section)
+        pos = skirt_record(section, parent, obj)
+        self.parent = parent
         self.obj = section[pos+4]
         self.check_particles = check_particles
         self.position_samples = 0
@@ -61,6 +63,7 @@ class Disc2Cloth:
         for field in range(0x34, 0x5c, 4):
             relocate(pos + field)
         relations, = struct.unpack_from('<I', section, pos + 0x4c)
+        self.has_relations = bool(relations)
         self.surface = None
         self.normal_samples = 0
         self.max_normal_error = 0.
@@ -78,10 +81,10 @@ class Disc2Cloth:
         self.targets = self.binding.targets
         contact, = struct.unpack_from('<I', section, pos + 0x48)
         self.contact_bones = set()
-        while section[contact + 1] != 255:
+        while contact and section[contact + 1] != 255:
             self.contact_bones.add(section[contact])
             contact += 28
-        self.bases = {2} | {b for b in self.contact_bones if b < 128}
+        self.bases = {parent} | {b for b in self.contact_bones if b < 128}
         cursor = 0x1a00000
         n.write(cursor, n.states)
         n.call(0x4cad0, n.records, n.section + pos, cursor)
@@ -91,7 +94,7 @@ class Disc2Cloth:
         n = self.actor.native
         state = n.read(n.records + 0x48)
         particles = n.read(state + 0x14)
-        inverse = struct.unpack('<16f', n.cpu.mem_read(self.inverses + 64*2, 64))
+        inverse = struct.unpack('<16f', n.cpu.mem_read(self.inverses + 64*self.parent, 64))
         points = []
         for i in range(len(self.binding.copies)):
             column, level = divmod(i, self.binding.levels)
@@ -155,6 +158,8 @@ class Disc2Cloth:
         positions = {i // 32 for i in writes if i % 32 < 12}
         if positions != self.targets or any(i % 32 >= 24 for i in writes):
             raise ValueError(f'Unexpected cloth vertex writes at frame {tick}')
+        if not self.has_relations:
+            assert all(i % 32 < 12 for i in writes), 'Unexpected normal update without a cloth surface'
         raw = bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
         if self.check_particles:
             self.compare_particles(raw, tick)
@@ -172,7 +177,8 @@ class Disc2Cloth:
         return raw, len(vertices)
 
 
-def replay(iso, character, costume, motion, tick, output=None, candidate=None, check_normals=False, check_particles=False, check_simulation=False):
+def replay(iso, character, costume, motion, tick, output=None, candidate=None, check_normals=False,
+           check_particles=False, check_simulation=False, parent=2, obj=None):
     with iso.open('rb') as f:
         session = open_session(f.fileno(), character, -1, costume, character)
     if not session.ultimate:
@@ -180,13 +186,19 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
     clip = session.clips[motion]
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
-    cloth = Disc2Cloth(session, check_normals=check_normals, check_particles=check_particles)
-    portable = Disc2Skirt.for_costume(session.model, session.cat, session.stem) if check_simulation else None
+    cloth = Disc2Cloth(session, check_normals=check_normals, check_particles=check_particles, parent=parent, obj=obj)
+    registered = Disc2Skirt.for_actor(session.model, session.cat, session.stem)
+    portable = registered.get(cloth.obj) if check_simulation else None
     if check_simulation and portable is None:
         raise ValueError('This skirt has no portable solver')
+    others = [Disc2Cloth(session, parent=item.parent, obj=oid) for oid, item in registered.items()
+              if (output or candidate) and oid != cloth.obj]
+    buffers = {}
     worst = 0.
     for step, worlds in enumerate(retail_pose_frames(iso, session, cloth.actor, motion, tick+1)):
         raw, touched = cloth.step(step, worlds)
+        for item in others:
+            buffers[item.obj] = item.step(step, worlds)[0]
         if portable:
             portable.step(worlds)
             worst = max(worst, cloth.compare_simulation(portable, worlds, raw))
@@ -201,12 +213,14 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
         print('Skirt position samples', cloth.position_samples, 'maximum distance', cloth.max_position_error)
     if output or candidate:
         model = bytearray(session.model)
-        obj, = struct.unpack_from('<I', model, 40 + 4*cloth.obj)
-        count, start = struct.unpack_from('<2I', model, obj+32)
-        assert len(raw) == 32*count and start+len(raw) <= len(model)
-        model[start:start+len(raw)] = raw
+        buffers[cloth.obj] = raw
+        for oid, buffer in buffers.items():
+            header, = struct.unpack_from('<I', model, 40 + 4*oid)
+            count, start = struct.unpack_from('<2I', model, header+32)
+            assert len(buffer) == 32*count and start+len(buffer) <= len(model)
+            model[start:start+len(buffer)] = buffer
         blob = posed_body_glb(model, session.cat, session.rig, clip, tick, hair=session.has_hair,
-                              stem=session.stem, select=session.select, skirt=False)
+                              stem=session.stem, select=session.select, skirt=False, body_objects=session.body_strands)
         if output:
             output.write_bytes(blob)
         if candidate:
@@ -220,6 +234,8 @@ if __name__ == '__main__':
     cli.add_argument('--character', default='hitomi')
     cli.add_argument('--costume', type=int, default=3)
     cli.add_argument('--motion', type=int, default=12)
+    cli.add_argument('--parent', type=int, default=2, help='CAT parent bone (2 for the pelvis)')
+    cli.add_argument('--object', type=int, help='Drawn mesh number if several cloth records share a parent')
     cli.add_argument('--tick', type=int, default=16)
     cli.add_argument('--output', type=Path)
     cli.add_argument('--check-simulation', action='store_true', help='Check all particles, positions and normals every frame')
@@ -228,4 +244,4 @@ if __name__ == '__main__':
     cli.add_argument('--compare-glb', type=Path, help='Compare a saved frame with the retail cloth')
     args = cli.parse_args()
     replay(args.iso, args.character, args.costume, args.motion, args.tick, args.output, args.compare_glb,
-           args.check_normals, args.check_particles, args.check_simulation)
+           args.check_normals, args.check_particles, args.check_simulation, args.parent, args.object)

@@ -1,4 +1,6 @@
-"""Simulate Disc 2 pelvis-attached cloth in the retail order and precision."""
+"""Simulate verified Disc 2 cloth records in the retail order and precision."""
+import struct
+
 from doa2u_hair_normals import CONTACT_FRAMES, SecondarySurface, contact_inverse, ultimate_inverse_length
 from doa2u_pose import rotate, sine_cosine
 from fighting_cloth import PelvisCloth, SkirtBinding, add, subtract, scale
@@ -99,6 +101,38 @@ class Disc2Skirt(PelvisCloth):
         'lei09', 'lei15', 'lei29', 'lei35',
         'tin06',
     }
+    # Additional cloth records drawn in an existing rigid mesh (parent, OBJ).
+    panels = {
+        "kas04": ((0, 4),),
+        "kas05": ((0, 4),),
+        "kor07": ((0, 2),),
+    }
+
+    @classmethod
+    def for_actor(cls, model, cat, stem):
+        skirt = cls.for_costume(model, cat, stem)
+        result = {skirt.obj: skirt} if skirt else {}
+        required = set(cls.panels.get(stem.lower(), ()))
+        if not required:
+            return result
+        start, end = struct.unpack_from('<2I', cat, 8)
+        section = memoryview(cat)[start:end]
+        for at in range(0, len(section) - 7, 8):
+            kind, pos = struct.unpack_from('<2I', section, at)
+            if kind == 255:
+                break
+            if kind != 2:
+                continue
+            mode, space, parent, separate, obj = section[pos:pos+5]
+            if (parent, obj) in required:
+                if (mode, space, separate) != (0, 1, 0) or obj in result:
+                    raise ValueError('Unexpected Disc 2 garment binding')
+                result[obj] = cls(model, section, pos)
+        else:
+            raise ValueError('Unterminated Disc 2 secondary directory')
+        if any(obj not in result for _, obj in required):
+            raise ValueError('Missing Disc 2 garment record')
+        return result
 
     @staticmethod
     def column_bias(angle, root, radial, vertical):

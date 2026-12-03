@@ -130,6 +130,7 @@ class PelvisCloth:
         return cls(model, section, records[0])
 
     def __init__(self, model, section, pos):
+        self.parent = section[pos+2]
         self.obj, columns, levels = section[pos+4:pos+7]
         self.flags, = struct.unpack_from('<I', section, pos+8)
         default, gravity, self.follow, self.damping, radial, vertical, self.decay, self.bend, _, self.limit = struct.unpack_from('<10f', section, pos+12)
@@ -144,7 +145,7 @@ class PelvisCloth:
             angle = struct.unpack_from('<i', section, angles+4*i)[0] if angles else -1
             self.bias.append(self.column_bias(angle, root, radial, vertical))
         self.contacts = []
-        while section[contacts+1] != 255:
+        while contacts and section[contacts+1] != 255:
             bone, kind, *args = struct.unpack_from('<BBxx6f', section, contacts)
             self.contacts.append((bone, kind, args))
             contacts += 28

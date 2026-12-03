@@ -67,12 +67,13 @@ class FightingSkin:
         self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
         if session.ultimate:
-            self.cloth = Disc2Skirt.for_costume(session.model, session.cat, session.stem)
+            self.cloths = Disc2Skirt.for_actor(session.model, session.cat, session.stem)
             self.prepared = prepare(rig, session.select)
             self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
         else:
-            self.cloth = Disc3Skirt.for_costume(session.model, session.cat, session.stem)
+            cloth = Disc3Skirt.for_costume(session.model, session.cat, session.stem)
+            self.cloths = {cloth.obj: cloth} if cloth else {}
             self.draws = rigid_draws(session.cat)
             self.primary_draw_count = len(self.draws)
             self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,
@@ -146,11 +147,13 @@ class FightingSkin:
                             positions[vertex] = (0., 0., 0.)
                             normals[vertex] = (0., 1., 0.)
                             influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
-                if self.cloth and obj == self.cloth.obj:
-                    for v, key in self.cloth.representatives.items():
+                if cloth := self.cloths.get(obj):
+                    if bone != cloth.parent:
+                        raise ValueError("Cloth and primary mesh bones do not match")
+                    for v, key in cloth.representatives.items():
                         positions[v] = (0., 0., 0.)
-                        influences[v] = (self.bone('cloth', key), 0, 0, 0)
-                        if v in self.cloth.rest_normals:
+                        influences[v] = (self.bone('cloth', obj, key), 0, 0, 0)
+                        if v in cloth.rest_normals:
                             normals[v] = (0., 1., 0.)
                 if self.skirt and obj == self.skirt.obj:
                     for vertex, key in self.skirt.copies.items():
@@ -224,26 +227,27 @@ class FightingSkin:
             worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
                       else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
             points = {}
-            if self.hair or self.cloth:
+            if self.hair or self.cloths:
                 if self.secondary_slot != slot or tick <= self.secondary_tick:
                     if self.hair:
                         self.hair.links = [None]*len(self.hair.strands)
-                    if self.cloth:
-                        self.cloth.history = None
+                    for cloth in self.cloths.values():
+                        cloth.history = None
                     self.secondary_tick = -1
-                world_count = max(self.hair.world_count if self.hair else 0, self.cloth.world_count if self.cloth else 0)
+                world_count = max([self.hair.world_count if self.hair else 0] +
+                                  [cloth.world_count for cloth in self.cloths.values()])
                 for i in range(self.secondary_tick+1, tick):
                     motion = clip.sample(i)
                     partial = (hair_worlds(self.prepared, motion, world_count) if self.session.ultimate
                                else doa3_hair_worlds(self.session.rig, self.offsets, motion, world_count))
                     if self.hair:
                         self.hair.step(partial, emit_vertices=False)
-                    if self.cloth:
-                        self.cloth.step(partial)
+                    for cloth in self.cloths.values():
+                        cloth.step(partial)
                 if self.hair:
                     points = self.hair.step(worlds)
-                if self.cloth:
-                    self.cloth.step(worlds)
+                for cloth in self.cloths.values():
+                    cloth.step(worlds)
                 self.secondary_slot, self.secondary_tick = slot, tick
             packet = self.packet(worlds, points)
             if (len(self.frames) + 1) * len(packet) > 8 * 1024 * 1024 and self.frames:
@@ -254,8 +258,7 @@ class FightingSkin:
     def packet(self, worlds, points):
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
-        if self.cloth:
-            cloth_points, cloth_normals = self.cloth.vertices(worlds)
+        garments = {obj: cloth.vertices(worlds) for obj, cloth in self.cloths.items()}
         rigid_hair = self.hair.rigid_matrices(worlds) if self.hair else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)
@@ -270,13 +273,16 @@ class FightingSkin:
                 matrix = worlds[bone].copy()
                 matrix[12:15] = xyz(matrix, offset, True)
             elif kind == 'cloth':
-                parent = worlds[self.cloth.parent]
-                if a in cloth_normals:
-                    matrix = normal_frame(parent, cloth_normals[a])
-                    point = cloth_points.get(a, self.cloth.surface.rest[a])
+                vertex, = rest
+                cloth = self.cloths[a]
+                parent = worlds[cloth.parent]
+                cloth_points, cloth_normals = garments[a]
+                if vertex in cloth_normals:
+                    matrix = normal_frame(parent, cloth_normals[vertex])
+                    point = cloth_points.get(vertex, cloth.surface.rest[vertex])
                 else:
                     matrix = parent.copy()
-                    point = cloth_points[a]
+                    point = cloth_points[vertex]
                 matrix[12:15] = xyz(parent, point, True)
             elif kind == 'skirt':
                 matrix = worlds[self.skirt.parent].copy()

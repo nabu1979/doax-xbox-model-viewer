@@ -247,7 +247,7 @@ def retail_accessories(native, worlds):
     return result
 
 
-def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
+def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
@@ -273,11 +273,19 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
                 replay = native.native
                 raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
                 points, normals = zip(*((row[:3], row[3:]) for row in struct.iter_unpack('<6f8x', raw)))
-            if cloth and obj == cloth[0]:
-                assert sel == 2
-                assert len(cloth[1]) == 32*len(points)
-                for i, row in enumerate(struct.iter_unpack('<6f8x', cloth[1])):
-                    points[i], normals[i] = row[:3], row[3:]
+            if cloth_frames and obj in cloth_frames:
+                cloth, raw = cloth_frames[obj]
+                assert sel == cloth.parent and len(raw) == 32*len(points)
+                if obj in native.native.embedded_parents:
+                    writes = cloth.actor.native.writes[obj]
+                    assert not writes.intersection(native.native.writes[obj]), 'Overlapping garment writes'
+                    points, normals = list(points), list(normals)
+                    for v in {i//32 for i in writes if i%32 < 12}:
+                        points[v] = struct.unpack_from('<3f', raw, 32*v)
+                    for v in {i//32 for i in writes if 12 <= i%32 < 24}:
+                        normals[v] = struct.unpack_from('<3f', raw, 32*v+12)
+                else:
+                    points, normals = zip(*((r[:3], r[3:]) for r in struct.iter_unpack('<6f8x', raw)))
             expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,normals,strict=True)]
         else:
             at = rig.pos(0x64c8b0+16*sel)
@@ -375,8 +383,13 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     head = None
     from doa2u_skirt import Disc2Skirt
     from check_doa2u_native_skirt import Disc2Cloth
-    garment = Disc2Cloth(session) if tick is not None and stem.lower() in Disc2Skirt.stems else None
-    cloth_frame = None
+    garments = []
+    if tick is not None:
+        if stem.lower() in Disc2Skirt.stems:
+            garments.append(Disc2Cloth(session))
+        for parent, obj in Disc2Skirt.panels.get(stem.lower(), ()):
+            garments.append(Disc2Cloth(session, parent=parent, obj=obj))
+    cloth_frames = {}
     matrix_error = center_error = 0.
     count = clip.count if tick is None else tick+1
     for frame, worlds in enumerate(retail_pose_frames(iso, session, native, slot, count)):
@@ -388,15 +401,15 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
-        if garment:
-            cloth_frame = (garment.obj, garment.step(frame, worlds)[0])
+        for garment in garments:
+            cloth_frames[garment.obj] = garment, garment.step(frame, worlds)[0]
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds).get(native.native.head)
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
         blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select,body_objects=session.body_strands)
-        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frame)
+        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 

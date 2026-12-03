@@ -255,17 +255,17 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     positions, normals = {}, {}
     hair_object = None
     actor = KasumiHair(model, companion, ultimate=True, body_objects=body_objects) if hair else None
-    cloth = Disc2Skirt.for_costume(model, companion, stem) if skirt else None
-    if actor or cloth:
-        count = max(cloth.world_count if cloth else 0, actor.world_count if actor else 0)
+    cloths = Disc2Skirt.for_actor(model, companion, stem).values() if skirt else ()
+    if actor or cloths:
+        count = max([actor.world_count if actor else 0] + [cloth.world_count for cloth in cloths])
         for frame in range(tick):
             sample = clip.sample(frame)
             partial = hair_worlds(prepared, sample, count)
             if actor:
                 actor.step(partial, emit_vertices=False)
-            if cloth:
+            for cloth in cloths:
                 cloth.step(partial)
-    if cloth:
+    for cloth in cloths:
         cloth.step(worlds)
         model = cloth.bake(model, worlds)
     if actor:
