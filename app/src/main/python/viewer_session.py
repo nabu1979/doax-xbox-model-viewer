@@ -7,6 +7,31 @@ from disc import Disc
 from playback import Playback
 
 
+# Personal banks retain the original engine names, including bayman.mot for Leon.
+PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
+                  "brad": "suiken", "christie": "gokei"}
+
+
+def personal_bank(fighter):
+    return PERSONAL_BANKS.get(fighter, fighter) + ".mot"
+
+
+def personal_bank_entries(entries, *, ultimate):
+    by_name = {}
+    for i, entry in enumerate(entries):
+        name = entry.name.lower()
+        if name.endswith(".mot"):
+            by_name.setdefault(name, []).append(i)
+    banks = {}
+    for name, matches in by_name.items():
+        if len(matches) > 1 and not ultimate:
+            # Both suiken.bin and chin.bin have a bank named suiken.mot.
+            matches = [i for i in matches if i and entries[i-1].name.lower() == name[:-4]+".bin"]
+        if len(matches) == 1 and entries[matches[0]].size >= 176:
+            banks[name] = matches[0]
+    return banks
+
+
 def open_session(fd, character, outfit, fighting_outfit=0, fighter="kasumi"):
     disc = Disc(fd)
     if b'doa2.xbe' in disc.root:
@@ -40,6 +65,12 @@ class FightingPose:
             "janlee": (2, "jan", "ジャン・リー"), "genfu": (6, "gen", "ゲン・フー"),
             "bass": (9, "bas", "バース"), "leifan": (12, "lei", "レイファン"),
         }
+        supported["ein"] = (3, "ein" if self.ultimate else "kte", "アイン")
+        supported["leon"] = (8, "leo" if self.ultimate else "bay", "レオン")
+        if self.ultimate:
+            supported["hitomi"] = (21, "kor", "ヒトミ")
+        else:
+            supported.update(brad=(19, "sui", "ブラッド・ウォン"), christie=(20, "gok", "クリスティ"))
         self.select, prefix, _ = supported[fighter]
         self.fighter = fighter
         self.has_hair = fighter == "kasumi"
@@ -61,7 +92,9 @@ class FightingPose:
             mot_archive = archive(b'doa2/datahdd.afs')
             names = {path:{i:{'name':e.name} for i,e in enumerate(data[1])} for path,data in archives.items()}
             actor, = wardrobe(self.rig, names, edition, only_select=self.select)
-            # kas00 has DVD/HDD namesakes. The other verified costumes have a unique pair.
+            base_stems = {key: stem + '00' for key, (_, stem, _) in supported.items()}
+            # These HDD pairs have byte-identical namesakes. Use the verified first pair.
+            first_hdd_pair = {'ein': 288, 'hitomi': 312}.get(fighter)
             choices = {}
             for variant in actor['variants']:
                 idx = variant['costume']
@@ -72,6 +105,9 @@ class FightingPose:
                 candidates = [dict(archive=path,xpr=i,cat=i+1) for path in eligible
                               for i,e in enumerate(archives[path][1][:-1])
                               if e.name.lower() == stem+'.xpr' and archives[path][1][i+1].name.lower() == stem+'.cat']
+                if idx == 0 and first_hdd_pair is not None:
+                    candidates = [v for v in candidates if v['archive'] == 'doa2/datahdd2.afs' and
+                                  v['xpr'] == first_hdd_pair]
                 if len(candidates) != 1:
                     continue
                 v, = candidates
@@ -92,7 +128,10 @@ class FightingPose:
             from doa3_neck import normalize_companion
             dvd = archive(b'loadfile.afs')
             members = {i: {'name': item.name} for i, item in enumerate(dvd[1])}
-            actor, = wardrobe(self.rig, {'loadfile.afs': members}, edition, only_select=self.select)
+            catalog = {a['select']: a for a in wardrobe(self.rig, {'loadfile.afs': members}, edition)}
+            actor = catalog[self.select]
+            base_stems = {key: v['stem'].lower() for key, (select, _, _) in supported.items()
+                          for v in catalog[select]['variants'] if v['costume'] == 0}
             choices = {v['costume']: v for v in actor['variants']}
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
                            if i in (KASUMI_BODY_COSTUMES if fighter == 'kasumi' else {0}) and dvd[1][v['xpr']].size >= 40
@@ -106,13 +145,13 @@ class FightingPose:
             self.cat = normalize_companion(read(dvd, chosen['cat'], self.stem + '.cat'))
             archives = {'loadfile.afs': dvd}
             mot_archive = dvd
-        banks = {e.name.lower(): i for i,e in enumerate(mot_archive[1]) if e.size >= 176}
+        banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
         pairs = {a.name.lower()[:-4] for _,entries in archives.values() for a,b in zip(entries, entries[1:])
                  if a.size >= 40 and b.size >= 20 and a.name.lower().endswith('.xpr')
                  and b.name.lower() == a.name.lower()[:-4]+'.cat'}
         self.characters = [(key, label) for key, (_, stem, label) in supported.items()
-                           if stem+'00' in pairs and key+'.mot' in banks]
-        filename = fighter+'.mot'
+                           if base_stems.get(key) in pairs and personal_bank(key) in banks]
+        filename = personal_bank(fighter)
         if filename not in banks:
             raise ValueError(f"ISOに必要な資産がありません ({filename})")
         bank = read(mot_archive, banks[filename], filename)

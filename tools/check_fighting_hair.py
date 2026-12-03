@@ -59,12 +59,12 @@ class Replay:
         self.write(self.game.objects, self.objects)
         self.buffers, self.targets, self.writes = {}, {}, {}
         self.vertex_counts = {}
-        for oid in (0, self.head):
-            self.install_buffer(model, oid)
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
         cpu.mem_write(self.game.lock, bytes((0xc2, 8 if ultimate else 20, 0)))
         if not register_hair:
             return
+        for oid in (0, self.head):
+            self.install_buffer(model, oid)
         start, end = struct.unpack_from('<2I', cat, 8)
         data = cat[start:end]
         assert len(data) <= self.records-self.section

@@ -97,6 +97,19 @@ class FightingModelsTest(unittest.TestCase):
         self.assertEqual([row["xpr"] for row in result[0]], [0,24])
 
 
+class PersonalBankTest(unittest.TestCase):
+    def test_brad_uses_his_own_bank_when_names_repeat(self):
+        from types import SimpleNamespace
+        from viewer_session import personal_bank, personal_bank_entries
+        entries = [SimpleNamespace(name=n, size=256) for n in
+                   ("suiken.bin", "suiken.mot", "chin.bin", "suiken.mot")]
+        self.assertEqual(personal_bank_entries(entries, ultimate=False), {personal_bank("brad"): 1})
+        self.assertEqual(personal_bank_entries(entries, ultimate=True), {})
+        entries.extend(SimpleNamespace(name=n, size=256) for n in ("leifang.bin", "leifan.mot"))
+        entries[1].size = 0
+        self.assertEqual(personal_bank_entries(entries, ultimate=False), {"leifan.mot": 5})
+
+
 class KasumiAssemblyTest(unittest.TestCase):
     def test_rigid_and_eye_slots_come_from_companion(self):
         from doa3_object import upper_objects
