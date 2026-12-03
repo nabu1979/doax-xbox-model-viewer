@@ -176,19 +176,29 @@ def read_head_strands(model, cat, ultimate):
                 continue
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
-            rigid_draw = (not ultimate and selector < 0x1000 and count == 1 and fixed_root
-                          and not (positions or destinations or sibling))
+            rigid_draw = selector < 0x1000 and fixed_root and not (positions or destinations or sibling)
             if rigid_draw:
-                oid = selector
+                if (not ultimate and count != 1) or (ultimate and (source != 0 or data[p+3] != 1)):
+                    raise ValueError('Unsupported rigid chain binding')
+                objects = struct.unpack_from(f'<{count}H', data, resource)
+                for obj in objects:
+                    if obj >= struct.unpack_from('<I', model, 24)[0] or obj in copies:
+                        raise ValueError('Invalid rigid chain object')
+                    mesh, = struct.unpack_from('<I', model, 40+4*obj)
+                    if model[mesh:mesh+8] != b'OBJ\0\0\0\0\0':
+                        raise ValueError('Expected a rigid chain object')
+                    copies[obj] = ({},)*count
+                head, separate_draw = objects[0], True
+                continue
             direct = selector == 0xffff and (ultimate or (block == p+76 and not sibling))
             if block == sibling and direct != separate_draw:
                 raise ValueError("Mixed coordinate spaces in a paired strand")
-            if ((selector != 0xfffe and not direct and not rigid_draw) or oid >= struct.unpack_from('<I', model, 24)[0]
+            if ((selector != 0xfffe and not direct) or oid >= struct.unpack_from('<I', model, 24)[0]
                     or oid in copies):
                 raise ValueError('Unexpected hair mesh selector')
             if block == p+76:
                 head = oid
-                separate_draw = direct or rigid_draw
+                separate_draw = direct
             obj, = struct.unpack_from('<I', model, 40+4*oid)
             if model[obj:obj+8] != b'OBJ\0\0\0\0\0':
                 raise ValueError('Expected a rigid hair mesh')
@@ -196,9 +206,13 @@ def read_head_strands(model, cat, ultimate):
             if size > 65536 or stream+32*size > len(model):
                 raise ValueError('Invalid hair vertex stream')
             relation, = struct.unpack_from('<I', data, block+16)
-            if ultimate and relation:
-                surfaces[oid] = SecondarySurface.read(data, relation, model, stream, size)
-            copies[oid] = ({},) if rigid_draw else strand_vertices(data, positions, destinations, count, size)
+            if relation:
+                if ultimate:
+                    surfaces[oid] = SecondarySurface.read(data, relation, model, stream, size)
+                else:
+                    from doa3_cloth import Disc3Surface
+                    surfaces[oid] = Disc3Surface.read(data, relation, model, stream, size, solo_scratch=True)
+            copies[oid] = strand_vertices(data, positions, destinations, count, size)
         a = struct.unpack_from('<16f', data, p+4)
         yield Strand(*a[:4], a[4:7], a[8:11], a[12], a[13], a[15], groups, head, copies, separate_draw, rigid_draw, surfaces)
     raise ValueError('Missing end of secondary directory')
@@ -356,7 +370,7 @@ class KasumiHair:
             raise ValueError('Inconsistent primary hair target')
         self.draw_offsets = {obj: strand.root for strand in self.strands if strand.separate_draw
                              for obj in strand.copies}
-        self.rigid_draws = {s.head: i for i,s in enumerate(self.strands) if s.rigid_draw}
+        self.rigid_draws = {obj for strand in self.strands if strand.rigid_draw for obj in strand.copies}
         self.targets = {oid for strand in self.strands for oid in strand.copies}
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
         self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
@@ -398,12 +412,17 @@ class KasumiHair:
         head = worlds[1]
         inverse = vec32(inverse_affine(head))
         result = {}
-        for obj, i in self.rigid_draws.items():
-            strand = self.strands[i]
-            local = list(next(vertex_frames(strand.root, self.links[i], inverse, False)))
-            # The initial draw is at the root. Subsequent links advance after drawing.
-            local[12:15] = strand.root
-            result[obj] = multiply(local, head)
+        for strand, links in zip(self.strands, self.links):
+            if not strand.rigid_draw:
+                continue
+            if self.ultimate:
+                from doa2u_pose import rigid_strand_matrices
+                matrices = rigid_strand_matrices(head, inverse, strand, links)
+                result.update(zip(strand.copies, matrices, strict=True))
+            else:
+                local = list(next(vertex_frames(strand.root, links, inverse, False)))
+                local[12:15] = strand.root
+                result[strand.head] = multiply(local, head)
         return result
 
 
@@ -435,7 +454,7 @@ def doa3_hair_worlds(rig, offsets, pose, world_count):
     return pose_matrices(rig, offsets, pose)
 
 
-def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5):
+def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False, select=5, normals_out=None):
     """Replay through tick and return the primary head or every target object in glTF space."""
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
@@ -451,6 +470,9 @@ def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False
         positions = actor.step(worlds, emit_vertices=frame == tick)
     reflected = {oid: {vertex: (x, y, -z) for vertex, (x,y,z) in rows.items()}
                  for oid, rows in positions.items() if all_objects or oid == actor.head}
+    if normals_out is not None:
+        for obj, surface in actor.surfaces.items():
+            normals_out[obj] = {v: (x, y, -z) for v, (x, y, z) in surface.normals(positions[obj]).items()}
     return (reflected if all_objects else reflected[actor.head]), actor.rigid_matrices(worlds)
 
 

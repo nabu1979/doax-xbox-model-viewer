@@ -293,9 +293,10 @@ class FightingSkin:
                         vertex = rest[0]
                         if vertex in hair_normals.get(a, {}):
                             matrix = normal_frame(worlds[1], hair_normals[a][vertex])
-                            origin = points[a].get(vertex, self.hair.surfaces[a].rest[vertex])
+                            point = points[a].get(vertex, self.hair.surfaces[a].rest[vertex])
                         else:
-                            origin = tuple(p+v for p,v in zip(origin, points[a][vertex]))
+                            point = points[a][vertex]
+                        origin = tuple(p+v for p,v in zip(origin, point))
                     matrix[12:15] = xyz(worlds[1], origin, True)
                 else:
                     b, p = rest

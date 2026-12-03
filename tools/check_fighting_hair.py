@@ -10,8 +10,8 @@ from check_reference import Glb, compare
 from fighting_head_strands import copy_vertices, head_strands
 from doa2u_head import head_glb
 from doa3_object import body_glb
-from joints import inverse_affine
-from fighting_hair import KasumiHair, upper_offsets, upper_pose
+from joints import inverse_affine, xyz
+from fighting_hair import KasumiHair, doa3_hair_worlds, upper_offsets, upper_pose
 from playback import mirror
 from model_pose import identity
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
@@ -73,14 +73,15 @@ class Replay:
         cpu.mem_write(self.section, data)
         self.chains = []
         if ultimate:
-            # Observe the CAT -1 draw at its call site, independently of later
-            # type-3 submissions which can reuse the same object and renderer.
+            # Observe the rigid-link and direct-buffer draws at their call sites.
+            # Later type-3 submissions can reuse the same object and renderer.
             def capture_layer(machine, address, size, user):
                 obj, remainder = divmod(machine.reg_read(UC_X86_REG_ECX)-0x1b00000, 256)
                 assert remainder == 0 and obj in self.buffers and obj not in self.direct_matrices
                 self.direct_matrices[obj] = struct.unpack('<16f', machine.mem_read(0xea6080, 64))
             cpu.mem_write(0x288aa0, bytes((0xc3,)))
-            cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=0x50925, end=0x50925)
+            for site in (0x50362, 0x50925):
+                cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=site, end=site)
         else:
             def capture_draw(machine, address, size, user):
                 obj = (machine.reg_read(UC_X86_REG_EAX)-0x1b00000)//256
@@ -159,54 +160,54 @@ class Replay:
                 continue
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
-            rigid = (not self.ultimate and selector < 0x1000 and not (points or copies or sibling)
-                     and data[src:src+3] in (bytes((1, 1, 0)), bytes((1, 1, 1))))
+            rigid = (selector < 0x1000 and not (points or copies or sibling)
+                     and (data[src] == 1 or self.ultimate) and data[src+2] in (0, 1))
             if rigid:
-                oid = selector
-                assert oid < struct.unpack_from('<I', model, 24)[0]
-            else:
-                assert selector == 0xfffe or (selector == 0xffff and (self.ultimate or not sibling))
+                for oid, in struct.iter_unpack('<H', data[target:target+2*data[src]]):
+                    assert oid < struct.unpack_from('<I', model, 24)[0]
+                    if oid not in self.buffers:
+                        self.install_buffer(model, oid)
+                continue
+            assert selector == 0xfffe or (selector == 0xffff and (self.ultimate or not sibling))
             if block == src+0x4c and selector == 0xfffe:
                 if self.head is not None:
                     assert oid == self.head
                 self.head = oid
             if oid not in self.buffers:
                 self.install_buffer(model, oid)
-            if not rigid:
-                self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
+            self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
         secondary_fields = range(sibling, sibling+20, 4) if sibling else ()
         for at in (*range(src+0x48, src+0x64, 4), *secondary_fields):
             offset, = struct.unpack_from('<I', data, at)
             if offset:
                 assert offset < len(data)
                 self.write(self.section+at, self.section+offset)
-        if self.ultimate:
-            for block in (src+0x4c, sibling):
-                if block:
-                    normals, = struct.unpack_from('<I', data, block+0x10)
-                    if normals:
-                        resource, = struct.unpack_from('<I', data, block)
-                        _, oid = struct.unpack_from('<2H', data, resource)
-                        count, = struct.unpack_from('<H', data, normals)
-                        destinations = self.normal_targets.setdefault(oid, set())
-                        for side in (16, 20):
-                            cursor, = struct.unpack_from('<I', data, normals+side)
-                            if not cursor:
-                                continue
-                            for _ in range(count):
-                                copies, = struct.unpack_from('<I', data, cursor)
-                                assert copies <= self.vertex_counts[oid]
-                                cursor += 4
-                                for offset, in struct.iter_unpack('<I', data[cursor:cursor+4*copies]):
-                                    vertex, component = divmod(offset, 32)
-                                    assert component == 12 and vertex < self.vertex_counts[oid]
-                                    destinations.add(vertex)
-                                cursor += 4*copies
-                        for field in (4, 8, 12, 16, 20):
-                            rel, = struct.unpack_from('<I', data, normals+field)
-                            if rel:
-                                assert rel < len(data)
-                                self.write(self.section+normals+field, self.section+rel)
+        for block in (src+0x4c, sibling):
+            if block:
+                normals, = struct.unpack_from('<I', data, block+0x10)
+                if normals:
+                    resource, = struct.unpack_from('<I', data, block)
+                    _, oid = struct.unpack_from('<2H', data, resource)
+                    count, = struct.unpack_from('<H', data, normals)
+                    destinations = self.normal_targets.setdefault(oid, set())
+                    for side in (16, 20):
+                        cursor, = struct.unpack_from('<I', data, normals+side)
+                        if not cursor:
+                            continue
+                        for _ in range(count):
+                            copies, = struct.unpack_from('<I', data, cursor)
+                            assert copies <= self.vertex_counts[oid]
+                            cursor += 4
+                            for offset, in struct.iter_unpack('<I', data[cursor:cursor+4*copies]):
+                                vertex, component = divmod(offset, 32)
+                                assert component == 12 and vertex < self.vertex_counts[oid]
+                                destinations.add(vertex)
+                            cursor += 4*copies
+                    for field in (4, 8, 12, 16, 20):
+                        rel, = struct.unpack_from('<I', data, normals+field)
+                        if rel:
+                            assert rel < len(data)
+                            self.write(self.section+normals+field, self.section+rel)
         if not chest_contacts:
             # Counterfactual: only omit bone 0. Preserve the head contacts and their order.
             pos, = struct.unpack_from('<I', data, src+0x48)
@@ -368,15 +369,66 @@ def motion_frame(iso, motion, tick, output, candidate=None):
             print(edition, candidate.name, "saved GLB maximum errors", errors)
 
 
+def check_costume_motion(iso, character, costume, motion, last=None):
+    """Verify every simulated point, normal and direct draw through the selected frame."""
+    from viewer_session import open_session
+    with iso.open('rb') as f:
+        session = open_session(f.fileno(), character, -1, costume, character)
+    if not session.has_hair:
+        raise ValueError('This costume has no registered strand simulation')
+    clip = session.clips[motion]
+    if last is None:
+        last = clip.count-1
+    if not 0 <= last < clip.count:
+        raise ValueError(f'Frame must be in 0..{clip.count-1}')
+    ultimate = session.ultimate
+    native = Replay(ultimate, session.rig, bytes(session.model), bytes(session.cat))
+    actor = KasumiHair(session.model, session.cat, ultimate=ultimate)
+    if ultimate:
+        from doa2u_pose import pose_matrices, prepare
+        prepared = prepare(session.rig, session.select)
+    else:
+        offsets = upper_offsets(False, session.rig, 17, session.select)
+    worst = [0., 0., 0.]
+    for tick in range(last+1):
+        pose = clip.sample(tick)
+        worlds = (pose_matrices(prepared, pose) if ultimate else
+                  doa3_hair_worlds(session.rig, offsets, pose, 17))
+        original = native.frame(tick, worlds)
+        vertex, state = compare_frame(native, actor, original, actor.step(worlds))
+        matrices = actor.rigid_matrices(worlds)
+        assert native.direct_matrices.keys() == actor.draw_offsets.keys()
+        matrix_error = 0.
+        for obj, source in native.direct_matrices.items():
+            if obj in matrices:
+                matrix = matrices[obj]
+            else:
+                matrix = worlds[1].copy()
+                matrix[12:15] = xyz(matrix, actor.draw_offsets[obj], True)
+            matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(matrix, source, strict=True)))
+        assert matrix_error < 1e-5, (character, costume, motion, tick, matrix_error)
+        worst = [max(a, b) for a,b in zip(worst, (vertex, state, matrix_error))]
+    print(session.edition, character, costume, motion, last+1, 'frames; max vertex/state/matrix errors', worst)
+    return last+1, worst
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    parser.add_argument('--motion', type=int, help='Kasumi personal motion slot')
+    parser.add_argument('--motion', type=int, help='Motion slot')
+    parser.add_argument('--costume', type=int, help='Check the full costume strand simulation')
+    parser.add_argument('--character', default='kasumi')
     parser.add_argument('--tick', type=int, help='Zero-based frame within the clip')
     parser.add_argument('--output', type=Path, help='Save the sampled pose with the native hair positions as GLB')
     parser.add_argument('--compare-glb', type=Path, help='Compare a saved GLB to this pose with native hair')
     args = parser.parse_args()
-    if args.motion is None:
+    if args.character != 'kasumi' and args.costume is None:
+        parser.error('--character requires --costume')
+    if args.costume is not None:
+        if args.motion is None or args.output or args.compare_glb:
+            parser.error('--costume requires --motion and checks the original simulation in memory')
+        check_costume_motion(args.iso, args.character, args.costume, args.motion, args.tick)
+    elif args.motion is None:
         if args.tick is not None or args.output is not None or args.compare_glb is not None:
             parser.error('--tick, --output and --compare-glb require --motion')
         main(args.iso)

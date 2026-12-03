@@ -71,7 +71,7 @@ class SecondarySurface:
     seeds: dict
 
     @classmethod
-    def read(cls, data, at, model, stream, vertex_count):
+    def read(cls, data, at, model, stream, vertex_count, *, solo_scratch=False):
         count, sources, constants, strips, front, back = struct.unpack_from('<6I', data, at)
         if not sources or not 0 < count <= (len(data) - sources) // 4:
             raise ValueError('Unsupported secondary normal source table')
@@ -104,7 +104,7 @@ class SecondarySurface:
                 raise ValueError('Invalid secondary strip length')
             for j in range(length):
                 c, = struct.unpack_from('<I', data, strips)
-                if max(a, b, c) >= count or any(ids[i] is None for i in (a, b, c)):
+                if max(a, b, c) >= count or (not solo_scratch and any(ids[i] is None for i in (a, b, c))):
                     raise ValueError('Invalid secondary surface triangle')
                 faces.append((a, b, c, (parity+j)%2))
                 a, b = b, c

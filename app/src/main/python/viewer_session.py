@@ -63,11 +63,11 @@ DOA2U_HAIR_MODELS = {
     "ein": range(7), "hika": (*range(9), 10, 11, 12, 13),
     "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
     "leifan": (3, 20, 21, 22, 24, 27, 28, 29, *range(31, 47)), "tina": (*range(11), *range(12, 17)),
-    "zack": (1, 5),
+    "ryu": (0, 1), "zack": (1, 5),
 }
 DOA3_HAIR_MODELS = {
     "ayane": range(5), "brad": range(5), "christie": range(5), "ein": range(3), "hayate": range(4), "hika": range(4),
-    "hitomi": (2, 4, 5, 9, 10, 11), "leifan": range(7), "ryu": (3,), "tina": range(4),
+    "hitomi": (2, 4, 5, 9, 10, 11), "leifan": range(7), "ryu": (0, 3), "tina": range(4),
 }
 
 
@@ -343,8 +343,9 @@ class FightingPose:
             blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
         else:
             pose = clip.sample(tick)
+            hair_normals = {}
             hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
-                                               all_objects=True, select=self.select) if self.has_hair else (None, None))
+                                               all_objects=True, select=self.select, normals_out=hair_normals) if self.has_hair else (None, None))
             cloth = Disc3Skirt.for_costume(self.model, self.cat, self.stem)
             cloth_surface = None
             if cloth:
@@ -354,7 +355,7 @@ class FightingPose:
                     cloth.step(worlds)
                 cloth_surface = (cloth.obj, *cloth.vertices(worlds))
             blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
-                            hair_objects=hair, hair_matrices=matrices, cloth_surface=cloth_surface)
+                            hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, cloth_surface=cloth_surface)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

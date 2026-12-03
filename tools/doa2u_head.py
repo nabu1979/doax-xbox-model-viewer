@@ -193,7 +193,7 @@ def primary_body_draws(model, companion, exe, joints):
             raise ValueError("Shared CAT object uses a distinct primary bone")
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, layer_positions=None, layer_normals=None, strand_offsets=None, stem="kas00", select=5):
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, layer_positions=None, layer_normals=None, strand_offsets=None, strand_matrices=None, stem="kas00", select=5):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
@@ -223,12 +223,13 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
             pos = [apply(matrices, w, v, True) for w,v in zip(mesh.weights, mesh.positions, strict=True)]
             normals = [apply(matrices, w, v, False) for w,v in zip(mesh.weights, mesh.normals, strict=True)]
             add_object(doc, stem, obj, materials, Mesh(pos, normals, mesh.uvs, (), mesh.subsets))
-    layers = [(obj, (1, offset)) for obj, offset in (strand_offsets or {}).items()]
-    layers.extend(accessory_records(companion, disc2_layers=True))
-    for obj, (bone, offset) in layers:
+    layers = [(obj, 1, offset, (strand_matrices or {}).get(obj)) for obj, offset in (strand_offsets or {}).items()]
+    layers.extend((obj, bone, offset, None) for obj, (bone, offset) in accessory_records(companion, disc2_layers=True))
+    for obj, bone, offset, world in layers:
         mesh = reflected(read_mesh(model, obj, ultimate=True))
-        world = worlds[bone].copy()
-        world[12:15] = xyz(world, offset, True)
+        if world is None:
+            world = worlds[bone].copy()
+            world[12:15] = xyz(world, offset, True)
         node = add_object(doc, stem, obj, materials, mesh,
                           position_overrides=layer_positions.get(obj) if layer_positions else None,
                           normal_overrides=layer_normals.get(obj) if layer_normals else None)
@@ -277,6 +278,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     return full_body_glb(model, companion, exe, worlds, hair_positions=positions.get(hair_object),
                          hair_normals=normals.get(hair_object), hair_object=hair_object,
                          layer_positions=positions, layer_normals=normals, strand_offsets=actor.draw_offsets if actor else None,
+                         strand_matrices=actor.rigid_matrices(worlds) if actor else None,
                          stem=stem, select=select)
 
 

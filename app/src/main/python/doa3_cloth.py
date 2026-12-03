@@ -10,7 +10,9 @@ from model_skeleton import f32
 
 class Disc3Surface(SecondarySurface):
     def normals(self, positions):
-        points = [positions.get(i, self.rest[i]) if i is not None else None for i in self.sources]
+        # A null source preserves the original working vector. A solo Ryu 00
+        # starts with zero there and never writes it on subsequent frames.
+        points = [positions.get(i, self.rest[i]) if i is not None else (0., 0., 0.) for i in self.sources]
         accum = [self.seeds.get(i, (0., 0., 0.)) for i in range(len(points))]
         for a, b, c, flipped in self.faces:
             u = tuple(f32(y-x) for x, y in zip(points[a], points[b]))

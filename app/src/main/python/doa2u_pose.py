@@ -4,7 +4,7 @@ import math
 import struct
 
 from doa3_motion import Disc2PackedAngle
-from fighting_hair import ultimate_inverse_length, normalized
+from fighting_hair import bone_transform, ultimate_inverse_length, ultimate_length, normalized
 from model_skeleton import HALF_PI, blend, f32, identity, multiply, swing
 from model_skeleton import sine_cosine as polynomial_sine_cosine
 
@@ -50,6 +50,37 @@ def move(matrix, xyz):
         x,y,z = (f32(xyz[j]*matrix[4*j+i]) for j in range(3))
         result[12+i] = f32(f32(f32(x+y)+z)+matrix[12+i])
     return result
+
+
+def strand_angle(y, x):
+    # Disc 2 0x2836c0 rounds the rational atan approximation at each SSE operation.
+    if x == 0. and y == 0.:
+        return 0
+    ratio = f32(y / x) if x else math.copysign(math.inf, y * math.copysign(1., x))
+    t = ratio if abs(ratio) <= 1. else f32(1./ratio)
+    square = f32(t*t)
+    divisor = f32(square + 1.2797564268112183)
+    for numerator, offset in ((-0.09164611995220184, 2.1972169876098633),
+                              (-1.395694613456726, 6.819306373596191),
+                              (-94.39392852783203, 28.2052059173584)):
+        divisor = f32(f32(f32(1./divisor)*numerator) + f32(square+offset))
+    angle = f32(f32(t*12.888382911682129)*f32(1./divisor))
+    if abs(ratio) > 1.:
+        angle = f32(math.copysign(f32(math.pi/2), ratio) - angle)
+    if math.copysign(1., x) < 0:
+        angle = f32(angle + math.copysign(f32(math.pi), y))
+    return int(f32(angle*ANGLE_UNITS))
+
+
+def rigid_strand_matrices(head, inverse, strand, links):
+    position = move(head, strand.root)[12:15]
+    for _, direction, _, _ in links:
+        x, y, z = bone_transform(inverse, direction, False, True)
+        matrix = rotate(head, 0, 32768 + strand_angle(z, y))
+        matrix = rotate(matrix, 2, strand_angle(x, ultimate_length((0., y, z))))
+        matrix[12:15] = position
+        yield matrix
+        position = move(matrix, (0., -strand.length, 0.))[12:15]
 
 
 @dataclass(frozen=True)
