@@ -51,6 +51,9 @@ class NativeActor:
 
     def select(self, bank, slot):
         table, = struct.unpack_from('<I',bank,slot*4)
+        self.select_table(bank, table)
+
+    def select_table(self, bank, table):
         tracks = struct.unpack_from('<44I',bank,table)
         first = min(tracks)
         assert first < table < first+0x100000
@@ -245,6 +248,13 @@ def retail_pose_frames(iso, session, actor, slot, count):
     from viewer_session import personal_bank
 
     motions = session.clips
+    if slot >= motions.TAG_BASE:
+        partner, source = divmod(slot - motions.TAG_BASE, motions.TAG_SLOTS)
+        bank = motions.tags[partner]
+        actor.select_table(bank.data, bank.tables[source])
+        for tick in range(count):
+            yield actor.frame(tick)
+        return
     if slot >= motions.ACTION_BASE:
         _, _, archives = catalog_from_iso(iso)
         filename = Path(personal_bank(session.fighter)).with_suffix('.bin').name

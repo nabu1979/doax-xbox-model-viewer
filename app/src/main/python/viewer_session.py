@@ -138,7 +138,7 @@ class FightingPose:
     """Keep one fighter and costume loaded for playback and frozen-pose export."""
     def __init__(self, disc, executable, edition, fighting_outfit=-1, fighter="kasumi"):
         from doa2u_head import restore_member
-        from doa3_motion import FighterMotions, PersonalMotionBank
+        from doa3_motion import FighterMotions, PersonalMotionBank, tag_member
         from fighting_costumes import wardrobe
         from inspect_title import ArchiveView
         from rig import Rig
@@ -260,7 +260,21 @@ class FightingPose:
         actions = None
         if action_entry and action_entry.name.lower() == action_name and action_entry.size >= 0x88:
             actions = read(mot_archive, action_index, action_name)
-        self.clips = FighterMotions(personal, common, actions)
+        tags = {}
+        self.tag_partners = {}
+        for partner, _, label in supported.values():
+            member = tag_member(self.rig, self.select, partner, self.ultimate)
+            if member is None or member >= len(mot_archive[1]):
+                continue
+            entry = mot_archive[1][member]
+            if entry.size < 192:  # A slot, terminator and 44-track table need at least 192 bytes.
+                continue
+            name = entry.name.lower()
+            if not name.startswith('t_') or not name.endswith('.mot'):
+                raise ValueError("タッグモーションの参照先が一致しません。")
+            tags[partner] = PersonalMotionBank(read(mot_archive, member, name), self.ultimate, sparse=True)
+            self.tag_partners[partner] = label
+        self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
 
@@ -270,7 +284,9 @@ class FightingPose:
         if tick >= self.clips.frame_counts.get(slot, 0):
             slot, tick = 0, 0
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
-                               commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE, slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
+                               commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
+                               tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners,
+                               slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):
         from fighting_playback import FightingSkin

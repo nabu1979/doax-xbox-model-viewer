@@ -181,6 +181,47 @@ def motion_directory(bank):
     return directory, previous
 
 
+def sparse_directory(bank):
+    """Read the explicit actor-slot patches installed by the tag MOT loader."""
+    slots = {}
+    for at in range(0, len(bank) - 7, 8):
+        slot, table = struct.unpack_from('<II', bank, at)
+        if slot == 0xffffffff:
+            if table or not slots:
+                raise ValueError("Invalid sparse MOT terminator")
+            break
+        if slot >= 1024 or slot in slots or table % 4 or table + 176 > len(bank):
+            raise ValueError("Invalid sparse MOT directory")
+        slots[slot] = table
+    else:
+        raise ValueError("Unterminated sparse MOT directory")
+    ordered = sorted(set(slots.values()))
+    if ordered[0] < at + 8:
+        raise ValueError("Sparse MOT tracks overlap their directory")
+    previous = dict(zip(ordered, [at + 8] + [table + 176 for table in ordered[:-1]]))
+    return slots, previous
+
+
+def tag_member(rig, actor, partner, ultimate):
+    """Resolve this ordered actor/partner pair through the supported edition's tables."""
+    if ultimate:
+        remap, matrix, width = 0x6959c0, 0x693518, 15
+    else:
+        remap, matrix, width = 0x2ff868, 0x302908, 19
+    row = rig.data[rig.pos(remap + actor)]
+    column = rig.data[rig.pos(remap + partner)]
+    if max(row, column) >= width:
+        raise ValueError("Invalid fighting style in tag table")
+    member, = struct.unpack_from('<H', rig.data, rig.pos(matrix + 2 * (width * row + column)))
+    if member == 0xffff:
+        return None
+    if ultimate:
+        archive, member = struct.unpack_from('<BxH', rig.data, rig.pos(0x69f120 + 4 * member))
+        if archive != 1:
+            raise ValueError("Unexpected archive for Disc 2 tag motion")
+    return member
+
+
 def track_layout(bank, table, previous, ultimate):
     tracks = struct.unpack_from('<44I', bank, table)
     boundaries = sorted(set(tracks))
@@ -220,15 +261,20 @@ def decode_clip(bank, table, previous, ultimate):
 
 class PersonalMotionBank(Mapping):
     """Index distinct personal clips and decode only the one currently in use."""
-    def __init__(self, data, ultimate, *, keep_aliases=(0, 1, 12, 60, 61)):
+    def __init__(self, data, ultimate, *, keep_aliases=(0, 1, 12, 60, 61), sparse=False):
         self.data = data
         self.ultimate = ultimate
-        directory, self.previous = motion_directory(data)
+        if sparse:
+            entries, self.previous = sparse_directory(data)
+            directory = entries.items()
+        else:
+            entries, self.previous = motion_directory(data)
+            directory = enumerate(entries)
         self.tables = {}
         self.frame_counts = {}
         seen = set()
-        for slot, table in enumerate(directory):
-            if table in seen and slot not in keep_aliases:
+        for slot, table in directory:
+            if not sparse and table in seen and slot not in keep_aliases:
                 continue
             seen.add(table)
             tracks, ends, _ = track_layout(data, table, self.previous[table], ultimate)
@@ -319,9 +365,13 @@ class FighterMotions(Mapping):
 
     ACTION_BASE = 0x4000
 
-    def __init__(self, personal, common=None, actions=None):
+    TAG_BASE = 0x10000
+    TAG_SLOTS = 1024
+
+    def __init__(self, personal, common=None, actions=None, tags=None):
         self.personal = personal
         self.common = common
+        self.tags = tags or {}
         self.actions = action_chains(actions, personal) if actions is not None else {}
         self.active_action = self.action_clip = None
         self.frame_counts = dict(personal.frame_counts)
@@ -330,6 +380,9 @@ class FighterMotions(Mapping):
                                      for slot, count in common.frame_counts.items())
         self.frame_counts.update((self.ACTION_BASE + action, sum(n for _, _, n in spans))
                                  for action, spans in self.actions.items())
+        for partner, bank in self.tags.items():
+            base = self.TAG_BASE + partner * self.TAG_SLOTS
+            self.frame_counts.update((base + slot, count) for slot, count in bank.frame_counts.items())
 
     def __iter__(self):
         return iter(self.frame_counts)
@@ -338,6 +391,9 @@ class FighterMotions(Mapping):
         return len(self.frame_counts)
 
     def __getitem__(self, key):
+        if key >= self.TAG_BASE:
+            partner, slot = divmod(key - self.TAG_BASE, self.TAG_SLOTS)
+            return self.tags[partner][slot]
         if key >= self.ACTION_BASE:
             action = key - self.ACTION_BASE
             if action != self.active_action:

@@ -2,31 +2,15 @@
 import argparse
 import math
 from pathlib import Path
-import struct
 
 from disc import Disc
-from doa3_motion import decode_clip
+from doa3_motion import decode_clip, sparse_directory
 from fighting_costumes import catalog_from_iso
 
 
 def sparse_clips(data, ultimate):
-    rows = []
-    seen = set()
-    for pos in range(0, len(data) - 7, 8):
-        slot, table = struct.unpack_from('<II', data, pos)
-        if slot == 0xffffffff:
-            if table or not rows:
-                raise ValueError('Invalid sparse MOT terminator')
-            break
-        if slot >= 1024 or slot in seen or table % 4 or table + 176 > len(data):
-            raise ValueError('Invalid sparse MOT directory')
-        rows.append((slot, table))
-        seen.add(slot)
-    else:
-        raise ValueError('Unterminated sparse MOT directory')
-    ordered = sorted({table for _, table in rows})
-    previous = dict(zip(ordered, [pos + 8] + [table + 176 for table in ordered[:-1]]))
-    for slot, table in rows:
+    slots, previous = sparse_directory(data)
+    for slot, table in slots.items():
         yield slot, decode_clip(data, table, previous[table], ultimate)
 
 
