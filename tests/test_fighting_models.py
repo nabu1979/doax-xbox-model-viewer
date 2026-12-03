@@ -258,6 +258,13 @@ class KasumiAssemblyTest(unittest.TestCase):
             self.assertGreater(first[1], 0.)
             self.assertEqual(first[1], last[1])
 
+    def test_disc3_normal_uses_preceding_cloth_particle_for_empty_source(self):
+        from doa3_cloth import Disc3Surface
+        surface = Disc3Surface((1, 2, None), ((0, 1, 2, 0),), {9:(2, 1)},
+                               {1:(0., 0., 0.), 2:(1., 0., 0.)}, {})
+        self.assertEqual(surface.normals({})[9], (0., 0., 0.))
+        self.assertEqual(surface.normals({}, ((0.,0.,0.), (0.,0.,0.), (0.,1.,0.)))[9], (0., 0., 1.))
+
     def test_disc3_cloth_axis_selects_the_radial_plane(self):
         from doa3_cloth import Disc3Skirt
 

@@ -287,7 +287,8 @@ class PelvisCloth:
         count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
         self.record_offset = pos
         self.binding = self.binding_type.read(section, pos, count)
-        self.particle_normals = self.ultimate and bool(section[pos+3]) and not (self.flags & 0x180)
+        self.particle_normals = (bool(section[pos+3]) and not (self.flags & 0x180) if self.ultimate
+                                 else section[pos+1] == 2)
         if normals and self.particle_normals:
             self.surface = self.surface_type.read(section, normals, model, self.stream, count,
                                                   particle_count=len(self.binding.copies))

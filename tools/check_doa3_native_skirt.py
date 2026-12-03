@@ -61,7 +61,18 @@ class Disc3Cloth:
         if normals:
             for field in range(4, 24, 4):
                 relocate(normals+field)
-            self.surface = Disc3Surface.read(data, normals, model, self.stream, count)
+            count_particles = self.columns*self.levels if data[at+1] == 2 else 0
+            self.surface = Disc3Surface.read(data, normals, model, self.stream, count, particle_count=count_particles)
+        self.work_indices = ({i for face in self.surface.faces for i in face[:3] if self.surface.sources[i] is None}
+                             if self.surface else set())
+        self.normal_work = None
+        if self.work_indices:
+            from unicorn import UC_HOOK_CODE
+
+            def capture_normal_work(cpu, ip, size, user):
+                self.normal_work = list(struct.iter_unpack('<3f4x', cpu.mem_read(0x568be8, 16*self.columns*self.levels)))
+
+            n.cpu.hook_add(UC_HOOK_CODE, capture_normal_work, begin=0x3cf50, end=0x3cf50)
         self.binding = Disc3Binding.read(data, at, count)
         self.shared_normals = set()
         self.directory_slot = None
@@ -81,7 +92,9 @@ class Disc3Cloth:
                 assert sibling.targets.isdisjoint(self.surface.sources)
             related, = struct.unpack_from('<I', data, other+0x4c)
             if related:
-                sibling_surface = Disc3Surface.read(data, related, model, self.stream, count)
+                count_particles = data[other+5]*data[other+6] if data[other+1] == 2 else 0
+                sibling_surface = Disc3Surface.read(data, related, model, self.stream, count,
+                                                    particle_count=count_particles)
                 assert self.binding.targets.isdisjoint(sibling_surface.sources)
                 if self.surface:
                     shared = self.surface.destinations.keys() & sibling_surface.destinations.keys()
@@ -98,6 +111,7 @@ class Disc3Cloth:
 
     def step(self, tick, worlds):
         n = self.native
+        self.normal_work = None
         for slot, world in enumerate(worlds):
             n.cpu.mem_write(n.worlds+64*slot, struct.pack('<16f', *world))
             n.cpu.mem_write(n.inverses+64*slot, struct.pack('<16f', *inverse_affine(world)))
@@ -144,7 +158,10 @@ class Disc3Cloth:
                 world = struct.unpack('<3f', n.cpu.mem_read(root+64*level, 12))
                 points.append(bone_transform(inverse, world, True, False))
         positions = self.binding.positions(points)
-        normals = self.surface.normals(positions) if self.surface and tick else {}
+        if tick and self.work_indices:
+            assert self.normal_work is not None
+            assert all(math.dist(points[i], self.normal_work[i]) < 1e-5 for i in self.work_indices)
+        normals = self.surface.normals(positions, self.normal_work or ()) if self.surface and tick else {}
         writes = n.writes[self.obj]
         expected = {32*v+i for v in positions for i in range(12)}
         expected.update(32*v+i for v in normals for i in range(12,24))

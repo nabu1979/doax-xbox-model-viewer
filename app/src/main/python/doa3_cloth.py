@@ -43,10 +43,11 @@ class Disc3Binding(SkirtBinding):
 
 
 class Disc3Surface(SecondarySurface):
-    def normals(self, positions):
-        # A null source preserves the original working vector. A solo Ryu 00
-        # starts with zero there and never writes it on subsequent frames.
-        points = [positions.get(i, self.rest[i]) if i is not None else (0., 0., 0.) for i in self.sources]
+    def normals(self, positions, particles=()):
+        # Disc 3 cloth leaves its local particles in the normal writer's work area.
+        # The verified solo Ryu 00 hair path starts with zero at its unused source.
+        points = [positions.get(v, self.rest[v]) if v is not None else
+                  particles[i] if i < len(particles) else (0., 0., 0.) for i,v in enumerate(self.sources)]
         accum = [self.seeds.get(i, (0., 0., 0.)) for i in range(len(points))]
         for a, b, c, flipped in self.faces:
             u = tuple(f32(y-x) for x, y in zip(points[a], points[b]))
@@ -269,14 +270,18 @@ class Disc3Skirt(PelvisCloth):
         "gok03": ((17, 0, 0),),
         "gok04": ((18, 0, 0),),
         "hik01": ((11, 4, 9), (12, 10, 25)),
+        "jan00": ((0, 7, 14), (1, 13, 29)),
+        "jan02": ((0, 7, 14), (1, 13, 29)),
         "kor02": ((20, 4, 9), (21, 10, 24), (22, 7, 15), (23, 13, 30)),
         "kte00": ((17, 4, 10), (18, 10, 26)),
         "kte01": ((16, 7, 15), (17, 13, 30)),
+        "nin01": ((15, 8, 19), (16, 14, 36)),
         "sam00": ((6, 0, 0),),
         "sui00": ((25, 7, 19), (26, 13, 38)),
         "tin00": ((33, 0, 1), (36, 7, 14), (37, 13, 28)),
         "tin01": ((13, 7, 15), (14, 13, 30)),
         "tin02": ((13, 7, 14), (14, 13, 28)),
+        "zac00": ((0, 6, 11), (1, 12, 26)),
     }
     open_panels = {
         "aya00": ((0, 2, 3),),
