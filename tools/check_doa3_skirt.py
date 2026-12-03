@@ -19,7 +19,7 @@ def triangles(mesh):
     return [indices[i:i+3] for _, indices in mesh.subsets for i in range(0, len(indices), 3)]
 
 
-def check(iso, costume):
+def check(iso, costume, slots=None):
     with iso.open('rb') as disc:
         session = open_session(disc.fileno(), 'kasumi', -1, costume, 'kasumi')
     assert session.edition == 'DOA3 Japan 3.1'
@@ -27,10 +27,14 @@ def check(iso, costume):
     cloth = SkirtContact(session.model, session.cat, draws, read_object)
     mesh = read_object(session.model, cloth.obj, base_color_only=True)
     # Use the original draw materials independently of the corrected vertex map.
-    fabric = {6: (35, 36), 8: (36, 37)}[costume]
+    fabric = {6: (35,36), 7: (37,38), 8: (36,37), 11: (1,29,30), 14: (1,29,30),
+              12: (1,30,31), 13: (1,30,31), 15: (1,30,31), 16: (1,30,31)}[costume]
     faces = [indices[i:i+3] for mat, indices in mesh.subsets if mat in fabric
              for i in range(0,len(indices),3)]
-    assert len(faces) == 320 and all(v in cloth.copies for face in faces for v in face)
+    assert len(faces) == (320 if costume < 10 else 528)
+    # Six-level skirts include the fixed part of the waist above the sewn edge.
+    if costume < 10:
+        assert all(v in cloth.copies for face in faces for v in face)
     original = list(map(mirror, mesh.positions))
     legs = []
     for slot in (6, 12):
@@ -38,7 +42,8 @@ def check(iso, costume):
         thigh = read_object(session.model, obj, base_color_only=True)
         legs.append((slot, list(map(mirror, thigh.positions)), triangles(thigh)))
     offsets = upper_offsets(False, session.rig, 17)
-    for slot, clip in session.clips.items():
+    for slot in session.clips if slots is None else slots:
+        clip = session.clips[slot]
         before = after = 0
         for tick in range(clip.count):
             worlds = pose_matrices(session.rig, offsets, clip.sample(tick))
@@ -59,6 +64,11 @@ def check(iso, costume):
 
 
 if __name__ == '__main__':
-    disc = Path(sys.argv[sys.argv.index('--')+1])
-    for costume in (6, 8):
-        check(disc, costume)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('disc', type=Path)
+    parser.add_argument('--costumes', nargs='+', type=int, default=sorted(int(s[3:]) for s in SkirtContact.stems))
+    parser.add_argument('--motions', nargs='+', type=int)
+    args = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
+    for costume in args.costumes:
+        check(args.disc, costume, args.motions)
