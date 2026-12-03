@@ -9,7 +9,7 @@ from check_reference import Glb, compare
 from doa2u_head import posed_body_glb
 from doa2u_hair_normals import SecondarySurface
 from fighting_hair import bone_transform
-from doa2u_skirt import SkirtBinding
+from doa2u_skirt import Disc2Skirt, SkirtBinding
 from joints import inverse_affine
 from viewer_session import open_session
 
@@ -106,6 +106,34 @@ class Disc2Cloth:
             self.max_position_error = max(self.max_position_error, diff)
             self.position_samples += 1
 
+    def compare_simulation(self, portable, worlds, raw):
+        n = self.actor.native
+        particles = n.read(n.read(n.records + 0x48) + 0x14)
+        levels = self.binding.levels
+        worst = 0.
+        for level, ring in enumerate(portable.history):
+            for column, state in enumerate(ring):
+                at = particles + 64*(column*(levels+1)+level)
+                for component, vector in enumerate(state):
+                    native = struct.unpack('<3f', n.cpu.mem_read(at+16*component, 12))
+                    error = math.dist(native, vector)
+                    assert math.isfinite(error) and error < 1e-5, (column, level, component, error)
+                    worst = max(worst, error)
+        for column, point in enumerate(portable.hem):
+            at = particles + 64*(column*(levels+1)+levels)
+            error = math.dist(point, struct.unpack('<3f', n.cpu.mem_read(at, 12)))
+            assert math.isfinite(error) and error < 1e-5, (column, 'hem', error)
+            worst = max(worst, error)
+        positions, normals = portable.vertices(worlds)
+        for values, offset in ((positions, 0), (normals, 12)):
+            for v, value in values.items():
+                error = math.dist(value, struct.unpack_from('<3f', raw, 32*v+offset))
+                if not math.isfinite(error) or error >= 1e-5:
+                    raise ValueError(f'Cloth vertex {v} component {offset} differs by {error}')
+                worst = max(worst, error)
+        assert math.isfinite(worst) and worst < 1e-5, worst
+        return worst
+
     def step(self, tick, worlds=None):
         n = self.actor.native
         if worlds is None:
@@ -144,7 +172,7 @@ class Disc2Cloth:
         return raw, len(vertices)
 
 
-def replay(iso, character, costume, motion, tick, output=None, candidate=None, check_normals=False, check_particles=False):
+def replay(iso, character, costume, motion, tick, output=None, candidate=None, check_normals=False, check_particles=False, check_simulation=False):
     with iso.open('rb') as f:
         session = open_session(f.fileno(), character, -1, costume, character)
     if not session.ultimate:
@@ -153,8 +181,17 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
     cloth = Disc2Cloth(session, check_normals=check_normals, check_particles=check_particles)
+    portable = Disc2Skirt.for_costume(session.model, session.cat, session.stem) if check_simulation else None
+    if check_simulation and portable is None:
+        raise ValueError('This skirt has no portable solver')
+    worst = 0.
     for step, worlds in enumerate(retail_pose_frames(iso, session, cloth.actor, motion, tick+1)):
         raw, touched = cloth.step(step, worlds)
+        if portable:
+            portable.step(worlds)
+            worst = max(worst, cloth.compare_simulation(portable, worlds, raw))
+    if portable:
+        print('Portable cloth frames', tick+1, 'maximum state/vertex distance', worst)
     print(session.stem, 'motion', motion, 'tick', tick, 'object', cloth.obj,
           'position vertices', len(cloth.targets), 'total written vertices', touched,
           'contact selectors', sorted(cloth.contact_bones))
@@ -169,7 +206,7 @@ def replay(iso, character, costume, motion, tick, output=None, candidate=None, c
         assert len(raw) == 32*count and start+len(raw) <= len(model)
         model[start:start+len(raw)] = raw
         blob = posed_body_glb(model, session.cat, session.rig, clip, tick, hair=session.has_hair,
-                              stem=session.stem, select=session.select)
+                              stem=session.stem, select=session.select, skirt=False)
         if output:
             output.write_bytes(blob)
         if candidate:
@@ -185,9 +222,10 @@ if __name__ == '__main__':
     cli.add_argument('--motion', type=int, default=12)
     cli.add_argument('--tick', type=int, default=16)
     cli.add_argument('--output', type=Path)
+    cli.add_argument('--check-simulation', action='store_true', help='Check all particles, positions and normals every frame')
     cli.add_argument('--check-normals', action='store_true')
     cli.add_argument('--check-particles', action='store_true', help='Compare world particles with all written OBJ positions')
     cli.add_argument('--compare-glb', type=Path, help='Compare a saved frame with the retail cloth')
     args = cli.parse_args()
     replay(args.iso, args.character, args.costume, args.motion, args.tick, args.output, args.compare_glb,
-           args.check_normals, args.check_particles)
+           args.check_normals, args.check_particles, args.check_simulation)

@@ -177,7 +177,7 @@ class NativeActor:
         return result
 
 
-def compare_meshes(native, worlds, head, blob, stem="kas00"):
+def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
     model, cat, rig = native.model, native.cat, native.rig
     actual = Glb(blob)
     expected = {}
@@ -198,6 +198,11 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
                 replay = native.native
                 for v in replay.normal_targets.get(obj, ()):
                     normals[v] = struct.unpack('<3f', replay.cpu.mem_read(replay.buffers[obj]+32*v+12, 12))
+            if cloth and obj == cloth[0]:
+                assert sel == 2
+                assert len(cloth[1]) == 32*len(points)
+                for i, row in enumerate(struct.iter_unpack('<6f8x', cloth[1])):
+                    points[i], normals[i] = row[:3], row[3:]
             expected[obj] = [rigid(v,n,worlds[sel]) for v,n in zip(points,normals,strict=True)]
         else:
             at = rig.pos(0x64c8b0+16*sel)
@@ -276,6 +281,10 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
     used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
     head = None
+    from doa2u_skirt import Disc2Skirt
+    from check_doa2u_native_skirt import Disc2Cloth
+    garment = Disc2Cloth(session) if tick is not None and stem.lower() in Disc2Skirt.stems else None
+    cloth_frame = None
     matrix_error = center_error = 0.
     count = clip.count if tick is None else tick+1
     for frame, worlds in enumerate(retail_pose_frames(iso, session, native, slot, count)):
@@ -287,13 +296,15 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))
+        if garment:
+            cloth_frame = (garment.obj, garment.step(frame, worlds)[0])
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds)[native.native.head]
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
         blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select)
-        errors = compare_meshes(native,worlds,head,blob,stem)
+        errors = compare_meshes(native,worlds,head,blob,stem,cloth_frame)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors
 

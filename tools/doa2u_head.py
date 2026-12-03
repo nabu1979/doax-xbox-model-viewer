@@ -9,6 +9,7 @@ from fighting_costumes import catalog_from_iso
 from disc import Disc
 from fighting_hair import KasumiHair, sample_hair
 from doa2u_pose import pose_matrices, prepare, hair_worlds
+from doa2u_skirt import Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
 from doa3_object import add_object
@@ -240,7 +241,7 @@ def uses_split_wrists(companion):
     return (4,28) in pairs or (10,29) in pairs
 
 
-def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", select=5):
+def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", select=5, skirt=True):
     if not 0 <= tick < clip.count:
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
     prepared = prepare(exe, select)
@@ -248,10 +249,21 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     positions = None
     hair_object = None
     normals = None
-    if hair:
-        actor = KasumiHair(model, companion, ultimate=True)
+    actor = KasumiHair(model, companion, ultimate=True) if hair else None
+    cloth = Disc2Skirt.for_costume(model, companion, stem) if skirt else None
+    if actor or cloth:
+        count = max(cloth.world_count if cloth else 0, actor.world_count if actor else 0)
         for frame in range(tick):
-            actor.step(hair_worlds(prepared, clip.sample(frame), actor.world_count), emit_vertices=False)
+            sample = clip.sample(frame)
+            partial = hair_worlds(prepared, sample, count)
+            if actor:
+                actor.step(partial, emit_vertices=False)
+            if cloth:
+                cloth.step(partial)
+    if cloth:
+        cloth.step(worlds)
+        model = cloth.bake(model, worlds)
+    if actor:
         heads = actor.step(worlds)
         hair_object = actor.head
         points = heads[actor.head]
