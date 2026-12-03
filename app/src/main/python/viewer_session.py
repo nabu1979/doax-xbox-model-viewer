@@ -208,8 +208,8 @@ class FightingPose:
             blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
         else:
             pose = clip.sample(tick)
-            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False) if self.has_hair else None
-            blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose, hair_positions=hair)
+            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False, all_objects=True) if self.has_hair else None
+            blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose, hair_objects=hair)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

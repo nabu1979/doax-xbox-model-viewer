@@ -160,7 +160,7 @@ def read_head_strands(model, cat, ultimate):
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
             if (selector != 0xfffe or oid >= struct.unpack_from('<I', model, 24)[0] or oid in copies
-                    or (not ultimate and oid != (5 if block == p+76 else 0))):
+                    or (not ultimate and block == p+76 and oid != 5)):
                 raise ValueError('Unexpected hair mesh selector')
             if block == p+76:
                 head = oid
@@ -312,7 +312,7 @@ class KasumiHair:
     def __init__(self, model, cat, *, ultimate):
         self.ultimate = ultimate
         self.strands = list(read_head_strands(model, cat, ultimate))
-        if len(self.strands) not in ((1, 6, 8, 13) if ultimate else (16,)):
+        if len(self.strands) not in ((1, 6, 8, 13) if ultimate else (9, 16)):
             raise ValueError('Unsupported Kasumi head chain count')
         self.head = self.strands[0].head
         if any(strand.head != self.head for strand in self.strands):
@@ -360,8 +360,8 @@ def upper_pose(ultimate, offsets, pose):
     return chest, head
 
 
-def sample_hair(model, cat, rig, clip, tick, *, ultimate):
-    """Return the posed primary head vertices in glTF space after replay from frame zero."""
+def sample_hair(model, cat, rig, clip, tick, *, ultimate, all_objects=False):
+    """Replay through tick and return the primary head or every target object in glTF space."""
     if not 0 <= tick < clip.count:
         raise ValueError(f'Frame must be in 0..{clip.count-1}')
     actor = KasumiHair(model, cat, ultimate=ultimate)
@@ -374,4 +374,6 @@ def sample_hair(model, cat, rig, clip, tick, *, ultimate):
         pose = clip.sample(frame)
         worlds = hair_worlds(prepared, pose, actor.world_count) if ultimate else upper_pose(False, offsets, pose)
         positions = actor.step(worlds, emit_vertices=frame == tick)
-    return {vertex: (x, y, -z) for vertex, (x,y,z) in positions[actor.head].items()}
+    reflected = {oid: {vertex: (x, y, -z) for vertex, (x,y,z) in rows.items()}
+                 for oid, rows in positions.items() if all_objects or oid == actor.head}
+    return reflected if all_objects else reflected[actor.head]

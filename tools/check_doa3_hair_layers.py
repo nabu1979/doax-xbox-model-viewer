@@ -1,0 +1,82 @@
+"""Check Kasumi's ordinary-view head layers against the Japanese DOA3 3.1 executable."""
+import argparse
+import math
+from pathlib import Path
+import struct
+
+from unicorn import UC_HOOK_CODE
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EDI, UC_X86_REG_ESP
+
+from check_fighting_hair import Replay
+from check_reference import Glb
+from fighting_hair import upper_offsets, upper_pose
+from playback import gl_matrix, mirror
+from viewer_session import open_session
+
+
+def check(session, slot, tick, glb):
+    assert not session.ultimate and session.fighter == 'kasumi'
+    native = Replay(False, session.rig, session.model, session.cat)
+    offsets = upper_offsets(False, session.rig)
+    for frame in range(tick+1):
+        native.frame(frame, upper_pose(False, offsets, session.clips[slot].sample(frame)))
+    cpu = native.cpu
+    observed = []
+    def collect(machine, addr, size, user):
+        sp = machine.reg_read(UC_X86_REG_ESP)
+        assert (native.read(sp+4), native.read(sp+8)) == (0x3f800000, 0)
+        observed.append((machine.reg_read(UC_X86_REG_EAX), struct.unpack('<16f', cpu.mem_read(0xa49220, 64))))
+    queue = 0x17e1d0
+    cpu.mem_write(queue, b'\xc2\x08\0')
+    cpu.hook_add(UC_HOOK_CODE, collect, begin=queue, end=queue)
+
+    start, end = struct.unpack_from('<2I', session.cat, 8)
+    section = session.cat[start:end]
+    record, state = 0x1100000, 0x1101000
+    checked = set()
+    for at in range(0, len(section)-7, 8):
+        kind, off = struct.unpack_from('<2I', section, at)
+        if kind == 255:
+            break
+        if kind != 3:
+            continue
+        oid, mode, bone = struct.unpack_from('<HBB', section, off)
+        if bone != 1 or mode != 2:
+            continue
+        assert oid in native.buffers and oid not in checked
+        cpu.mem_write(record, section[off:off+28])
+        cpu.reg_write(UC_X86_REG_ECX, record)
+        cpu.reg_write(UC_X86_REG_EDX, state)
+        native.call(0x43740)
+        for view in (1, 2, 0):
+            observed.clear()
+            cpu.mem_write(0x584288, bytes([view]))
+            cpu.reg_write(UC_X86_REG_EDI, state)
+            native.call(0x437a0)
+            assert len(observed) == int(view == 0)
+        (pointer, world), = observed
+        assert pointer == native.read(native.objects+4*oid)
+        node, = (n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{oid}')
+        assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(world), strict=True)) < 1e-5
+        prim = glb.doc['meshes'][node['mesh']]['primitives'][0]
+        acc = glb.doc['accessors'][prim['attributes']['POSITION']]
+        actual = struct.iter_unpack('<3f', glb.view(acc['bufferView']))
+        count = native.vertex_counts[oid]
+        original = struct.iter_unpack('<3f20x', cpu.mem_read(native.buffers[oid], 32*count))
+        assert max(math.dist(mirror(p), q) for p,q in zip(original, actual, strict=True)) < 1e-5
+        checked.add(oid)
+    assert checked == native.targets.keys() - {native.head}
+    return checked
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('iso', type=Path)
+    cli.add_argument('glb', type=Path)
+    cli.add_argument('--costume', type=int, required=True)
+    cli.add_argument('--motion', type=int, default=12)
+    cli.add_argument('--tick', type=int, default=17)
+    args = cli.parse_args()
+    with args.iso.open('rb') as disc:
+        actor = open_session(disc.fileno(), 'kasumi', -1, args.costume, 'kasumi')
+    print('Verified head layer objects', sorted(check(actor, args.motion, args.tick, Glb(args.glb.read_bytes()))))

@@ -5,7 +5,7 @@ from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import uses_wrist_matrices, read_object, rigid_draws
+from doa3_object import hair_layer_draws, uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, upper_pose
 from joints import blended, frames, inverse_affine, xyz
@@ -53,6 +53,8 @@ class FightingSkin:
             self.offsets = self.prepared[0]
         else:
             self.draws = rigid_draws(session.cat)
+            if self.hair:
+                self.draws.extend(hair_layer_draws(session.cat))
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
@@ -88,16 +90,16 @@ class FightingSkin:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
                 influences = [(self.bone('world', bone), 0, 0, 0)] * count
                 weights = [UNIT] * count
-                if self.hair and obj == self.hair.head:
+                if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
                     if bone != 1:
                         raise ValueError("Hair target is not attached to the head bone")
                     # Both games move only XYZ of these head vertices. Keep each authored
                     # normal in head space even while the hair point moves independently.
                     for strand in self.hair.strands:
-                        for ring in strand.copies[self.hair.head]:
+                        for ring in strand.copies.get(obj, ()):
                             for vertex in ring:
                                 positions[vertex] = (0., 0., 0.)
-                                influences[vertex] = (self.bone('hair', vertex), 0, 0, 0)
+                                influences[vertex] = (self.bone('hair', obj, vertex), 0, 0, 0)
             yield obj, mesh, positions, normals, influences, weights
 
         for (a,b), (obj, samples, targets) in self.joints.items():
@@ -173,7 +175,7 @@ class FightingSkin:
                     upper = (hair_worlds(self.prepared, motion, self.hair.world_count) if self.session.ultimate
                              else upper_pose(False, self.offsets[:2], motion))
                     self.hair.step(upper, emit_vertices=False)
-                points = self.hair.step(worlds)[self.hair.head]
+                points = self.hair.step(worlds)
                 self.hair_slot, self.hair_tick = slot, tick
             self.frames[slot,tick] = self.packet(worlds, points)
         return self.frames[slot,tick]
@@ -196,7 +198,7 @@ class FightingSkin:
             else:
                 if kind == 'hair':
                     matrix = worlds[1].copy()
-                    matrix[12:15] = xyz(worlds[1], points[a], True)
+                    matrix[12:15] = xyz(worlds[1], points[a][rest[0]], True)
                 else:
                     b, p = rest
                     matrix = worlds[a].copy()

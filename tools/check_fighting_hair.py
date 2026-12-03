@@ -137,7 +137,7 @@ class Replay:
                     assert oid == self.head
                 self.head = oid
             if oid not in self.buffers:
-                assert len(self.buffers) < 2
+                assert 0x1900000 + 0x40000*(len(self.buffers)+1) <= self.worlds
                 self.install_buffer(model, oid)
             self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
         secondary_fields = range(sibling, sibling+20, 4) if sibling else ()
@@ -280,12 +280,13 @@ def motion_frame(iso, motion, tick, output, candidate=None):
           '/', len(delta), 'max at tick', max(delta), 'max through tick', max_difference,
           'portable max vertex/state error', vertex_error, state_error)
     if output is not None or candidate is not None:
-        positions = {vertex: mirror(xyz) for vertex, xyz in zip(sorted(native.targets[native.head]), primary, strict=True)}
+        hair_objects = {obj: dict(zip(sorted(native.targets[obj]), map(mirror, points), strict=True))
+                        for obj, points in positions.items()}
         if ultimate:
             blob = head_glb(model, cat, rig, torso=True, angles=pose[9:12],
-                            chest_angles=pose[6:9], hair_positions=positions)
+                            chest_angles=pose[6:9], hair_positions=hair_objects[native.head])
         else:
-            blob = body_glb(model, 'kas00', cat, rig, 5, pose, hair_positions=positions)
+            blob = body_glb(model, 'kas00', cat, rig, 5, pose, hair_objects=hair_objects)
         if output is not None:
             output.write_bytes(blob)
         if candidate is not None:

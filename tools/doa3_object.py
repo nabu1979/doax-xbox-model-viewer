@@ -17,7 +17,7 @@ from joints import inverse_affine
 from model_skeleton import multiply
 
 
-KASUMI_BODY_COSTUMES = {0, 1, 6, 11, 14}
+KASUMI_BODY_COSTUMES = {0, 1, 6, 11, 12, 14, 15}
 
 
 def strip_faces(strip, positions, normals):
@@ -242,6 +242,26 @@ def rigid_draws(companion):
     return draws
 
 
+def hair_layer_draws(companion):
+    """Select normal-view type-3 draws attached directly to the head bone."""
+    start, end = struct.unpack_from('<2I', companion, 8)
+    section = memoryview(companion)[start:end]
+    result = []
+    for at in range(0, len(section)-7, 8):
+        kind, record = struct.unpack_from('<2I', section, at)
+        if kind == 255:
+            return result
+        if kind != 3:
+            continue
+        obj, mode, bone = struct.unpack_from('<HBB', section, record)
+        if mode == 2 and bone == 1:
+            if (any(struct.unpack_from('<3f', section, record+4))
+                    or any(struct.unpack_from('<3H', section, record+20)) or (bone, obj) in result):
+                raise ValueError("Unsupported head layer transform or repeated draw")
+            result.append((bone, obj))
+    raise ValueError("Missing end of secondary directory")
+
+
 def rigid_objects(companion):
     return tuple(obj for bone, obj in rigid_draws(companion) if bone < 17)
 
@@ -290,8 +310,12 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None):
     parts = rigid_draws(companion)
+    if hair_objects is None:
+        hair_objects = {parts[1][1]: hair_positions}
+    if select == 5:
+        parts.extend(hair_layer_draws(companion))
     seam_sources = {}
     records = joint_records(companion, seam_sources=seam_sources)
     table = exe.word(exe.pos(0x2dc578 + select*4))
@@ -310,8 +334,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     for slot, ordinal in parts:
         mesh = read_object(model, ordinal, base_color_only=True)
         rigid[ordinal] = mesh
-        node = add_object(doc, stem, ordinal, materials, mesh,
-                          position_overrides=hair_positions if slot == 1 else None)
+        node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=hair_objects.get(ordinal))
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(worlds[slot])]
@@ -373,8 +396,8 @@ def export(path, select, row, column, ordinal, destination, *, head=False, bust=
                     clip, frame = body_clip(disc, members, motion, action, tick)
                     pose = clip.sample(frame)
                     if hair:
-                        hair_positions = sample_hair(model, companion, exe, clip, frame, ultimate=False)
-                glb = body_glb(model, variant['stem'], companion, exe, select, pose, hair_positions=hair_positions)
+                        hair_positions = sample_hair(model, companion, exe, clip, frame, ultimate=False, all_objects=True)
+                glb = body_glb(model, variant['stem'], companion, exe, select, pose, hair_objects=hair_positions)
             else:
                 glb = upper_glb(model, variant['stem'], companion, exe, select, torso=bust)
         else:

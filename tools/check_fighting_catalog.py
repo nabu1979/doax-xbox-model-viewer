@@ -68,6 +68,7 @@ def check_ultimate_hair(session):
 def check_sampled_poses(session, iso, fighter, outfit, live, path):
     from check_doa2u_body import check as check_ultimate_body
     from check_doa3_costume_seams import check as check_doa3_body
+    from check_doa3_hair_layers import check as check_doa3_layers
 
     if session.ultimate and session.has_hair:
         check_ultimate_hair(session)
@@ -80,6 +81,8 @@ def check_sampled_poses(session, iso, fighter, outfit, live, path):
                 check_ultimate_body(iso, slot, tick, path, outfit, fighter)
             else:
                 check_doa3_body(iso, outfit, slot, tick, path, fighter)
+                if session.has_hair:
+                    check_doa3_layers(session, slot, tick, Glb(path.read_bytes()))
 
 
 def check(iso, *, verify_poses=False):
