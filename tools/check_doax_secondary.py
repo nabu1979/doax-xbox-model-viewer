@@ -13,7 +13,7 @@ from joints import inverse_affine
 from model_animation import parse_clip
 from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
-from playback import Playback, clip_catalog, mirror
+from playback import HEAD_HAIR_SLOTS, Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
 from secondary import Chain, TIE_OUTFITS, add, read_strands, local_frames, transform
 from wardrobe import suits
@@ -214,8 +214,9 @@ def attachment_worlds(fd, key, outfit, poses):
     cpu.mem_write(0xfc0100,bytes.fromhex('db e3'))
     cpu.emu_start(0xfc0100,0xfc0102)
     result = {}
-    for i,(kind,p) in enumerate(entries[:2]):
-        assert kind == 0
+    for i,(kind,p) in enumerate(entries):
+        if kind != 0:
+            continue
         oid = data[p+5]
         address = 0x10a0000+0x1000*oid
         word(0x1090000+4*oid,address)
@@ -262,16 +263,22 @@ def verify_costume(fd, key, outfit, native, worlds, path):
         print(key,outfit,slot,tick,'native vs frozen',worst,flush=True)
 
 
-def check_leifang_hair(fd, path):
-    """Compare the six head chains with the original writer, backwards seeks and frozen GLBs."""
+def check_head_hair(fd, path, character):
+    """Compare head chains with the original writer, backwards seeks and frozen GLBs."""
     cache, results = {}, {}
-    for record in range(6):
-        _, samples = trace(fd, 'leifang', -1, record, (61, 62), cache)
+    records = range(6) if character == 'leifang' else HEAD_HAIR_SLOTS[character]
+    motion = read_character(fd, character, -1)[2][-1]
+    slots = [slot for slot in clip_catalog(motion) if 61 <= slot <= 63][:2]
+    assert len(slots) == 2
+    for record in records:
+        _, samples = trace(fd, character, -1, record, slots, cache)
         for pose, vertices in samples.items():
-            results.setdefault(pose, {}).update(vertices)
+            combined = results.setdefault(pose, {})
+            assert combined.keys().isdisjoint(vertices)
+            combined.update(vertices)
     for outfit in (-1, 18):
-        session = Playback(fd, 'leifang', outfit)
-        live = Glb(session.preview(61, 0))
+        session = Playback(fd, character, outfit)
+        live = Glb(session.preview(slots[0], 0))
         body, cat, *_ = session.assets
         head = read_mesh(body, 2)
         start = next(i for i, address, _, _ in head.streams if address == session.hair.buffer)
@@ -279,7 +286,9 @@ def check_leifang_hair(fd, path):
         from playback import joint_meshes
         assert 0 not in {d['object'] for d in draws} | {r[0] for r in joint_meshes(cat)}
         for (slot, tick), vertices in sorted(results.items(), reverse=True):
-            assert len(vertices) == len(session.hair.vertices) == 792
+            assert vertices.keys() == session.hair.vertices.keys()
+            if character == 'leifang':
+                assert len(vertices) == 792
             session.save(slot, tick, path)
             frozen = Glb(path.read_bytes())
             label = session.char['stem'] + '_obj_2'
@@ -292,7 +301,11 @@ def check_leifang_hair(fd, path):
             assert error < 1e-5, (outfit, slot, tick, error)
             matrices = list(struct.iter_unpack('<16f', session.matrices(slot, tick)))
             compare_pose(live, matrices, frozen, session.chest_weight(slot,tick))
-            print('leifang',outfit,slot,tick,'head GLB maximum error',error,flush=True)
+            print(character,outfit,slot,tick,'head GLB maximum error',error,flush=True)
+
+
+def check_leifang_hair(fd, path):
+    check_head_hair(fd, path, 'leifang')
 
 
 def tie_families(fd, key):
@@ -358,16 +371,51 @@ def check_family(fd,key,outfit,path,variants=()):
         verify_costume(fd,key,outfit,native,{(*pose,1):w[0] for pose,w in poses.items()},path)
 
 
+def check_single_ties(fd, key, path):
+    from secondary import SINGLE_TIES
+    families = {}
+    for outfit in sorted(SINGLE_TIES[key]):
+        _, _, (_, _, model, cat, motion) = read_character(fd, key, outfit)
+        section, entries = directory(cat)
+        assert [kind for kind, _ in entries] == [0, 1, 1, 1, 1]
+        draws, skipped = companion_draws(cat)
+        assert not skipped and all(draw['object'] != 2 for draw in draws)
+        (stream,) = read_mesh(model, 2).streams
+        assert stream[2:] == (32, 130)
+        families.setdefault(section, []).append(outfit)
+    if not families:
+        return
+    slots = [i for i in clip_catalog(motion) if 61 <= i <= 63][:2]
+    assert len(slots) == 2
+    for variants in families.values():
+        first = variants[0]
+        native, cache = {}, {}
+        for entry in range(1, 5):
+            obj, samples = trace(fd, key, first, entry, slots, cache)
+            assert obj == 2
+            for pose, vertices in samples.items():
+                native.setdefault(pose, {}).setdefault(obj, {}).update(vertices)
+        worlds = attachment_worlds(fd, key, first, {pose: cache[pose][0] for pose in native})
+        for outfit in variants:
+            verify_costume(fd, key, outfit, dict(reversed(list(native.items()))), worlds, path)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
     parser.add_argument('--leifang-hair', action='store_true', help='Verify the two motions and both wardrobe selections')
+    parser.add_argument('--head-hair', choices=['leifang', *HEAD_HAIR_SLOTS], help='Check a registered head against its own two motion timelines')
+    parser.add_argument('--single-ties', action='store_true', help='Check every registered single attachment for this wearer')
     parser.add_argument('--character', choices=list(roster()))
     parser.add_argument('--outfit', type=int, choices=(1,18,19,20))
     args = parser.parse_args()
     with args.iso.open('rb') as iso, TemporaryDirectory() as tmp:
-        if args.leifang_hair:
-            check_leifang_hair(iso.fileno(), Path(tmp)/'frozen.glb')
+        if args.leifang_hair or args.head_hair:
+            check_head_hair(iso.fileno(), Path(tmp)/'frozen.glb', args.head_hair or 'leifang')
+            raise SystemExit(0)
+        if args.single_ties:
+            for key in ([args.character] if args.character else roster()):
+                check_single_ties(iso.fileno(), key, Path(tmp)/'frozen.glb')
             raise SystemExit(0)
         if args.outfit is None:
             inventory(iso.fileno())

@@ -22,6 +22,17 @@ def gl_matrix(m):
     return [-x if (i // 4 == 2) != (i % 4 == 2) else x for i, x in enumerate(m)]
 
 
+# Primary head-buffer chains verified against the retail CAT writer. Sibling
+# buffers in these records belong to the alternate, undisplayed head mesh.
+HEAD_HAIR_SLOTS = {
+    "hitomi": (24, 28, 29, 32, 33, 34, 35, 36, 37),
+    "ayane": (0, 1, 2, 4, 5, 6, 7, 8, 9),
+    "kasumi": (4, 5, 8, 9, 10, 11, 12),
+    "tina": (0, 3, 4, 5, 6, 9, 10, 11, 12),
+    "christie": (0, 1),
+}
+
+
 def clip_catalog(bank):
     seen, result = set(), {}
     for slot, p in enumerate(struct.unpack_from('<1000I', bank)):
@@ -93,12 +104,16 @@ class Playback:
         if len(self.eyelids) != 1 or self.eyelids.keys() & self.bindings[0].keys():
             raise ValueError("Unexpected eye binding in this character")
         self.blinks = eye_scripts(self.rig)
+        self.split_head_skin = key in HEAD_HAIR_SLOTS
         self.hair = None
         if key == "helena":
             self.hair = HelenaHair(body, cat)
         elif key == "leifang":
             self.hair = HeadHair(body, read_strands(body, cat, range(6), 0xfffe, 2, 1))
-        self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"])
+        elif self.split_head_skin:
+            slots = HEAD_HAIR_SLOTS[key]
+            self.hair = HeadHair(body, read_strands(body, cat, slots, 0xfffe, 2, 1))
+        self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"], key)
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
         if self.costume:
@@ -237,6 +252,8 @@ class Playback:
         # Filament has a per-skin joint limit. The actor and garment can share
         # rig nodes while each uses a compact skin of its own.
         palettes = [{}, {}] if self.costume else None
+        if self.split_head_skin:
+            palettes = [*(palettes or [{}]), {}]
         chest_weight = self.chest_weight(slot, tick)
         for label,model,draws,extra,bound in ((self.char['stem'],body,body_draws,inserts,self.bindings[0]),
                                         (self.char['title'],suit,suit_draws,{},self.bindings[1])):
@@ -250,7 +267,9 @@ class Playback:
                 amount = 0. if is_eye else chest_weight
                 for i, values in shapes:
                     pos[i] = values[0]
-                skin = int(palettes is not None and model is suit)
+                skin = int(self.costume is not None and model is suit)
+                if self.split_head_skin and model is body and oid == self.hair.object_id:
+                    skin = len(palettes) - 1
                 local_ids = ids
                 if palettes is not None:
                     palette = palettes[skin]

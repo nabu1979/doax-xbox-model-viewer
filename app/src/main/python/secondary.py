@@ -338,7 +338,7 @@ SEED_SCALE = sine_cosine(0.)[1] ** 2
 
 
 class GarmentStrands:
-    def __init__(self, model, cat, outfit):
+    def __init__(self, model, cat, outfit, single=False):
         self.strands = []
         self.streams = {}
         self.extra_draws = []
@@ -347,7 +347,8 @@ class GarmentStrands:
             return
         _, _, section, end, _ = companion_header(cat)
         data = memoryview(cat)[section:end]
-        for i, oid in enumerate((2, 3)):
+        objects = (2,) if single else (2, 3)
+        for i, oid in enumerate(objects):
             kind, p = struct.unpack_from('<II', data, i*8)
             identity_attachment = (
                 bytes(data[p:p+12]) == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
@@ -356,9 +357,9 @@ class GarmentStrands:
             if kind != 0 or not identity_attachment:
                 raise ValueError('Unexpected costume attachment transform')
             self.extra_draws.append(dict(object=oid, bone=0))
-            start = 2 + 4*i
+            start = len(objects) + 4*i
             self.add_stream(model, oid, read_strands(model, cat, range(start,start+4), 0xfff8, oid, 0))
-        if data[80] != 0xff:
+        if data[40 * len(objects)] != 0xff:
             raise ValueError('Unexpected costume attachment directory')
 
     def add_stream(self, model, oid, strands):
@@ -394,7 +395,23 @@ TIE_OUTFITS = frozenset((*range(1, 10), *range(24, 31), *range(121, 124),
                          *range(130, 133), *range(231, 238), *range(242, 245)))
 
 
-def garment_strands(model, cat, outfit):
+# Single rigid attachment and four CAT chains, verified on each wearer.
+COMMON_SINGLE_TIES = frozenset((53, 54, 55, 56, 57,))
+SINGLE_TIES = {
+    "hitomi": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 326, 327},
+    "ayane": COMMON_SINGLE_TIES | {214, 215, 216, 217, 255, 256, 257, 258, 326, 327},
+    "kasumi": COMMON_SINGLE_TIES | {214},
+    "tina": COMMON_SINGLE_TIES,
+    "helena": COMMON_SINGLE_TIES,
+    "leifang": COMMON_SINGLE_TIES,
+    "lisa": COMMON_SINGLE_TIES,
+    "christie": COMMON_SINGLE_TIES,
+}
+
+
+def garment_strands(model, cat, outfit, wearer):
+    if outfit in SINGLE_TIES.get(wearer, ()):
+        return GarmentStrands(model, cat, outfit, single=True)
     if outfit in (18, 19, 20) or outfit in TIE_OUTFITS:
         return GarmentStrands(model, cat, outfit)
     return None
