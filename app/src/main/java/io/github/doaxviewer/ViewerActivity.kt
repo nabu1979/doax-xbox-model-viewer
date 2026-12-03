@@ -304,8 +304,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             styleButton(this)
             fun setMenuVisible(visible: Boolean) {
                 dock.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-                text = if (visible) "メニューを隠す" else "メニューを表示"
-                contentDescription = text
+                text = if (visible) "非表示" else "表示"
+                contentDescription = if (visible) "メニューを非表示" else "メニューを表示"
             }
             setMenuVisible(state?.getBoolean("menuVisible", true) ?: true)
             setOnClickListener { setMenuVisible(dock.visibility != View.VISIBLE) }
