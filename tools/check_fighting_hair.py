@@ -144,7 +144,13 @@ class Replay:
                 continue
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
-            assert selector == 0xfffe or (not self.ultimate and selector == 0xffff and not sibling)
+            rigid = (not self.ultimate and selector < 0x1000 and not (points or copies or sibling)
+                     and data[src:src+3] == bytes((1, 1, 1)))
+            if rigid:
+                oid = selector
+                assert oid < struct.unpack_from('<I', model, 24)[0]
+            else:
+                assert selector == 0xfffe or (not self.ultimate and selector == 0xffff and not sibling)
             if block == src+0x4c and selector == 0xfffe:
                 if index:
                     assert oid == self.head
@@ -152,7 +158,8 @@ class Replay:
             if oid not in self.buffers:
                 assert 0x1580000 + 0x40000*(len(self.buffers)+1) <= self.worlds
                 self.install_buffer(model, oid)
-            self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
+            if not rigid:
+                self.targets[oid].update(copy_vertices(data, points, copies, data[src], self.vertex_counts[oid]))
         secondary_fields = range(sibling, sibling+20, 4) if sibling else ()
         for at in (*range(src+0x48, src+0x64, 4), *secondary_fields):
             offset, = struct.unpack_from('<I', data, at)

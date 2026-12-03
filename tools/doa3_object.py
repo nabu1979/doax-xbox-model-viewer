@@ -344,7 +344,7 @@ def uses_wrist_matrices(parts, joints):
         a in (19, 20) or b in (19, 20) for a, b in joints)
 
 
-def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None):
+def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None, hair_objects=None, hair_matrices=None):
     parts = rigid_draws(companion)
     animated_hair = hair_objects is not None
     if hair_objects is None:
@@ -384,7 +384,9 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         world = worlds[slot]
-        if ordinal in draw_offsets:
+        if hair_matrices and ordinal in hair_matrices:
+            world = hair_matrices[ordinal]
+        elif ordinal in draw_offsets:
             world = list(world)
             world[12:15] = xyz(world, draw_offsets[ordinal], True)
         node['matrix'] = [(-v if (i//4 == 2) != (i%4 == 2) else v) for i,v in enumerate(world)]

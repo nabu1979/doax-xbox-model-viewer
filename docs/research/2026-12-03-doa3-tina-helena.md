@@ -41,4 +41,6 @@ PYTHONPATH=app/src/main/python:tools python tools/check_doa3_material_stages.py 
 PYTHONPATH=app/src/main/python:tools python tools/check_fighting_contacts.py DOA3.iso --character hika --costume 0 --motion 61
 ```
 
-衣装03には別のメッシュ選択指定がある。上表は衣装00・01・02の平坦なステージでの原作計算との比較で、ゲーム画面との目視比較は未実施。
+衣装03では、頭部のOBJ 0とポニーテールのOBJ 40に加え、頭部の小物3個（OBJ 8・26・72）を独立して描く。原作の描画関数 `0x3d3b0` の分岐 `0x3d5f5` は、それぞれの1節のチェーンから2つの角度を求め、頭部に対する小物の向きと付け根の位置を決める。再生・シーク・静止GLBに同じ行列を適用した。[描画時の行列照合](../../tools/check_fighting_hair.py)
+
+衣装03の個人モーション5本・全298フレームで、小物3個の行列成分は原作との差が8.1×10⁻⁸未満だった。15姿勢で表示用スキンと静止GLBを比較。モーション012の18フレーム目をBlender 4.3.2で開き、38メッシュ・17,014三角形・埋め込み画像43枚を確認した。上記4衣装の接触判定は平坦なステージを前提としており、ゲーム画面との目視比較は未実施。

@@ -11,7 +11,7 @@ from unicorn.x86_const import UC_X86_REG_ESI
 from viewer_session import open_session, personal_bank
 
 
-def check(session, bank, action):
+def action_sources(session, bank, action):
     if session.ultimate:
         update, cursor, clock, selection = 0xdf8a0, 0x8a75fc, 0x8a7618, 0x8a6bdc
     else:
@@ -24,9 +24,6 @@ def check(session, bank, action):
     native.write(cursor, base+start)
     native.write(clock + 0x14, 1, 1, 1)  # source frame, next wait, next command
     clip = session.clips[session.clips.ACTION_BASE + action]
-    sources = {}
-    events = []
-    previous = None
     for tick in range(clip.count + 1):
         native.cpu.reg_write(UC_X86_REG_ESI, 0)
         native.call(update)
@@ -36,15 +33,23 @@ def check(session, bank, action):
             assert native.read(clock+0x30) == 1, (action, tick, 'expected action release')
             break
         assert native.read(clock+0x30) == 0, (action, tick, 'premature release')
-        if slot != previous:
-            events.append((tick, slot, frame))
-            previous = slot
-        if slot not in sources:
-            sources[slot] = read_clip(session.clips.personal.data, slot, ultimate=session.ultimate)
-        assert clip.sample(tick) == sources[slot].sample(frame-1), (action, tick, slot, frame)
+        yield slot, frame - 1
         # Advance one integer MOT sample. The retail scheduler decides whether
         # to resume the script and may replace BOTH the source slot and time.
         native.write(clock+0x14, frame+1)
+
+
+def check(session, bank, action):
+    clip = session.clips[session.clips.ACTION_BASE + action]
+    sources, events = {}, []
+    previous = None
+    for tick, (slot, frame) in enumerate(action_sources(session, bank, action)):
+        if slot != previous:
+            events.append((tick, slot, frame + 1))
+            previous = slot
+        if slot not in sources:
+            sources[slot] = read_clip(session.clips.personal.data, slot, ultimate=session.ultimate)
+        assert clip.sample(tick) == sources[slot].sample(frame), (action, tick, slot, frame)
     print(session.fighter, action, clip.count, 'frames; (action tick, MOT, one-based start)', events, flush=True)
     return clip.count
 

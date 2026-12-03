@@ -1,4 +1,4 @@
-"""Disc 2 hair contact frames and normals on the long ponytail's two-sided strips."""
+"""Disc 2 contact frames and strip normals for hair and garments."""
 from dataclasses import dataclass
 import math
 import struct
@@ -63,34 +63,53 @@ def contact_inverse(matrix):
 
 
 @dataclass(frozen=True)
-class HairSurface:
+class SecondarySurface:
     sources: tuple
     faces: tuple
     destinations: dict
     rest: dict
+    seeds: dict
 
     @classmethod
     def read(cls, data, at, model, stream, vertex_count):
         count, sources, constants, strips, front, back = struct.unpack_from('<6I', data, at)
-        if not 0 < count <= 256 or constants:
-            raise ValueError('Unsupported hair normal source table')
+        if not 0 < count <= 256:
+            raise ValueError('Unsupported secondary normal source table')
         offsets = struct.unpack_from(f'<{count}I', data, sources)
-        if any(not offset or offset % 32 or offset//32 >= vertex_count for offset in offsets):
-            raise ValueError('Invalid hair surface position')
-        ids = tuple(offset//32 for offset in offsets)
+        if any(offset % 32 or offset//32 >= vertex_count for offset in offsets):
+            raise ValueError('Invalid secondary surface position')
+        ids = tuple(offset//32 if offset else None for offset in offsets)
+        seeds = {}
+        if constants:
+            while (point := struct.unpack_from('<H', data, constants)[0]) != 0xffff:
+                if point >= count or point in seeds:
+                    raise ValueError('Invalid initial secondary normal')
+                seeds[point] = struct.unpack_from('<3f', data, constants+4)
+                constants += 20
         faces = []
+        previous = None
         while (length := struct.unpack_from('<I', data, strips)[0]):
-            parity, a, b = struct.unpack_from('<3I', data, strips+4)
-            if parity > 1 or length > count:
-                raise ValueError('Unsupported hair surface strip')
-            strips += 16
+            parity, = struct.unpack_from('<I', data, strips+4)
+            strips += 8
+            if parity == 0xffffffff and previous is not None:
+                # The restart repeats the preceding penultimate point. Its first face has zero area.
+                a, parity = previous
+                b = a
+            elif parity in (0, 1):
+                a, b = struct.unpack_from('<2I', data, strips)
+                strips += 8
+            else:
+                raise ValueError('Invalid secondary strip restart')
+            if length > count:
+                raise ValueError('Invalid secondary strip length')
             for j in range(length):
                 c, = struct.unpack_from('<I', data, strips)
-                if max(a, b, c) >= count:
-                    raise ValueError('Invalid hair surface triangle')
+                if max(a, b, c) >= count or any(ids[i] is None for i in (a, b, c)):
+                    raise ValueError('Invalid secondary surface triangle')
                 faces.append((a, b, c, (parity+j)%2))
                 a, b = b, c
                 strips += 4
+            previous = a, (parity + length + 1) % 2
         dest = {}
         for sign, cursor in ((1, front), (-1, back)):
             if not cursor:
@@ -99,20 +118,20 @@ class HairSurface:
                 copies, = struct.unpack_from('<I', data, cursor)
                 cursor += 4
                 if copies > vertex_count:
-                    raise ValueError('Invalid hair surface normal count')
+                    raise ValueError('Invalid secondary surface normal count')
                 for _ in range(copies):
                     offset, = struct.unpack_from('<I', data, cursor)
                     v, component = divmod(offset, 32)
                     if component != 12 or v >= vertex_count or v in dest:
-                        raise ValueError('Invalid hair surface normal destination')
+                        raise ValueError('Invalid secondary surface normal destination')
                     dest[v] = (point, sign)
                     cursor += 4
-        rest = {v: struct.unpack_from('<3f', model, stream+32*v) for v in set(ids) | dest.keys()}
-        return cls(ids, tuple(faces), dest, rest)
+        rest = {v: struct.unpack_from('<3f', model, stream+32*v) for v in (set(ids) - {None}) | dest.keys()}
+        return cls(ids, tuple(faces), dest, rest, seeds)
 
     def normals(self, positions):
-        points = [positions.get(i, self.rest[i]) for i in self.sources]
-        accum = [[0., 0., 0.] for _ in points]
+        points = [positions.get(i, self.rest[i]) if i is not None else None for i in self.sources]
+        accum = [self.seeds.get(i, (0., 0., 0.)) for i in range(len(points))]
         for a, b, c, flipped in self.faces:
             u = [f32(y-x) for x,y in zip(points[a],points[b])]
             v = [f32(z-y) for y,z in zip(points[b],points[c])]

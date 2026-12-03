@@ -98,10 +98,14 @@ class FightingSkin:
                 weights = mesh.weights
             else:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
-                rigid = (self.bone('hair_anchor', obj) if self.hair and obj in self.hair.draw_offsets
-                         else self.bone('world', bone))
-                if obj in self.accessories:
+                if self.hair and obj in self.hair.rigid_draws:
+                    rigid = self.bone('hair_rigid', obj)
+                elif self.hair and obj in self.hair.draw_offsets:
+                    rigid = self.bone('hair_anchor', obj)
+                elif obj in self.accessories:
                     rigid = self.bone('accessory', obj)
+                else:
+                    rigid = self.bone('world', bone)
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
                 if self.hair and obj in self.hair.targets and (not session.ultimate or obj == self.hair.head):
@@ -211,12 +215,15 @@ class FightingSkin:
     def packet(self, worlds, points):
         skirt = self.skirt.points(worlds) if self.skirt else {}
         hair_normals = {obj: surface.normals(points[obj]) for obj,surface in self.hair.surfaces.items()} if self.hair else {}
+        rigid_hair = self.hair.rigid_matrices(worlds) if self.hair else {}
         axes = {}
         out = bytearray(64*len(self.bones)+4)
         for key, j in self.bones.items():
             kind, a, *rest = key
             if kind == 'world':
                 matrix = worlds[a]
+            elif kind == 'hair_rigid':
+                matrix = rigid_hair[a]
             elif kind == 'accessory':
                 bone, offset = self.accessories[a]
                 matrix = worlds[bone].copy()

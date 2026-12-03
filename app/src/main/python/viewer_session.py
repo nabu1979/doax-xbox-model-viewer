@@ -64,7 +64,7 @@ DOA2U_HAIR_MODELS = {
     "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
     "leifan": (3, 44, 45, 46), "tina": (*range(11), *range(12, 17)),
 }
-DOA3_HAIR_MODELS = {"hika": (0, 1, 2), "hitomi": (2, 4, 5, 9, 10, 11), "tina": (0, 1, 2, 3)}
+DOA3_HAIR_MODELS = {"hika": (0, 1, 2, 3), "hitomi": (2, 4, 5, 9, 10, 11), "tina": (0, 1, 2, 3)}
 
 
 def disc2_hairstyles(fighter, variants, available):
@@ -283,15 +283,17 @@ class FightingPose:
     def preview(self, slot, tick):
         from doa2u_head import posed_body_glb
         from doa3_object import body_glb
-        from fighting_hair import sample_hair
+        from fighting_hair import sample_hair_pose
 
         clip = self.clips[slot]
         if self.ultimate:
             blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair, stem=self.stem, select=self.select)
         else:
             pose = clip.sample(tick)
-            hair = sample_hair(self.model, self.cat, self.rig, clip, tick, ultimate=False, all_objects=True, select=self.select) if self.has_hair else None
-            blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose, hair_objects=hair)
+            hair, matrices = (sample_hair_pose(self.model, self.cat, self.rig, clip, tick, ultimate=False,
+                                               all_objects=True, select=self.select) if self.has_hair else (None, None))
+            blob = body_glb(self.model, self.stem, self.cat, self.rig, self.select, pose,
+                            hair_objects=hair, hair_matrices=matrices)
         self.frame_key, self.frozen = (slot, tick), blob
         return blob
 

@@ -1,5 +1,6 @@
 """Compare the Disc 2 kas00 pose with the retail MOT reader, IK, hair and CAT vertex writer."""
 import argparse
+from itertools import islice
 import math
 from pathlib import Path
 import struct
@@ -9,7 +10,6 @@ from check_reference import Glb
 from disc import Disc
 from doa2u_head import posed_body_glb, primary_draws, uses_split_wrists
 from doa2u_pose import pose_matrices, prepare
-from doa3_motion import read_clip
 from doa3_neck import joint_records
 from fighting_costumes import catalog_from_iso
 from joints import inverse_affine, xyz
@@ -235,23 +235,40 @@ def compare_meshes(native, worlds, head, blob, stem="kas00"):
     return pos_error, normal_error
 
 
+def retail_pose_frames(iso, session, actor, slot, count):
+    from check_fighting_action_chains import action_sources
+    from viewer_session import personal_bank
+
+    motions = session.clips
+    if slot >= motions.ACTION_BASE:
+        _, _, archives = catalog_from_iso(iso)
+        filename = Path(personal_bank(session.fighter)).with_suffix('.bin').name
+        entry, = (e for e in archives['doa2/datahdd.afs'].values() if e['name'].lower() == filename)
+        with iso.open('rb') as disc:
+            commands = Disc(disc.fileno()).read(entry['offset'], entry['size'])
+        sources = action_sources(session, commands, slot - motions.ACTION_BASE)
+        bank = motions.personal.data
+    else:
+        bank = motions.common.data if slot >= motions.COMMON_BASE else motions.personal.data
+        source = slot - motions.COMMON_BASE if slot >= motions.COMMON_BASE else slot
+        sources = ((source, tick) for tick in range(count))
+
+    previous_slot, previous_tick = None, -1
+    for source, tick in islice(sources, count):
+        if source != previous_slot or tick <= previous_tick:
+            actor.select(bank, source)
+        yield actor.frame(tick)
+        previous_slot, previous_tick = source, tick
+
+
 def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
-    from viewer_session import open_session, personal_bank
-    from doa3_motion import FighterMotions
+    from viewer_session import open_session
     with iso.open('rb') as f:
         session = open_session(f.fileno(), character, -1, costume, character)
     if not session.ultimate:
         raise ValueError('Expected DOA2 Ultimate Disc 2')
     rig, model, cat, stem = session.rig, bytes(session.model), bytes(session.cat), session.stem
-    _, _, archives = catalog_from_iso(iso)
-    filename = personal_bank(character)
-    if slot >= FighterMotions.COMMON_BASE:
-        filename = 'comon.mot'
-        slot -= FighterMotions.COMMON_BASE
-    item, = (entry for entry in archives['doa2/datahdd.afs'].values() if entry['name'].lower() == filename)
-    with iso.open('rb') as f:
-        bank = Disc(f.fileno()).read(item['offset'],item['size'])
-    clip = read_clip(bank,slot,ultimate=True)
+    clip = session.clips[slot]
     if tick is not None and not 0 <= tick < clip.count:
         raise ValueError('Tick outside clip')
     prepared = prepare(rig,session.select)
@@ -259,10 +276,9 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
     used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
     head = None
-    native.select(bank,slot)
     matrix_error = center_error = 0.
-    for frame in range(clip.count if tick is None else tick+1):
-        worlds = native.frame(frame)
+    count = clip.count if tick is None else tick+1
+    for frame, worlds in enumerate(retail_pose_frames(iso, session, native, slot, count)):
         pose = clip.sample(frame)
         if native.packed_root:
             raw = native.native.cpu.mem_read(native.pose+0x3c+12*native.root_group, 12)
