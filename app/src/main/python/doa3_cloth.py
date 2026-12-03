@@ -268,6 +268,10 @@ class Disc3Skirt(PelvisCloth):
     }
 
     axis_panels = {
+        "aya00": ((20, 4, 9), (21, 10, 24)),
+        "aya01": ((20, 4, 9), (21, 10, 24)),
+        "gen00": ((5, 4, 8), (6, 10, 28)),
+        "gen02": ((5, 4, 8), (6, 10, 28)),
         "gok01": ((14, 7, 14), (15, 13, 28)),
         "gok02": ((14, 7, 14), (15, 13, 28)),
         "gok03": ((17, 0, 0),),
@@ -281,11 +285,13 @@ class Disc3Skirt(PelvisCloth):
         "nin01": ((15, 8, 19), (16, 14, 36)),
         "sam00": ((6, 0, 0),),
         "sui00": ((25, 7, 19), (26, 13, 38)),
+        "sui03": ((15, 7, 15), (16, 13, 30), (19, 4, 9), (20, 10, 24)),
+        "sui04": ((15, 7, 15), (16, 13, 30), (19, 4, 9), (20, 10, 24)),
         "tin00": ((33, 0, 1), (36, 7, 14), (37, 13, 28)),
         "tin01": ((13, 7, 15), (14, 13, 30)),
         "tin02": ((13, 7, 14), (14, 13, 28)),
         "zac00": ((0, 6, 11), (1, 12, 26)),
-        "zac03": ((0, 7, 14), (1, 13, 29)),
+        "zac03": ((0, 7, 14), (1, 13, 29), (2, 4, 7), (3, 10, 22)),
     }
     open_panels = {
         "aya00": ((0, 2, 3),),
@@ -367,6 +373,7 @@ class Disc3Skirt(PelvisCloth):
             angles = struct.unpack_from(f'<{count}i', section, at) if at else [-1]*count
             self.column_limit = Disc3ColumnLimit(section, offset, self.roots, angles)
             self.world_count = max(15, self.world_count)
+        self.has_contact_table = bool(struct.unpack_from('<I', section, pos+0x48)[0])
         project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
         self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
 
@@ -443,13 +450,16 @@ class Disc3Skirt(PelvisCloth):
                 for i in (0, len(ring)-1):
                     ring[i] = constrain_contact(self.point_contacts, root[i], ring[i], contact_length,
                                                 poses, inverses, False)
-            ends = [add(a, d) for a, d in zip(root, ring)]
-            for bone, project, args in self.volumes:
-                local = [bone_transform(inverses[bone], p, True, False) for p in ends]
-                for i in range(int(open_level), len(local)):
-                    local[i-1], local[i] = project(args, local[i-1], local[i])
-                ends = [bone_transform(poses[bone], p, True, False) for p in local]
-            ring = [subtract(p, a) for p, a in zip(ends, root)]
+            # The original keeps the direction when the contact table is absent.
+            # Adding it to the root and subtracting again loses precision.
+            if self.has_contact_table:
+                ends = [add(a, d) for a, d in zip(root, ring)]
+                for bone, project, args in self.volumes:
+                    local = [bone_transform(inverses[bone], p, True, False) for p in ends]
+                    for i in range(int(open_level), len(local)):
+                        local[i-1], local[i] = project(args, local[i-1], local[i])
+                    ends = [bone_transform(poses[bone], p, True, False) for p in local]
+                ring = [subtract(p, a) for p, a in zip(ends, root)]
             root, bias = self.store_level(updated, root, ring, velocities, shifts, bias, joined)
             if not self.initial:
                 floor = f32(floor - f32(.001))

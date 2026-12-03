@@ -265,6 +265,27 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(surface.normals({})[9], (0., 0., 0.))
         self.assertEqual(surface.normals({}, ((0.,0.,0.), (0.,0.,0.), (0.,1.,0.)))[9], (0., 0., 1.))
 
+    def test_disc3_cloth_keeps_direction_when_contact_table_is_absent(self):
+        from doa3_cloth import Disc3Skirt
+        from model_skeleton import f32, identity
+
+        model, _, _ = two_strip_model()
+        section = bytearray(160)
+        section[:8] = bytes((1, 2, 0, 0, 0, 1, 1, 255))
+        struct.pack_into('<10f', section, 12, .01, 0, 0, 0, .01, 0, 1, 0, 0, 1)
+        struct.pack_into('<7I', section, 0x34, 0, 0, 96, 100, 116, 0, 0)
+        struct.pack_into('<i', section, 96, -16384)
+        struct.pack_into('<3f', section, 100, 1., 1., 0.)
+        struct.pack_into('<I', section, 116, 0)
+        section[121] = 255  # An explicitly present table with no contact shapes.
+        length = f32(.01)
+        for table, expected in ((0, length), (120, f32(1. + length) - 1.)):
+            with self.subTest(table=table):
+                struct.pack_into('<I', section, 0x48, table)
+                cloth = Disc3Skirt(model, section, 0)
+                cloth.step([identity()])
+                self.assertEqual(cloth.history[0][0][1], (expected, 0., 0.))
+
     def test_disc3_cloth_axis_selects_the_radial_plane(self):
         from doa3_cloth import Disc3Skirt
 
