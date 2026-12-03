@@ -43,6 +43,14 @@ DOA2U_OUTFITS = {
 }
 
 
+# CAT models with per-vertex hair updates checked against the original program.
+DOA2U_HAIR_MODELS = {
+    "ayane": (*range(18), 19), "hitomi": (*range(12), 14, 15),
+    "leifan": (3, 44, 45, 46), "tina": (*range(11), *range(12, 17)),
+}
+DOA3_HAIR_MODELS = {"hitomi": (2, 4, 5, 9, 10, 11), "tina": (0, 1, 2, 3)}
+
+
 def disc2_hairstyles(fighter, variants, available):
     """Group registered model IDs by the game's costume menu row."""
     if fighter not in ("kasumi", "leifan"):
@@ -213,10 +221,8 @@ class FightingPose:
             self.cat = normalize_companion(read(dvd, chosen['cat'], self.stem + '.cat'))
             archives = {'loadfile.afs': dvd}
             mot_archive = dvd
-        self.has_hair = (fighter == 'kasumi' or
-                         (not self.ultimate and fighter == 'tina' and self.outfit in (0,1,2,3)) or
-                         (not self.ultimate and fighter == 'hitomi' and self.outfit in (2,4,5,9,10,11)) or
-                         (self.ultimate and fighter == 'leifan' and self.outfit in (3,44,45,46)))
+        hair_models = DOA2U_HAIR_MODELS if self.ultimate else DOA3_HAIR_MODELS
+        self.has_hair = fighter == 'kasumi' or self.outfit in hair_models.get(fighter, ())
         banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
         pairs = {a.name.lower()[:-4] for _,entries in archives.values() for a,b in zip(entries, entries[1:])
                  if a.size >= 40 and b.size >= 20 and a.name.lower().endswith('.xpr')
