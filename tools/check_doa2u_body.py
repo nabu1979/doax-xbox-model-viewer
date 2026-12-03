@@ -107,6 +107,45 @@ class NativeActor:
         return struct.iter_unpack('<3f3f8x',n.cpu.mem_read(self.vertices,count*32))
 
 
+    def check_primary_strand_draw(self, worlds, obj, draw_bone):
+        """Read the normal primary draw when its bone differs from the strand's simulation bone."""
+        from unicorn import UC_HOOK_CODE
+        n = self.native
+        ctx, cat_addr = 0x1100000, 0x1200000
+        matrices, rigid, palette = 0x1290000, 0x1292000, 0x1292010
+        start, end = struct.unpack_from('<2I', self.cat, 4)
+        for offset in range(start, end-7, 8):
+            value, kind = struct.unpack_from('<II', self.cat, offset)
+            if kind == 1:
+                break
+            assert kind
+        else:
+            raise ValueError('Missing primary draw list')
+        n.cpu.mem_write(cat_addr+start, self.cat[start:end])
+        n.write(ctx, n.objects, n.read(self.actor+0x34), cat_addr+start+value)
+        n.write(ctx+0x28, matrices)
+        n.write(ctx+0x30, 0x5af30, 0x5b940)
+        n.cpu.mem_write(matrices, b''.join(struct.pack('<16f', *w) for w in worlds))
+        handle = n.read(n.objects+4*obj)
+        captured = []
+        def draw(cpu, address, size, user):
+            if cpu.reg_read(UC_X86_REG_ECX) == handle:
+                assert address == rigid and n.read(handle+0x24) == n.buffers[obj]
+                captured.append(bytes(cpu.mem_read(0xea6080, 64)))
+        hooks = []
+        prev = bytes(n.cpu.mem_read(0x64c8a8, 8))
+        try:
+            for callback in (rigid, palette):
+                n.cpu.mem_write(callback, b'\xc3')
+                hooks.append(n.cpu.hook_add(UC_HOOK_CODE, draw, begin=callback, end=callback))
+            n.write(0x64c8a8, rigid, palette)
+            n.call(0x5aef0, ctx, 0)
+        finally:
+            for h in hooks:
+                n.cpu.hook_del(h)
+            n.cpu.mem_write(0x64c8a8, prev)
+        assert captured == [struct.pack('<16f', *worlds[draw_bone])], (obj, draw_bone, captured)
+
     def shared_draws(self, worlds, objects):
         """Run registration, the vertex writer and both retail draw lists on shared buffers."""
         from unicorn import UC_HOOK_CODE
@@ -269,7 +308,8 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
                 for v in replay.normal_targets.get(obj, ()):
                     normals[v] = struct.unpack('<3f', replay.cpu.mem_read(replay.buffers[obj]+32*v+12, 12))
             if obj in native.native.embedded_parents:
-                assert sel == native.native.embedded_parents[obj]
+                if sel != native.native.embedded_parents[obj]:
+                    native.check_primary_strand_draw(worlds, obj, sel)
                 replay = native.native
                 raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
                 points, normals = zip(*((row[:3], row[3:]) for row in struct.iter_unpack('<6f8x', raw)))
@@ -411,7 +451,7 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
         if native.packed_root:
             raw = native.native.cpu.mem_read(native.pose+0x3c+12*native.root_group, 12)
             assert struct.unpack('<3I', raw) == tuple(angle.units for angle in pose[3:6])
-        actual = pose_matrices(prepared,pose, split_wrists=uses_split_wrists(cat))
+        actual = pose_matrices(prepared,pose, split_wrists=uses_split_wrists(cat), body_objects=session.body_strands)
         for i in used:
             matrix_error = max(matrix_error, max(abs(a-b) for a,b in zip(actual[i],worlds[i])))
             center_error = max(center_error, math.dist(actual[i][12:15],worlds[i][12:15]))

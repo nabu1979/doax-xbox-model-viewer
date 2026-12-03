@@ -52,7 +52,7 @@ def move(matrix, xyz):
     return result
 
 
-def strand_angle(y, x):
+def atan_radians(y, x):
     # Disc 2 0x2836c0 rounds the rational atan approximation at each SSE operation.
     if x == 0. and y == 0.:
         return 0
@@ -69,7 +69,11 @@ def strand_angle(y, x):
         angle = f32(math.copysign(f32(math.pi/2), ratio) - angle)
     if math.copysign(1., x) < 0:
         angle = f32(angle + math.copysign(f32(math.pi), y))
-    return int(f32(angle*ANGLE_UNITS))
+    return angle
+
+
+def strand_angle(y, x):
+    return int(f32(atan_radians(y, x)*ANGLE_UNITS))
 
 
 def rigid_strand_matrices(head, inverse, strand, links):
@@ -173,7 +177,70 @@ def place_limb(limb, offsets, pose, bones):
     bones[limb.end] = orient(tip,[motion_angle(v) for v in pose[limb.rotation:limb.rotation+3]])
 
 
-def pose_matrices(prepared, pose, *, split_wrists=True):
+def wrist_product(left, right):
+    # The four SSE products and each addition in the retail matrix multiply round to float32.
+    result = []
+    for row in range(4):
+        for column in range(4):
+            x, y, z, w = (f32(left[4*row+k]*right[4*k+column]) for k in range(4))
+            result.append(f32(f32(f32(x+y)+z)+w))
+    return result
+
+
+def wrist_axis_rotation(axis, sine, cosine, factor, *, symmetric=False):
+    matrix = identity()
+    for row in range(3):
+        for column in range(3):
+            first, second = row, column
+            if symmetric and row < column:
+                first, second = column, row
+            product = f32(f32(factor*axis[first])*axis[second])
+            matrix[4*row+column] = f32(product+cosine) if row == column else product
+    for i in range(3):
+        a, b = (i+1)%3, (i+2)%3
+        component = f32(sine*axis[i])
+        matrix[4*a+b] = f32(matrix[4*a+b]+component)
+        matrix[4*b+a] = f32(matrix[4*b+a]-component)
+    return matrix
+
+
+def wrist_swing(hand, forearm):
+    # 0x285840 sums the x, z, y products and reuses each off-diagonal product.
+    products = [f32(hand[i]*forearm[i]) for i in range(3)]
+    cosine = f32(f32(products[0]+products[2])+products[1])
+    denominator = f32(1+cosine)
+    if denominator <= f32(1e-15):
+        return identity()
+    axis = [f32(f32(hand[a]*forearm[b])-f32(hand[b]*forearm[a]))
+            for a, b in ((1, 2), (2, 0), (0, 1))]
+    return wrist_axis_rotation(axis, 1., cosine, f32(1/denominator), symmetric=True)
+
+
+def wrist_blend(first, second, weight):
+    # The interpolation at 0x285b40 uses the Disc 2 reciprocal-length and atan routines.
+    transposed = identity()
+    for row in range(3):
+        for column in range(3):
+            transposed[4*row+column] = first[4*column+row]
+    relative = wrist_product(second, transposed)
+    axis = [f32(relative[i]-relative[j]) for i, j in ((6, 9), (8, 2), (1, 4))]
+    x, y, z = (f32(v*v) for v in axis)
+    squared = f32(f32(x+y)+z)
+    length = 0.
+    if squared:
+        inverse = ultimate_inverse_length(squared)
+        length = f32(1/inverse)
+        axis = [f32(v*inverse) for v in axis]
+    trace_cosine = f32((relative[10]+relative[5]+relative[0]-1)*.5)
+    angle = atan_radians(f32(.5*length), trace_cosine)
+    sine, cosine = polynomial_sine_cosine(f32(angle*weight))
+    rotation = wrist_axis_rotation(axis, sine, cosine, f32(1-cosine))
+    result = wrist_product(rotation, first)
+    result[12:15] = [f32(first[i]+f32(weight*f32(second[i]-first[i]))) for i in range(12,15)]
+    return result
+
+
+def pose_matrices(prepared, pose, *, split_wrists=True, body_objects=()):
     offsets, limbs = prepared
     bones = [identity() for _ in range(32)]
     bones[2], bones[0], bones[1] = torso(pose,offsets)
@@ -187,17 +254,20 @@ def pose_matrices(prepared, pose, *, split_wrists=True):
 
     # The CAT uses both wrist frames. Preserve the initial alignment at the
     # hand before the game interpolates the forearm and the secondary frame.
+    product, align, interpolate = multiply, swing, blend
+    if any(isinstance(binding, tuple) and binding[0] in (4, 10) for binding in body_objects):
+        product, align, interpolate = wrist_product, wrist_swing, wrist_blend
     for forearm,hand,inner,wrist in ((4,5,24,28),(10,11,25,29)):
-        aligned = multiply(bones[hand], swing(bones[hand], bones[forearm]))
+        aligned = product(bones[hand], align(bones[hand], bones[forearm]))
         aligned[12:15] = bones[forearm][12:15]
         bones[wrist] = aligned.copy()
         bones[wrist][12:15] = bones[hand][12:15]
-        bones[forearm] = blend(bones[forearm],aligned,.5)
-        bones[inner] = blend(bones[forearm],aligned,.5) if split_wrists else bones[forearm].copy()
+        bones[forearm] = interpolate(bones[forearm],aligned,.5)
+        bones[inner] = interpolate(bones[forearm],aligned,.5) if split_wrists else bones[forearm].copy()
     return bones
 
 
-def hair_worlds(prepared, pose, world_count):
+def hair_worlds(prepared, pose, world_count, *, body_objects=()):
     if world_count <= 2:
         return torso(pose, prepared[0])[1:]
-    return pose_matrices(prepared, pose)[:world_count]
+    return pose_matrices(prepared, pose, body_objects=body_objects)[:world_count]

@@ -458,7 +458,7 @@ def check_costume_motion(iso, character, costume, motion, last=None):
     worst = [0., 0., 0.]
     for tick in range(last+1):
         pose = clip.sample(tick)
-        worlds = (pose_matrices(prepared, pose) if ultimate else
+        worlds = (pose_matrices(prepared, pose, body_objects=session.body_strands) if ultimate else
                   doa3_hair_worlds(session.rig, offsets, pose, max(17, actor.world_count)))
         original = native.frame(tick, worlds)
         vertex, state = compare_frame(native, actor, original, actor.step(worlds))

@@ -225,7 +225,8 @@ class FightingSkin:
             self.frame_slot = slot
         if tick not in self.frames:
             pose = clip.sample(tick)
-            worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists) if self.session.ultimate
+            worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists,
+                                    body_objects=self.session.body_strands) if self.session.ultimate
                       else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
             points = {}
             if self.hair or self.cloths:
@@ -239,7 +240,7 @@ class FightingSkin:
                                   [cloth.world_count for cloth in self.cloths.values()])
                 for i in range(self.secondary_tick+1, tick):
                     motion = clip.sample(i)
-                    partial = (hair_worlds(self.prepared, motion, world_count) if self.session.ultimate
+                    partial = (hair_worlds(self.prepared, motion, world_count, body_objects=self.session.body_strands) if self.session.ultimate
                                else doa3_hair_worlds(self.session.rig, self.offsets, motion, world_count))
                     if self.hair:
                         self.hair.step(partial, emit_vertices=False)

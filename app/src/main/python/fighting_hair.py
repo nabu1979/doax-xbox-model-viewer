@@ -580,7 +580,7 @@ def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False
         offsets = upper_offsets(False, rig, 17 if actor.world_count > 2 else 2, select)
     for frame in range(tick+1):
         pose = clip.sample(frame)
-        worlds = hair_worlds(prepared, pose, actor.world_count) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
+        worlds = hair_worlds(prepared, pose, actor.world_count, body_objects=body_objects) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
         positions = actor.step(worlds, emit_vertices=frame == tick)
     reflected = {oid: {vertex: (x, y, -z) for vertex, (x,y,z) in rows.items()}
                  for oid, rows in positions.items() if all_objects or oid == actor.head}

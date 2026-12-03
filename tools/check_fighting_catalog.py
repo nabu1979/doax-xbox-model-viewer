@@ -66,7 +66,7 @@ def check_hair(session):
         hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate, body_objects=session.body_strands)
         for tick in range(clip.count):
             motion = clip.sample(tick)
-            worlds = ultimate_pose(prepared, motion) if session.ultimate else doa3_pose(session.rig, offsets, motion, wrists=hair.world_count > 17)
+            worlds = ultimate_pose(prepared, motion, body_objects=session.body_strands) if session.ultimate else doa3_pose(session.rig, offsets, motion, wrists=hair.world_count > 17)
             compare_frame(original, hair, original.frame(tick, worlds), hair.step(worlds))
 
 
