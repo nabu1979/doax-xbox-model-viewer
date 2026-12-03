@@ -94,6 +94,7 @@ BODY_STRANDS = {
         "aya16": (8, 22),
         "aya19": (0,),
         "bas00": (3,),
+        "bas01": (4,),
         "bas02": (14, 30),
         "bas03": (8, 9, 10, 11, 47, 48, 49, 50),
         "bay03": (11, 12, 30, 31, 16, 17, 35, 36),
@@ -133,7 +134,7 @@ BODY_STRANDS = {
         "kor10": (3, 4, 5, 6),
         "kor11": (2, 3, 4, 5),
         "lei00": (24, 25),
-        "lei01": (24, 25),
+        "lei01": (24, 25, 8, 9),
         "lei03": (23, 24),
         "lei05": (28, 29),
         "lei06": (0, 1),
@@ -170,6 +171,19 @@ BODY_STRANDS = {
         "zac02": (1,),
         "zac03": (9, 10, 26, 27, 14, 15, 31, 32),
         "zac06": (1,),
+    },
+}
+
+
+# Garment chains that update vertices inside an existing (bone, object) draw.
+BODY_MESH_STRANDS = {
+    False: {
+        "hik00": ((0, 2),),
+        "hik01": ((0, 1),),
+        "hik02": ((0, 1),),
+        "kas00": ((2, 6), (4, 16), (10, 31), (7, 23), (13, 38)),
+    },
+    True: {
     },
 }
 
@@ -383,7 +397,8 @@ class FightingPose:
             archives = {'loadfile.afs': dvd}
             mot_archive = dvd
         hair_models = DOA2U_HAIR_MODELS if self.ultimate else DOA3_HAIR_MODELS
-        self.body_strands = BODY_STRANDS[self.ultimate].get(self.stem, ())
+        self.body_strands = (BODY_STRANDS[self.ultimate].get(self.stem, ())
+                             + BODY_MESH_STRANDS[self.ultimate].get(self.stem, ()))
         self.has_hair = bool(self.body_strands) or fighter == 'kasumi' or self.outfit in hair_models.get(fighter, ())
         banks = personal_bank_entries(mot_archive[1], ultimate=self.ultimate)
         pairs = {a.name.lower()[:-4] for _,entries in archives.values() for a,b in zip(entries, entries[1:])

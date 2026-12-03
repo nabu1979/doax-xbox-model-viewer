@@ -10,6 +10,7 @@ from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC
 from check_fighting_hair import Replay
 from check_reference import Glb
 from doa3_motion import pose_matrices
+from doa3_object import rigid_draws
 from fighting_hair import upper_offsets
 from playback import gl_matrix, mirror
 from viewer_session import open_session
@@ -20,7 +21,8 @@ def check(session, slot, tick, glb):
     native = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
     offsets = upper_offsets(False, session.rig, 17, session.select)
     for frame in range(tick+1):
-        native.frame(frame, pose_matrices(session.rig, offsets, session.clips[slot].sample(frame)))
+        worlds = pose_matrices(session.rig, offsets, session.clips[slot].sample(frame))
+        native.frame(frame, worlds)
     cpu = native.cpu
     observed = []
     def collect(machine, addr, size, user):
@@ -58,6 +60,10 @@ def check(session, slot, tick, glb):
         (pointer, world), = observed
         assert pointer == native.read(native.objects+4*oid)
         submitted.append((oid, world))
+    primary = rigid_draws(session.cat)
+    for obj, bone in native.embedded_parents.items():
+        assert primary.count((bone, obj)) == 1
+        submitted.insert(0, (obj, worlds[bone]))
     objects = {obj for obj, _ in submitted}
     assert objects == native.targets.keys() - {native.head}
     nodes = {obj: iter([n for n in glb.doc['nodes'] if n['name'] == f'{session.stem}_obj_{obj}'])

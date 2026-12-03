@@ -62,6 +62,7 @@ class Replay:
         self.direct_draws = []
         self.rigid_objects = set()
         self.anchor_sources = set()
+        self.embedded_parents = {}
         self.normal_targets = {}
         self.vertex_counts = {}
         self.pose_bones = {0, 1}
@@ -100,7 +101,8 @@ class Replay:
                 if bone != 1:
                     target, = struct.unpack_from('<I', data, src+0x4c)
                     selector, obj = struct.unpack_from('<2H', data, target)
-                    if (obj if selector == 0xffff else selector) not in body_objects:
+                    key = (bone, obj) if selector == 0xfffe else obj if selector == 0xffff else selector
+                    if key not in body_objects:
                         continue
                 self.pose_bones.add(bone)
                 self.register(data, src, chest_contacts, model)
@@ -168,7 +170,7 @@ class Replay:
             self.anchor_sources.add(data[src+2])
         record, state = self.records+0x68*index, self.states+0x1000*index
         contact, = struct.unpack_from('<I', data, src+0x48)
-        while data[contact+1] != 255:
+        while contact and data[contact+1] != 255:
             self.pose_bones.add(data[contact])
             contact += 28
         sibling, = struct.unpack_from('<I', data, src+0x60)
@@ -187,7 +189,9 @@ class Replay:
                         self.install_buffer(model, oid)
                 continue
             assert selector == 0xfffe or (selector == 0xffff and (self.ultimate or not sibling))
-            if block == src+0x4c and selector == 0xfffe:
+            if selector == 0xfffe and data[src+1] != 1:
+                self.embedded_parents[oid] = data[src+1]
+            if block == src+0x4c and selector == 0xfffe and data[src+1] == 1:
                 if self.head is not None:
                     assert oid == self.head
                 self.head = oid
@@ -226,7 +230,7 @@ class Replay:
                         if rel:
                             assert rel < len(data)
                             self.write(self.section+normals+field, self.section+rel)
-        if not chest_contacts:
+        if not chest_contacts and struct.unpack_from('<I', data, src+0x48)[0]:
             # Counterfactual: only omit bone 0. Preserve the head contacts and their order.
             pos, = struct.unpack_from('<I', data, src+0x48)
             filtered = bytearray()
@@ -387,6 +391,29 @@ def motion_frame(iso, motion, tick, output, candidate=None):
             print(edition, candidate.name, "saved GLB maximum errors", errors)
 
 
+def check_garment_seams(session, native):
+    """Check whether the original joint seam commands read any updated garment vertex."""
+    if not native.embedded_parents:
+        return
+    from doa3_neck import joint_records
+    seams = {}
+    joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=seams)
+    for records in seams.values():
+        for _, obj, stream in records:
+            if obj not in native.embedded_parents:
+                continue
+            words = iter(v for v, in struct.iter_unpack('<I', stream))
+            for src in words:
+                if src == 0xffffffff:
+                    break
+                vertex, keep_normal = divmod(src, 32)
+                assert vertex not in native.targets[obj], ('seam reads moving position', obj, vertex)
+                assert keep_normal or vertex not in native.normal_targets.get(obj, ()), ('seam reads moving normal', obj, vertex)
+                for dest in words:
+                    if dest == 0xffffffff:
+                        break
+
+
 def check_costume_motion(iso, character, costume, motion, last=None):
     """Verify every simulated point, normal and direct draw through the selected frame."""
     from viewer_session import open_session
@@ -402,6 +429,7 @@ def check_costume_motion(iso, character, costume, motion, last=None):
     ultimate = session.ultimate
     native = Replay(ultimate, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
     actor = KasumiHair(session.model, session.cat, ultimate=ultimate, body_objects=session.body_strands)
+    check_garment_seams(session, native)
     if ultimate:
         from doa2u_pose import pose_matrices, prepare
         prepared = prepare(session.rig, session.select)

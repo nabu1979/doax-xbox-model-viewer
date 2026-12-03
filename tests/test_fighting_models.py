@@ -189,6 +189,17 @@ class PersonalBankTest(unittest.TestCase):
 
 
 class KasumiAssemblyTest(unittest.TestCase):
+    def test_doa3_x_capsule_keeps_second_coordinate_until_projection(self):
+        from fighting_hair import project_contact
+        from model_skeleton import f32
+
+        capsule = tuple(map(f32, (0., .07, .17, .21, -.04, .04)))
+        point = tuple(map(f32, (-.07, .013, .166)))
+        projected, hit = project_contact(2, capsule, point, ultimate=False)
+        self.assertTrue(hit)
+        self.assertEqual(tuple(map(f32, projected)),
+                         (-0.07378853857517242, -0.006826692260801792, 0.1781233251094818))
+
     def test_fighting_sphere_in_bone_space(self):
         from fighting_hair import project_contact
 

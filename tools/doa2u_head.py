@@ -211,8 +211,8 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
         if op == 1:
             has_hair = selector == 1 if hair_object is None else obj == hair_object
             node = add_object(doc, stem, obj, materials, reflected(mesh),
-                              position_overrides=hair_positions if has_hair else None,
-                              normal_overrides=hair_normals if has_hair else None)
+                              position_overrides=(layer_positions or {}).get(obj, hair_positions if has_hair else None),
+                              normal_overrides=(layer_normals or {}).get(obj, hair_normals if has_hair else None))
             node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
         else:
             at = exe.pos(0x64c8b0+16*selector)
@@ -278,8 +278,8 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     strand_layers = []
     if actor:
         matrices = actor.rigid_matrices(worlds)
-        strand_layers = [(obj, actor.target_bones[obj], actor.draw_offsets[obj], matrices.get(index))
-                         for index, obj in enumerate(actor.direct_objects)]
+        strand_layers = [(obj, parent, root, matrices.get(index))
+                         for index, (parent, obj, root) in enumerate(actor.direct_parts)]
     return full_body_glb(model, companion, exe, worlds, hair_positions=positions.get(hair_object),
                          hair_normals=normals.get(hair_object), hair_object=hair_object,
                          layer_positions=positions, layer_normals=normals, strand_layers=strand_layers,

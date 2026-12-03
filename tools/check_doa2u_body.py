@@ -268,6 +268,11 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth=None):
                 replay = native.native
                 for v in replay.normal_targets.get(obj, ()):
                     normals[v] = struct.unpack('<3f', replay.cpu.mem_read(replay.buffers[obj]+32*v+12, 12))
+            if obj in native.native.embedded_parents:
+                assert sel == native.native.embedded_parents[obj]
+                replay = native.native
+                raw = replay.cpu.mem_read(replay.buffers[obj], 32*replay.vertex_counts[obj])
+                points, normals = zip(*((row[:3], row[3:]) for row in struct.iter_unpack('<6f8x', raw)))
             if cloth and obj == cloth[0]:
                 assert sel == 2
                 assert len(cloth[1]) == 32*len(points)

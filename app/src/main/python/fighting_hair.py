@@ -31,8 +31,8 @@ def project_contact(kind, args, point, *, ultimate):
         projected = list(point)
         projected[axis] = f32(point[axis] + (distance if face%2 else -distance))
         return tuple(projected), True
-    if kind == 5 and not ultimate:
-        # DOA3 keeps each coordinate inside the stored lower/upper limits.
+    if kind == 5:
+        # Each coordinate is independently clamped to its stored lower/upper limits.
         clamped = tuple(max(lo, min(hi, value)) for value, lo, hi in
                         zip(point, args[::2], args[1::2], strict=True))
         return clamped, any(value != original for value, original in zip(clamped, point))
@@ -92,7 +92,7 @@ def project_contact(kind, args, point, *, ultimate):
         scale = f32(f32(radius-distance)/distance) if distance else 1.
         return tuple(f32(v+f32(d*scale)) for v,d in zip(point,delta)), True
     # The x87 handler keeps its second fixed coordinate on the FPU stack.
-    retained = 1 if kind == 2 and args[0] == 2. else 2
+    retained = 1 if kind == 2 and args[0] in (0., 2.) else 2
     delta = [value if axis == retained else f32(value) for axis, value in enumerate(delta)]
     length = math.hypot(*delta)
     distance = f32(length)
@@ -156,13 +156,20 @@ class Strand:
         return tuple(self.copies) if self.separate_draw else ()
 
 
+def garment_binding(selector, obj, parent):
+    """An in-place vertex update is identified by its parent bone and mesh."""
+    if selector == 0xfffe:
+        return parent, obj
+    return obj if selector == 0xffff else selector
+
+
 def read_head_strands(model, cat, ultimate, body_objects=()):
     start, end = struct.unpack_from('<2I', cat, 8)
     if not 0 < start < end <= len(cat):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
     bones = (*range(17), *CONTACT_FRAMES) if ultimate else range(17)
-    shapes_supported = (0, 1, 2, 3, 4) if ultimate else (0, 1, 2, 3, 4, 5)
+    shapes_supported = range(6)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
         if kind == 255:
@@ -175,7 +182,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                 continue
             target, = struct.unpack_from('<I', data, p+76)
             selector, obj = struct.unpack_from('<2H', data, target)
-            selected = obj if selector == 0xffff else selector
+            selected = garment_binding(selector, obj, parent)
             if selected not in body_objects:
                 continue
         anchor_offset, = struct.unpack_from('<I', data, p+68)
@@ -196,7 +203,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             raise ValueError('Unsupported strand binding')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
-        while data[contact+1] != 255:
+        while contact and data[contact+1] != 255:
             bone, typ, *args = struct.unpack_from('<BBxx6f', data, contact)
             if bone not in bones or typ not in shapes_supported:
                 raise ValueError('Unsupported head-chain contact')
@@ -426,23 +433,30 @@ class KasumiHair:
         self.strands = list(read_head_strands(model, cat, ultimate, body_objects))
         if not self.strands:
             raise ValueError('Missing head chain')
-        self.head = next((s.head for s in self.strands if not s.separate_draw), self.strands[0].head)
-        if any(strand.head != self.head for strand in self.strands if not strand.separate_draw):
+        self.head = next((s.head for s in self.strands if s.parent == 1 and not s.separate_draw), self.strands[0].head)
+        if any(s.head != self.head for s in self.strands if s.parent == 1 and not s.separate_draw):
             raise ValueError('Inconsistent primary hair target')
-        self.draw_offsets = {obj: strand.root for strand in self.strands if strand.separate_draw
-                             for obj in strand.copies}
-        self.direct_objects = tuple(obj for strand in self.strands for obj in strand.draw_objects)
-        self.rigid_draws = {obj for strand in self.strands for obj in strand.rigid_objects}
-        self.target_bones = {obj: strand.parent for strand in self.strands for obj in strand.copies}
-        self.targets = set(self.target_bones)
-        if any(self.target_bones[obj] != s.parent for s in self.strands for obj in s.copies):
-            raise ValueError('Conflicting strand coordinate spaces')
-        if not set(body_objects) <= self.draw_offsets.keys():
+        self.direct_parts = []
+        self.rigid_indices = set()
+        for strand in self.strands:
+            for obj in strand.draw_objects:
+                if strand.rigid_objects:
+                    self.rigid_indices.add(len(self.direct_parts))
+                self.direct_parts.append((strand.parent, obj, strand.root))
+        self.direct_objects = tuple(obj for _, obj, _ in self.direct_parts)
+        vertex_strands = [s for s in self.strands if not s.rigid_objects]
+        self.target_bones = {obj: s.parent for s in vertex_strands for obj in s.copies}
+        self.draw_offsets = {obj: s.root for s in vertex_strands if s.separate_draw for obj in s.copies}
+        self.targets = {obj for s in self.strands for obj in s.copies}
+        if any(self.target_bones[obj] != s.parent for s in vertex_strands for obj in s.copies):
+            raise ValueError('Conflicting vertex update coordinate spaces')
+        embedded = {(s.parent, s.head) for s in self.strands if not s.separate_draw}
+        if not set(body_objects) <= set(self.direct_objects) | embedded:
             raise ValueError('Missing garment strand target')
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
         self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
         parents = {parent for parent, _ in self.extended.values()}
-        self.world_count = 1 + max(set(self.target_bones.values()) | {k for k in contact_bones if k < 128} | parents)
+        self.world_count = 1 + max({s.parent for s in self.strands} | {k for k in contact_bones if k < 128} | parents)
         self.surfaces = {oid: surface for s in self.strands for oid,surface in s.surfaces.items()}
         self.links = [None]*len(self.strands)
 
@@ -470,7 +484,7 @@ class KasumiHair:
         return positions
 
     def rigid_matrices(self, worlds):
-        if not self.rigid_draws:
+        if not self.rigid_indices:
             return {}
         result = {}
         draw_index = 0

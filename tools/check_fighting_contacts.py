@@ -10,7 +10,7 @@ from fighting_hair import doa3_hair_worlds, project_contact
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX, UC_X86_REG_ESI, UC_X86_REG_ESP
 
-ROUTINES = {True: {0: 0x4c140, 1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0}, False: {0: 0x3c720, 1: 0x3c8e0, 2: 0x3cae0, 3: 0x3cde0, 4: 0x3ce80, 5: 0x3ca50}}
+ROUTINES = {True: {0: 0x4c140, 1: 0x4c290, 2: 0x4c4d0, 3: 0x4c8b0, 4: 0x4c9a0, 5: 0x4c450}, False: {0: 0x3c720, 1: 0x3c8e0, 2: 0x3cae0, 3: 0x3cde0, 4: 0x3ce80, 5: 0x3ca50}}
 
 DOA3_CONTACT_REGS = {
     0: (UC_X86_REG_ESI, UC_X86_REG_EAX),
@@ -35,10 +35,11 @@ def contacts(cat, body_objects=()):
         if data[record+1] != 1:
             ref, = struct.unpack_from('<I', data, record+76)
             selector, obj = struct.unpack_from('<2H', data, ref)
-            if (obj if selector == 0xffff else selector) not in body_objects:
+            key = (data[record+1], obj) if selector == 0xfffe else obj if selector == 0xffff else selector
+            if key not in body_objects:
                 continue
         pos, = struct.unpack_from('<I', data, record+72)
-        while data[pos+1] != 255:
+        while pos and data[pos+1] != 255:
             shapes.add(struct.unpack_from('<BBxx6f', data, pos))
             pos += 28
     raise ValueError('Missing secondary directory terminator')

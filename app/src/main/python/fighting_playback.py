@@ -78,7 +78,7 @@ class FightingSkin:
             self.skirt = SkirtContact.for_costume(session.model, session.cat, self.draws, read_object,
                                                  session.select, session.stem)
             if self.hair:
-                self.draws.extend((self.hair.target_bones[obj], obj) for obj in self.hair.direct_objects)
+                self.draws.extend((parent, obj) for parent, obj, _ in self.hair.direct_parts)
                 self.draws.extend(hair_layer_draws(session.cat))
             self.draws.extend((bone, obj) for obj,(bone, _) in self.accessories.items())
             self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
@@ -96,7 +96,7 @@ class FightingSkin:
             primary = list(primary_body_draws(model, cat, rig, self.joints))
             strand_start = len(primary)
             attachments = ((1, bone, obj) for obj, (bone, _) in self.attachment_records)
-            strands = ((1, self.hair.target_bones[obj], obj) for obj in (self.hair.direct_objects if self.hair else ()))
+            strands = ((1, parent, obj) for parent, obj, _ in (self.hair.direct_parts if self.hair else ()))
             draws = chain(primary, strands, attachments)
         else:
             strand_start = self.primary_draw_count
@@ -122,8 +122,7 @@ class FightingSkin:
             else:
                 bone = draw_bone(rig, bone) if session.ultimate else bone
                 direct_index = index - strand_start
-                if (self.hair and 0 <= direct_index < len(self.hair.direct_objects)
-                        and obj in self.hair.rigid_draws):
+                if self.hair and direct_index in self.hair.rigid_indices:
                     rigid = self.bone('hair_rigid', direct_index)
                 elif self.hair and obj in self.hair.draw_offsets:
                     rigid = self.bone('hair_anchor', obj)
@@ -133,7 +132,7 @@ class FightingSkin:
                     rigid = self.bone('world', bone)
                 influences = [(rigid, 0, 0, 0)] * count
                 weights = [UNIT] * count
-                if self.hair and obj in self.hair.targets:
+                if self.hair and obj in self.hair.target_bones:
                     if bone != self.hair.target_bones[obj]:
                         raise ValueError("Strand and mesh bones do not match")
                     # Most hair follows the head normal even as its position changes.
