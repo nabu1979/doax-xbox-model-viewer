@@ -178,6 +178,8 @@ class PelvisCloth:
     open_panels = {}
     axis_panels = {}
     separate_panels = {}
+    # The cloth also submits these OBJ buffers at their primary draw's bone.
+    opaque_primary_panels = {}
 
     @classmethod
     def for_actor(cls, model, cat, stem):
@@ -188,6 +190,7 @@ class PelvisCloth:
         opened = set(cls.open_panels.get(stem.lower(), ()))
         axis_panels = set(cls.axis_panels.get(stem.lower(), ()))
         separate_panels = set(cls.separate_panels.get(stem.lower(), ()))
+        separate_panels.update(cls.opaque_primary_panels.get(stem.lower(), ()))
         if not (required or opened or axis_panels or separate_panels):
             return result
         start, end = struct.unpack_from('<2I', cat, 8)

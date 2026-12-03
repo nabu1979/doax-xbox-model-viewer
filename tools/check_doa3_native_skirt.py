@@ -39,8 +39,21 @@ class Disc3Cloth:
         else:
             kind, at = struct.unpack_from('<2I', data, entry*8)
             assert kind == 2 and tuple(data[at:at+2]) in ((1, 1), (0, 2), (1, 2))
-            assert data[at+2:at+5] == bytes((parent, 0, obj))
+            separate = (entry, parent, obj) in Disc3Skirt.opaque_primary_panels.get(session.stem, ())
+            assert data[at+2:at+5] == bytes((parent, int(separate), obj))
         self.guided = data[at+1] == 2 and bool(struct.unpack_from('<I', data, at+0x54)[0])
+        self.separate = bool(data[at+3])
+        self.draw_matrix = None
+        if self.separate:
+            from doa3_object import rigid_draws
+            from unicorn import UC_HOOK_CODE
+            assert rigid_draws(cat).count((parent, obj)) == 1
+
+            def submitted(cpu, ip, size, user):
+                assert self.draw_matrix is None and cpu.reg_read(UC_X86_REG_EAX) == n.read(n.objects+4*obj)
+                self.draw_matrix = struct.unpack('<16f', cpu.mem_read(0xa49220, 64))
+            n.cpu.hook_add(UC_HOOK_CODE, submitted, begin=0x17d900, end=0x17d900)
+            n.cpu.mem_write(0x17d900, bytes((0xc3,)))
         self.record_offset = at
         self.parent, _, self.obj, self.columns, self.levels = data[at+2:at+7]
         header, = struct.unpack_from('<I', model, 40 + 4*self.obj)
@@ -117,17 +130,21 @@ class Disc3Cloth:
             n.cpu.mem_write(n.inverses+64*slot, struct.pack('<16f', *inverse_affine(world)))
         if self.guided:
             guide_points(n, worlds)
+        self.draw_matrix = None
         n.writes[self.obj].clear()
         if tick == 0:
             n.cpu.reg_write(UC_X86_REG_EAX, n.records)
             n.call(0x3e520)
         else:
             n.call(0x3ec90, n.records, 1)
+        if self.separate:
+            assert self.draw_matrix is not None
+            assert max(abs(x-y) for x,y in zip(self.draw_matrix,worlds[self.parent])) < 1e-5
         return bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
 
     @classmethod
     def for_mesh(cls, session, parent, obj):
-        opened = [entry for entry, bone, oid in Disc3Skirt.open_panels.get(session.stem, ()) + Disc3Skirt.axis_panels.get(session.stem, ())
+        opened = [entry for entry, bone, oid in Disc3Skirt.open_panels.get(session.stem, ()) + Disc3Skirt.axis_panels.get(session.stem, ()) + Disc3Skirt.opaque_primary_panels.get(session.stem, ())
                   if (bone, oid) == (parent, obj)]
         pieces = []
         has_closed = (parent, obj) in Disc3Skirt.panels.get(session.stem, ())
@@ -185,6 +202,21 @@ class SharedClothBuffer:
         self.obj = prototype.obj
         self.count = len(pieces)
         self.guided = any(piece.guided for piece in pieces)
+        self.parent = prototype.parent
+        self.separate = any(piece.separate for piece in pieces)
+        self.submits = []
+        if self.separate:
+            from unicorn import UC_HOOK_CODE
+            assert sum(piece.separate for piece in pieces) == 1
+
+            def submit(cpu, ip, size, user):
+                assert cpu.reg_read(UC_X86_REG_EAX) == n.read(n.objects+4*self.obj)
+                matrix = struct.unpack('<16f', cpu.mem_read(0xa49220, 64))
+                raw = bytes(cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+                self.submits.append((matrix, raw))
+
+            n.cpu.hook_add(UC_HOOK_CODE, submit, begin=0x17d900, end=0x17d900)
+            n.cpu.mem_write(0x17d900, bytes((0xc3,)))
         n.install_buffer(bytes(session.model), self.obj)
         start, end = struct.unpack_from('<II', session.cat, 8)
         data = session.cat[start:end]
@@ -207,8 +239,18 @@ class SharedClothBuffer:
             state += 64*count
         assert state < n.stop
 
-    def step(self, tick, worlds, frames):
+    def step(self, tick, worlds, frames, strands=None):
         n = self.native
+        self.submits.clear()
+        # The actor updates strands at 3ba06 before submitting the cloth at 3ba5f.
+        if self.separate and strands:
+            base = n.buffers[self.obj]
+            size = 32*n.vertex_counts[self.obj]
+            data = bytearray(n.cpu.mem_read(base, size))
+            preceding = strands.cpu.mem_read(strands.buffers[self.obj], size)
+            for byte in strands.writes[self.obj]:
+                data[byte] = preceding[byte]
+            n.cpu.mem_write(base, bytes(data))
         for bone, world in enumerate(worlds):
             n.cpu.mem_write(n.worlds+bone*64, struct.pack('<16f', *world))
             n.cpu.mem_write(n.inverses+bone*64, struct.pack('<16f', *inverse_affine(world)))
@@ -223,6 +265,17 @@ class SharedClothBuffer:
                 n.call(0x3e520)
         assert n.writes[self.obj] == set().union(*(piece.native.writes[self.obj] for piece, _ in frames))
         raw = bytes(n.cpu.mem_read(n.buffers[self.obj], 32*n.vertex_counts[self.obj]))
+        if self.separate:
+            (matrix, submitted), = self.submits
+            assert submitted == raw
+            assert max(abs(a-b) for a,b in zip(matrix,worlds[self.parent])) < 1e-5
+            assert combined_buffer(frames, strands) == raw
+            # Existing callers compare the cloth-only writes before merging strands.
+            if strands:
+                restored = bytearray(raw)
+                for byte in strands.writes[self.obj]:
+                    restored[byte] = frames[0][1][byte]
+                raw = bytes(restored)
         combined_buffer(frames, shared_raw=raw)
         return raw
 
@@ -281,6 +334,10 @@ def compare_state(cloth, portable, raw, worlds):
 def compare_saved(glb, stem, cloth, raw):
     node, = (n for n in glb.doc['nodes'] if n.get('name') == f'{stem}_obj_{cloth.obj}')
     primitives = glb.doc['meshes'][node['mesh']]['primitives']
+    if cloth.separate:
+        from playback import gl_matrix
+        assert max(abs(x-y) for x,y in zip(node['matrix'], gl_matrix(cloth.draw_matrix))) < 1e-5
+        assert all(glb.doc['materials'][pr['material']].get('alphaMode', 'OPAQUE') == 'OPAQUE' for pr in primitives)
     errors = []
     for key, component in (('POSITION', 0), ('NORMAL', 12)):
         index, = {p['attributes'][key] for p in primitives}
@@ -301,7 +358,7 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
         session = open_session(source.fileno(), character, -1, costume, character)
     pieces = Disc3Cloth.for_mesh(session, parent, obj)
     cloth = pieces[0]
-    shared = SharedClothBuffer(session, pieces) if any(p.shared_normals for p in pieces) else None
+    shared = SharedClothBuffer(session, pieces) if any(p.shared_normals or p.separate for p in pieces) else None
     strands = None
     if candidate and session.has_hair and (cloth.parent == 1 or (cloth.parent, cloth.obj) in session.body_strands):
         replay = Replay(False, session.rig, bytes(session.model), bytes(session.cat), body_objects=session.body_strands)
@@ -323,9 +380,9 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
     for frame in range(tick+1):
         worlds = pose_matrices(session.rig, offsets, clip.sample(frame))
         frames = [(piece, piece.step(frame, worlds)) for piece in pieces]
-        shared_raw = shared.step(frame, worlds, frames) if shared else None
         if strands:
             strands.frame(frame, worlds)
+        shared_raw = shared.step(frame, worlds, frames, strands) if shared else None
         for piece, raw in frames:
             if simulations:
                 portable = simulations[piece.record_offset]
@@ -336,7 +393,8 @@ def check(iso, character, costume, motion, tick, *, simulation=False, candidate=
         print('Maximum particle state and rendered vertex distance', state_error)
     if candidate:
         raw = combined_buffer(frames, strands, shared_raw=shared_raw)
-        print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, cloth, raw))
+        submitted = next((piece for piece in pieces if piece.separate), cloth)
+        print('Saved GLB position / normal distances', compare_saved(Glb(candidate.read_bytes()), session.stem, submitted, raw))
     print(session.stem, motion, tick+1, 'frames, maximum position / normal distances', *maxima)
 
 

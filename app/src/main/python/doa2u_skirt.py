@@ -152,6 +152,7 @@ class Disc2Skirt(PelvisCloth):
     vertex_header = 32
     contact_frames = CONTACT_FRAMES
     surface_type = SecondarySurface
+    opaque_primary_panels = {"kor02": ((19, 2, 3),)}
     separate_panels = {
         "aya07": ((16, 0, 60), (17, 0, 61)),
         "hel13": ((10, 2, 27),),

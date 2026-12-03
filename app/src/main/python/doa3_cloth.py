@@ -252,6 +252,7 @@ class Disc3ColumnLimit:
 
 
 class Disc3Skirt(PelvisCloth):
+    opaque_primary_panels = {"kor02": ((17, 2, 3),), "nin00": ((16, 2, 6),)}
     binding_type = Disc3Binding
     ultimate = False
     vertex_header = 16
@@ -339,7 +340,7 @@ class Disc3Skirt(PelvisCloth):
 
     @classmethod
     def panel_meshes(cls, stem):
-        records = cls.open_panels.get(stem, ()) + cls.axis_panels.get(stem, ())
+        records = cls.open_panels.get(stem, ()) + cls.axis_panels.get(stem, ()) + cls.opaque_primary_panels.get(stem, ())
         return set(cls.panels.get(stem, ())) | {(parent, obj) for _, parent, obj in records}
 
     def column_bias(self, angle, root, radial, vertical):

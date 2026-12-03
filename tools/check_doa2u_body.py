@@ -307,7 +307,19 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
         assert len(expected) == 31  # Original primary and joint meshes.
     # Keep each submission. Lei Fang 24 queues the same translucent OBJ twice.
     by_object = {obj: [rows] for obj, rows in expected.items()}
-    for obj, matrix, raw in [*strand_draws, *accessories, *cloth_draws]:
+    opaque_cloth = set()
+    for obj, matrix, raw in cloth_draws:
+        if obj in expected:
+            assert obj not in opaque_cloth
+            assert len(expected[obj]) == len(raw)//32
+            for row, (pos, norm) in zip(struct.iter_unpack('<6f8x', raw), expected[obj], strict=True):
+                source_pos, source_norm = rigid(row[:3], row[3:], matrix)
+                assert math.dist(pos, source_pos) < 1e-5 and math.dist(norm, source_norm) < 1e-5
+            opaque_cloth.add(obj)
+        else:
+            by_object.setdefault(obj, []).append([rigid(row[:3], row[3:], matrix)
+                                                 for row in struct.iter_unpack('<6f8x', raw)])
+    for obj, matrix, raw in [*strand_draws, *accessories]:
         assert obj not in expected
         by_object.setdefault(obj, []).append([rigid(row[:3], row[3:], matrix)
                                              for row in struct.iter_unpack('<6f8x', raw)])
@@ -318,7 +330,7 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
         obj = int(node['name'].removeprefix(stem+'_obj_'))
         matrix = node.get('matrix',identity())
         primitives = actual.doc['meshes'][node['mesh']]['primitives']
-        if obj in overlaps:
+        if obj in overlaps or obj in opaque_cloth:
             assert all(actual.doc['materials'][p['material']].get('alphaMode', 'OPAQUE') == 'OPAQUE'
                        for p in primitives)
         attrs = primitives[0]['attributes']
@@ -380,9 +392,12 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
     used = {s for op,s,_ in primary_draws(cat) if op == 1} | {v for pair in native.records for v in pair}
     used = {native.native.cpu.mem_read(0x64c930+i, 1)[0] if i >= 128 else i for i in used}
     head = None
-    from check_doa2u_native_skirt import Disc2Cloth, garment_bindings, mesh_buffers
+    from check_doa2u_native_skirt import Disc2Cloth, Disc2ClothSubmission, garment_bindings, mesh_buffers
     garments = [Disc2Cloth(session, parent=parent, obj=obj, entry=entry)
                 for parent, obj, entry in garment_bindings(session)] if tick is not None else []
+    from doa2u_skirt import Disc2Skirt
+    shared = {obj: Disc2ClothSubmission(session, obj, garments)
+              for _, _, obj in Disc2Skirt.opaque_primary_panels.get(stem, ())} if garments else {}
     for piece in garments:
         actor = native.native
         assert piece.targets.isdisjoint(actor.anchor_sources.get(piece.obj, ()))
@@ -405,11 +420,13 @@ def check(iso, slot, tick=None, candidate=None, costume=0, character="kasumi"):
             cloth_frames = mesh_buffers(frames)
         if tick is not None and session.has_hair:
             head = native.native.frame(frame,worlds).get(native.native.head)
+        shared_draws = {obj: submit.step(frame, worlds, native.native) for obj, submit in shared.items()}
     print('slot',slot,'frames',frame+1,'max matrix component',matrix_error,'max joint center distance',center_error)
     assert matrix_error < 1e-5 and center_error < 1e-6
     if tick is not None:
         blob = candidate.read_bytes() if candidate else posed_body_glb(model,cat,rig,clip,tick,hair=session.has_hair,stem=stem,select=session.select,body_objects=session.body_strands)
-        cloth_draws = [(piece.obj, piece.draw_matrix, raw) for piece, raw in frames if piece.separate]
+        cloth_draws = [shared_draws.get(piece.obj, (piece.obj, piece.draw_matrix, raw))
+                       for piece, raw in frames if piece.separate]
         errors = compare_meshes(native,worlds,head,blob,stem,cloth_frames,cloth_draws)
         print('All meshes, max world position / transformed normal distance', errors)
         assert max(errors) < 1e-5, errors

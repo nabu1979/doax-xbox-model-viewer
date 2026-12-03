@@ -49,7 +49,8 @@ class Disc2Cloth:
             pos = skirt_record(section, parent, obj)
         else:
             kind, pos = struct.unpack_from('<2I', section, 8*entry)
-            separate = (entry, parent, obj) in Disc2Skirt.separate_panels.get(session.stem, ())
+            separate = (entry, parent, obj) in (Disc2Skirt.separate_panels.get(session.stem, ())
+                                                   + Disc2Skirt.opaque_primary_panels.get(session.stem, ()))
             assert kind == 2 and section[pos:pos+5] == bytes((1, 1, parent, int(separate), obj))
             if separate:
                 from unicorn import UC_HOOK_CODE
@@ -219,12 +220,90 @@ class Disc2Cloth:
         return raw, len(vertices)
 
 
+class Disc2ClothSubmission:
+    """Replay the CAT cloth list on the original strand-updated vertex buffer."""
+    def __init__(self, session, obj, garments):
+        from unicorn import UC_HOOK_CODE
+        from unicorn.x86_const import UC_X86_REG_ECX
+
+        by_offset = {g.record_offset: g for g in garments if g.obj == obj}
+        self.obj = obj
+        self.matrix_address = Disc2Cloth.worlds
+        self.inverse_address = Disc2Cloth.inverses
+        n = self.native = NativeActor(session.rig, bytes(session.model), bytes(session.cat), session.select, hair=False).native
+        n.write(n.game.worlds, self.matrix_address)
+        n.write(n.game.inverses, self.inverse_address)
+        n.install_buffer(bytes(session.model), obj)
+        self.vertex_bytes = 32*n.vertex_counts[obj]
+        a,b = struct.unpack_from('<2I', session.cat, 8)
+        section = bytes(session.cat[a:b])
+        ordered = []
+        for at in range(0, len(section)-7, 8):
+            kind, offset = struct.unpack_from('<2I', section, at)
+            if kind == 255:
+                break
+            if kind == 2 and section[offset+4] == obj:
+                ordered.append(by_offset.pop(offset))
+        assert not by_offset
+        n.cpu.mem_write(n.section, section)
+        cursor = 0x1a00000
+        n.write(cursor, n.states)
+        self.bases = set()
+        self.count = len(ordered)
+        assert self.count and sum(g.separate for g in ordered) == 1
+        for i, g in enumerate(ordered):
+            at = g.record_offset
+            src = g.actor.native.cpu
+            n.cpu.mem_write(n.section+at+0x34, bytes(src.mem_read(n.section+at+0x34, 40)))
+            table, = struct.unpack_from('<I', section, at+0x4c)
+            if table:
+                n.cpu.mem_write(n.section+table+4, bytes(src.mem_read(n.section+table+4, 20)))
+            n.call(0x4cad0, n.records+i*0x7c, n.section+at, cursor)
+            self.bases.update(g.bases)
+        assert n.states < n.read(cursor) < n.stop
+        self.draws = []
+
+        def capture(cpu, ip, size, user):
+            assert cpu.reg_read(UC_X86_REG_ECX) == n.read(n.objects+4*obj)
+            matrix = struct.unpack('<16f', cpu.mem_read(0xea6080, 64))
+            self.draws.append((obj, matrix, bytes(cpu.mem_read(n.buffers[obj], self.vertex_bytes))))
+
+        n.cpu.hook_add(UC_HOOK_CODE, capture, begin=0x288aa0, end=0x288aa0)
+        n.cpu.mem_write(0x288aa0, bytes((0xc3,)))
+
+    def step(self, tick, worlds, strands):
+        n, obj = self.native, self.obj
+        n.cpu.mem_write(self.matrix_address, b''.join(struct.pack('<16f', *w) for w in worlds))
+        for bone in self.bases:
+            n.cpu.mem_write(self.inverse_address+64*bone, struct.pack('<16f', *inverse_affine(worlds[bone])))
+        n.call(0x4b920, 0)
+        n.call(0x4e450, 0)
+        # The retail actor updates strands at 5a8cb before running the cloth list at 5a927.
+        if obj in strands.buffers:
+            base = n.buffers[obj]
+            copied = bytearray(n.cpu.mem_read(base, self.vertex_bytes))
+            strand_buffer = strands.cpu.mem_read(strands.buffers[obj], self.vertex_bytes)
+            for offset in strands.writes[obj]:
+                copied[offset] = strand_buffer[offset]
+            n.cpu.mem_write(base, bytes(copied))
+        self.draws.clear()
+        if tick == 0:
+            for i in range(self.count):
+                n.call(0x51110, n.records+0x7c*i)
+        else:
+            n.call(0x51f20, n.records, self.count)
+        draw, = self.draws
+        assert draw[2] == bytes(n.cpu.mem_read(n.buffers[obj], self.vertex_bytes))
+        return draw
+
+
 def garment_bindings(session):
     stem = session.stem.lower()
     bindings = [(2, None, None)] if stem in Disc2Skirt.stems else []
     bindings.extend((parent, obj, None) for parent, obj in Disc2Skirt.panels.get(stem, ()))
     bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.open_panels.get(stem, ()))
     bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.separate_panels.get(stem, ()))
+    bindings.extend((parent, obj, entry) for entry, parent, obj in Disc2Skirt.opaque_primary_panels.get(stem, ()))
     return bindings
 
 
