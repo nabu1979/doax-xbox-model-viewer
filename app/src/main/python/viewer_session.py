@@ -354,6 +354,19 @@ def disc2_hairstyles(fighter, variants, available):
     return result
 
 
+def disc3_hairstyles(fighter, variants, available):
+    """Only Kasumi's Japan 3.1 columns select hair. Other rows include different garments and colors."""
+    if fighter != "kasumi":
+        return []
+    labels = ("ポニーテール", "三つ編み", "髪を下ろす")
+    rows = {}
+    for variant in variants:
+        model = variant["costume"]
+        if model in available:
+            rows.setdefault(variant["row"], []).append((model, labels[variant["column"]]))
+    return list(rows.items())
+
+
 def personal_bank(fighter):
     return PERSONAL_BANKS.get(fighter, fighter) + ".mot"
 
@@ -518,7 +531,9 @@ class FightingPose:
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
                            if i in allowed and dvd[1][v['xpr']].size >= 40
                            and dvd[1][v['cat']].size >= 20]
-            if fighting_outfit not in dict(self.outfits):
+            available = dict(self.outfits)
+            self.hair_groups = disc3_hairstyles(fighter, actor['variants'], available)
+            if fighting_outfit not in available:
                 raise ValueError("この衣装はまだ表示できません。")
             chosen = choices[fighting_outfit]
             self.outfit = chosen['costume']

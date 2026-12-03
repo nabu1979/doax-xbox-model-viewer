@@ -44,6 +44,17 @@ class FightingModelsTest(unittest.TestCase):
             self.assertEqual(len(styles), len({label for _,label in styles}))
         self.assertEqual(disc2_hairstyles('ayane', variants, {12}), [])
 
+    def test_japan_costume_rows_keep_disc_ids_and_hair_columns_on_partial_discs(self):
+        from viewer_session import disc3_hairstyles
+        variants = [dict(row=row, column=column, costume=model)
+                    for row, models in enumerate(((3, 2, 0), (5, 4, 1), (8, 7, 6)))
+                    for column, model in enumerate(models)]
+        available = {0, 6, 7, 8}
+        groups = disc3_hairstyles('kasumi', variants, available)
+        self.assertEqual(groups, [(0, [(0, '髪を下ろす')]),
+                                  (2, [(8, 'ポニーテール'), (7, '三つ編み'), (6, '髪を下ろす')])])
+        self.assertEqual(disc3_hairstyles('leifan', variants, available), [])
+
     def test_split_palettes_preserve_triangles_and_materials(self):
         from fighting_playback import batches
         count = 258
