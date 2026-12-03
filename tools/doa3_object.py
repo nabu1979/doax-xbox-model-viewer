@@ -106,7 +106,7 @@ def read_object(model, ordinal, *, base_color_only=False):
             # Retail registers a null texture and combines DIFFUSE and CURRENT.
             # +0x24 is the diffuse field passed to the material setter.
             rgba = struct.unpack_from('<4f', model, cursor + 0x24)
-            if rgba != (1., 1., 1., 1.):
+            if rgba[3] != 1. or not all(0. <= value <= 1. for value in rgba[:3]):
                 raise ValueError("Unsupported diffuse-only material")
             material = DiffuseMaterial(rgba)
         elif texture >= textures:
@@ -217,7 +217,9 @@ def rigid_draws(companion):
     else:
         raise ValueError("Unterminated CAT descriptor table")
     start = sections.get(1)
-    if start is None or any(not cursor+4 <= pos < end for pos in sections.values()):
+    # Tag 3 can relocate to the section base; the primary draw list is tag 1.
+    if start is None or any(not cursor+4 <= pos < end for kind, pos in sections.items()
+                            if (kind, pos) != (3, base)):
         raise ValueError("Missing or invalid CAT draw section")
     stop = min((pos for pos in sections.values() if pos > start), default=end)
     script = companion[start:stop]
@@ -282,6 +284,12 @@ def upper_glb(model, stem, companion, exe, select, *, torso):
     return pack(doc)
 
 
+def uses_wrist_matrices(parts, joints):
+    # Some costumes have wrist joints even though the FB rigid parts are absent.
+    return any(slot in (19, 20) for slot, _ in parts) or any(
+        a in (19, 20) or b in (19, 20) for a, b in joints)
+
+
 def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=None):
     parts = rigid_draws(companion)
     seam_sources = {}
@@ -290,7 +298,7 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table + 16*i)) for i in range(17)]
     if not all(math.isfinite(v) for offset in offsets for v in offset):
         raise ValueError("Invalid body rig offset")
-    wrists = any(slot == 19 for slot, _ in parts)
+    wrists = uses_wrist_matrices(parts, records)
     if wrists and pose is None:
         raise ValueError("A motion sample is required for DOA3 wrist twists")
     worlds = bind_matrices(offsets, records) if pose is None else pose_matrices(exe, offsets, pose, wrists=wrists)

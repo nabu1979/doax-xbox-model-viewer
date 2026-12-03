@@ -76,7 +76,10 @@ def check(path, costume, slot, tick, glb, character="kasumi"):
     output = Glb(glb.read_bytes())
     from doa3_object import rigid_draws
     wrists = [(bone, obj) for bone, obj in rigid_draws(cat) if bone in (19, 20)]
-    if wrists:
+    joint_bones = set()
+    for i in range(cpu.mem_read(0x588830, 1)[0]):
+        joint_bones.update(cpu.mem_read(0x588030 + 32*i + 12, 2))
+    if wrists or joint_bones.intersection((19, 20)):
         # Execute the original wrist solver with the same 17 input matrices.
         # Feed its two results, not the viewer's results, to the joint routine.
         bp = stack + 256
@@ -96,6 +99,8 @@ def check(path, costume, slot, tick, glb, character="kasumi"):
             print(f'Wrist {bone} object {obj}, maximum retail matrix difference {error:.9g}')
             if not math.isfinite(error) or error >= 1e-5:
                 raise ValueError("Wrist transform differs from retail")
+        for bone in (19, 20):
+            native = struct.unpack('<16f', cpu.mem_read(worlds + 64*bone, 64))
             cpu.mem_write(inverses + 64*bone, struct.pack('<16f', *inverse_affine(native)))
     cpu.reg_write(UC_X86_REG_EAX, 0)
     call(0x51ffb, worlds, inverses)

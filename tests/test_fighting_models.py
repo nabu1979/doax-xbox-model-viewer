@@ -120,6 +120,8 @@ class FightingModelsTest(unittest.TestCase):
         struct.pack_into('<4f', model, mat + 0x24, *white)
         self.assertEqual(read_object(model, 0).subsets, ((DiffuseMaterial(white), (0, 1, 2, 4, 3, 5)),))
         struct.pack_into('<f', model, mat + 0x24, .5)
+        self.assertEqual(read_object(model, 0).subsets[0][0], DiffuseMaterial((.5, 1., 1., 1.)))
+        struct.pack_into('<f', model, mat + 0x24, 1.5)
         with self.assertRaisesRegex(ValueError, "diffuse-only"):
             read_object(model, 0)
         struct.pack_into('<I', model, mat + 29 * 4, 3)
@@ -181,6 +183,22 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(upper_objects(cat), (0,1,20,21))
         with self.assertRaisesRegex(ValueError, "eye group"):
             upper_objects(cat.replace(bytes([0xfd]), bytes([0xfa])))
+
+    def test_wrist_matrices_can_be_referenced_only_by_joints(self):
+        from doa3_object import uses_wrist_matrices
+
+        rigid = [(slot, slot) for slot in range(17)]
+        self.assertFalse(uses_wrist_matrices(rigid, {(0, 2): None}))
+        self.assertTrue(uses_wrist_matrices(rigid, {(5, 19): None}))
+        self.assertTrue(uses_wrist_matrices(rigid + [(20, 25)], {}))
+
+    def test_primary_section_with_tag_three_pointing_to_base(self):
+        from doa3_object import rigid_draws
+
+        script = bytes((0xfe, *range(15), 0xfd, 15, 16, 0xf9))
+        section = struct.pack('<6I', 256, 1, 24, 3, 0, 0) + script
+        cat = struct.pack('<5I', 1, 20, 20+len(section), 0, 0) + section
+        self.assertEqual(rigid_draws(cat), list(enumerate(range(17))))
 
     def test_wrists_after_body_without_separate_eye_objects(self):
         from doa3_object import rigid_draws, upper_objects

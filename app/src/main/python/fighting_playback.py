@@ -5,7 +5,7 @@ from doa2u_head import draw_bone, primary_draws, uses_split_wrists
 from doa2u_pose import prepare, pose_matrices as ultimate_pose, torso
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_neck import bend_vertices, joint_records, seam_vertices
-from doa3_object import read_object, rigid_draws
+from doa3_object import uses_wrist_matrices, read_object, rigid_draws
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, upper_pose
 from joints import blended, frames, inverse_affine, xyz
@@ -44,6 +44,8 @@ class FightingSkin:
         self.hair_slot = None
         self.hair_tick = -1
         self.hair = KasumiHair(session.model, session.cat, ultimate=session.ultimate) if session.has_hair else None
+        self.seams = {}
+        self.joints = joint_records(session.cat, skip_empty_slots=session.ultimate, seam_sources=self.seams)
         rig = session.rig
         if session.ultimate:
             self.prepared = prepare(rig, session.select)
@@ -51,7 +53,7 @@ class FightingSkin:
             self.offsets = self.prepared[0]
         else:
             self.draws = rigid_draws(session.cat)
-            self.split_wrists = any(slot == 19 for slot, _ in self.draws)
+            self.split_wrists = uses_wrist_matrices(self.draws, self.joints)
             table = rig.word(rig.pos(0x2dc578 + session.select*4))
             self.offsets = [struct.unpack_from('<3f', rig.data, rig.pos(table+16*i)) for i in range(17)]
 
@@ -62,8 +64,6 @@ class FightingSkin:
         session = self.session
         model, cat, rig = session.model, session.cat, session.rig
         meshes = {}
-        seams = {}
-        joints = joint_records(cat, skip_empty_slots=session.ultimate, seam_sources=seams)
         draws = primary_draws(cat) if session.ultimate else (
             (1, bone, obj) for bone, obj in self.draws)
         for op, bone, obj in draws:
@@ -98,7 +98,7 @@ class FightingSkin:
                                 influences[vertex] = (self.bone('hair', vertex), 0, 0, 0)
             yield obj, mesh, positions, normals, influences, weights
 
-        for (a,b), (obj, samples, targets) in joints.items():
+        for (a,b), (obj, samples, targets) in self.joints.items():
             if session.ultimate:
                 raw = read_mesh(model, obj, ultimate=True)
                 mesh = Mesh(tuple(map(mirror, raw.positions)), tuple(map(mirror, raw.normals)),
@@ -107,7 +107,7 @@ class FightingSkin:
                 mesh = read_object(model, obj, base_color_only=True)
             pos, norm = list(mesh.positions), list(mesh.normals)
             ids = [(self.bone('world', a), 0, 0, 0)] * len(pos)
-            for v, side, p, n in seam_vertices(mesh, seams.get((a,b), ()), meshes):
+            for v, side, p, n in seam_vertices(mesh, self.seams.get((a,b), ()), meshes):
                 source = b if side else a
                 if side and n is None:
                     pos[v] = (0., 0., 0.)

@@ -9,9 +9,9 @@ from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDI,
 from viewer_session import open_session
 
 
-def check(iso, fighter, object_id, first_stage, expected, *, expected_count=1):
+def check(iso, fighter, object_id, first_stage, expected, *, expected_count=1, costume=0):
     with iso.open('rb') as source:
-        session = open_session(source.fileno(), fighter, -1, 0, fighter)
+        session = open_session(source.fileno(), fighter, -1, costume, fighter)
     if session.edition != 'DOA3 Japan 3.1':
         raise ValueError("Expected DOA3 Japan 3.1")
     game = Uc(UC_ARCH_X86, UC_MODE_32)

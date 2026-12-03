@@ -143,8 +143,7 @@ class FightingPose:
             base_stems = {key: v['stem'].lower() for key, (select, _, _) in supported.items()
                           for v in catalog[select]['variants'] if v['costume'] == DOA3_DEFAULT_OUTFITS.get(key, 0)}
             choices = {v['costume']: v for v in actor['variants']}
-            allowed = {"kasumi": KASUMI_BODY_COSTUMES, "ayane": (0, 1, 2, 3, 4),
-                       "zack": (0, 1, 2, 3), "hitomi": (5,)}.get(fighter, (0,))
+            allowed = KASUMI_BODY_COSTUMES if fighter == "kasumi" else choices
             self.outfits = [(i, '初期衣装' if i == 0 else f'衣装{i:02d}') for i, v in choices.items()
                            if i in allowed and dvd[1][v['xpr']].size >= 40
                            and dvd[1][v['cat']].size >= 20]
