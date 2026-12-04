@@ -17,8 +17,8 @@ android {
         applicationId 'io.github.doaxviewer'
         minSdk 24
         targetSdk 34
-        versionCode 28
-        versionName '0.4.22-preview'
+        versionCode 29
+        versionName '0.4.23-preview'
     }
 }
 // Use the same verified title readers in the command-line exporters and the offline APK.
