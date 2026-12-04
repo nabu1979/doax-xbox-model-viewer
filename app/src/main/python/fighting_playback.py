@@ -255,8 +255,7 @@ class FightingSkin:
                         primitive['targets'] = targets
                 palettes.append(palette)
         add_materials(doc, self.session.stem, self.session.model, materials)
-        if not self.session.ultimate:
-            cull_skirt_backfaces(doc, self.session.stem, materials)
+        cull_skirt_backfaces(doc, self.session.stem, materials, ultimate=self.session.ultimate)
         matrix_nodes = []
         nodes = doc.json['nodes']
         packet = self.frame(slot,tick)

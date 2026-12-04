@@ -112,7 +112,9 @@ if __name__ == '__main__':
     for fighter, costume, obj, textures in (
             ('ayane', 0, 3, (55, 56)), ('leifan', 0, 2, (19, 20, 48)),
             ('leifan', 1, 2, (17, 18, 46)), ('leifan', 2, 2, (17, 18, 46)),
-            ('leifan', 3, 2, (17, 18, 46))):
+            ('leifan', 3, 2, (17, 18, 46)), ('ayane', 3, 3, (51,)),
+            ('hitomi', 9, 3, (38, 39)), ('kasumi', 1, 6, (59,)),
+            ('kasumi', 4, 6, (61,)), ('kasumi', 5, 6, (60,))):
         for texture in textures:
             check(path, fighter, obj, (texture, 0, 0, 0x400),
                   [(texture, 0, (4, 2, 0))], costume=costume)
@@ -120,3 +122,13 @@ if __name__ == '__main__':
         check(path, 'ayane', 3, (texture, 0, 3, 0x400), [
             (texture, 0, (2, 2, 0)), (reflection, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
         ], costume=1)
+
+    # The pleated skirt has alpha on the hem and lining. Both use the original UVs.
+    for texture in (11, 12):
+        check(path, 'ayane', 3, (texture, 1, 1, 0x400),
+              [(texture, 0, (4, 2, 0))], costume=3)
+    for costume, textures in ((1, (57, 58)), (4, (59, 60)), (5, (58, 59))):
+        for texture in textures:
+            check(path, 'kasumi', 6, (texture, 0, 3, 0x400), [
+                (texture, 0, (2, 2, 0)), (2, 0x30000, (14, 2, 1)), (None, 0, (4, 0, 1)),
+            ], costume=costume)

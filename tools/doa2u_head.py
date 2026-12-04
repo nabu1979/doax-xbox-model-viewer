@@ -13,7 +13,7 @@ from doa2u_skirt import Disc2ClothAnchors, Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
 from doa2u_cloth_lighting import split_faces
-from doa3_object import accessory_records, add_object
+from doa3_object import accessory_records, add_object, cull_skirt_backfaces
 from exporter import Document, add_materials, apply, pack
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_pose import euler, inverse_rigid, multiply
@@ -246,6 +246,7 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
         mesh = bend_joint(reflected(read_mesh(model, obj, ultimate=True)), samples, targets, relative, allow_overwrite=True)
         add_object(doc, stem, obj, materials, mesh)['matrix'] = gl_matrix(worlds[a])
     add_materials(doc, stem, model, materials)
+    cull_skirt_backfaces(doc, stem, materials, ultimate=True)
     return pack(doc)
 
 

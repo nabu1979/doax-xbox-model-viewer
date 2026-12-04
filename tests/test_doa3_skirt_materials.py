@@ -34,3 +34,19 @@ class SkirtMaterialsTest(unittest.TestCase):
         for primitive, texture in zip(doc.json['meshes'][1]['primitives'], (17, 46)):
             mat = doc.json['materials'][primitive['material']]
             self.assertEqual(mat, {'doubleSided': False, 'texture': texture})
+
+    def test_ultimate_pelvis_and_doa3_pelvis_use_separate_material_sets(self):
+        textures = (13, 15, 23, 19, 20, 48)
+        materials = {texture: i for i, texture in enumerate(textures)}
+        for ultimate, pelvis, exterior_and_lining in ((True, 1, textures[:3]), (False, 2, textures[3:])):
+            doc = SimpleNamespace(json={
+                'nodes': [{'name': f'lei00_obj_{obj}', 'mesh': obj} for obj in range(3)],
+                'meshes': [{'primitives': [{'material': materials[t]} for t in textures]} for _ in range(3)],
+                'materials': [{'doubleSided': True, 'texture': t} for t in textures],
+            })
+            cull_skirt_backfaces(doc, 'lei00', materials, ultimate=ultimate)
+            for obj, mesh in enumerate(doc.json['meshes']):
+                for primitive, t in zip(mesh['primitives'], textures):
+                    result = doc.json['materials'][primitive['material']]
+                    self.assertEqual(result['texture'], t)
+                    self.assertEqual(result['doubleSided'], obj != pelvis or t not in exterior_and_lining)

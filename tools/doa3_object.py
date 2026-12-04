@@ -28,8 +28,18 @@ KASUMI_BODY_COSTUMES = {0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16}
 # identify authored textures, including the distinct dress colors.
 LINED_SKIRTS = {
     'aya00': (3, (55,), 56), 'aya01': (3, (54,), 55),
+    'aya03': (3, (12, 51), 11), 'kor09': (3, (38,), 39),
+    'kas01': (6, (57, 58), 59), 'kas04': (6, (59, 60), 61), 'kas05': (6, (58, 59), 60),
     'lei00': (2, (19, 20), 48), 'lei01': (2, (17, 18), 46),
     'lei02': (2, (17, 18), 46), 'lei03': (2, (17, 18), 46),
+}
+
+
+# Ultimate already winds the two surfaces in opposite directions. Only the
+# pelvis draw needs one-sided materials, including on the alternate hair models.
+ULTIMATE_LINED_SKIRTS = {
+    **{f'lei{model:02}': (1, (13, 15), 23) for model in (0, 1, 17, 18, 19, 20, 21, 37, 38, 39)},
+    'lei04': (1, (11, 13), 16), 'lei24': (1, (11, 13), 16),
 }
 
 
@@ -68,8 +78,8 @@ def lined_skirt_mesh(mesh, stem, obj):
     return replace(mesh, subsets=tuple(subsets))
 
 
-def cull_skirt_backfaces(doc, stem, materials):
-    spec = LINED_SKIRTS.get(stem)
+def cull_skirt_backfaces(doc, stem, materials, *, ultimate=False):
+    spec = (ULTIMATE_LINED_SKIRTS if ultimate else LINED_SKIRTS).get(stem)
     if spec is None:
         return
     obj, exterior, lining = spec
