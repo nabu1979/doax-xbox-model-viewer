@@ -6,7 +6,7 @@ import android.widget.*
 import org.json.JSONObject
 
 class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -> Unit,
-                     val toggle: () -> Unit, options: () -> Unit) : LinearLayout(context) {
+                     val toggle: () -> Unit, optionChanged: () -> Unit) : LinearLayout(context) {
     private val picker = Button(context)
     private val play = ImageButton(context)
     private val bar = SeekBar(context)
@@ -30,17 +30,31 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
         play.setPadding(dp(8), dp(4), dp(8), dp(4))
         play.setOnClickListener { toggle() }
         top.addView(play, LayoutParams(dp(48), dp(CONTROL_HEIGHT_DP)))
-        top.addView(ImageButton(context).apply {
-            contentDescription = "再生設定"
-            setImageResource(android.R.drawable.ic_menu_preferences)
-            setColorFilter(android.graphics.Color.WHITE)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            fill(0xff32393c.toInt())
-            setOnClickListener { options() }
-        }, LayoutParams(dp(44), dp(CONTROL_HEIGHT_DP)).apply { leftMargin = dp(4) })
         addView(top)
         val bottom = LinearLayout(context)
         bottom.gravity = android.view.Gravity.CENTER_VERTICAL
+        val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        for ((key, label) in listOf("loop" to "ループ", "continuous" to "連続", "slow" to "0.5x")) {
+            val chip = ToggleButton(context).apply {
+                textOn = label
+                textOff = label
+                textSize = 12f
+                styleButton(this)
+                setPadding(dp(3), 0, dp(3), 0)
+                isChecked = prefs.getBoolean(key, key == "loop")
+                fun tint() {
+                    fill(if (isChecked) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
+                    setTextColor(if (isChecked) 0xff112d29.toInt() else android.graphics.Color.WHITE)
+                }
+                tint()
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                    tint()
+                    optionChanged()
+                }
+            }
+            bottom.addView(chip, LayoutParams(-2, dp(CONTROL_HEIGHT_DP)).apply { rightMargin = dp(2) })
+        }
         bar.minimumHeight = dp(24)
         bar.contentDescription = "フレーム"
         bottom.addView(bar, LayoutParams(0, -2, 1f))
@@ -59,22 +73,17 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
     fun bind(info: JSONObject, slot: Int, tick: Int) {
         val clips = info.getJSONArray("clips")
         val commonBase = info.optInt("commonMotionBase", Int.MAX_VALUE)
-        val actionBase = info.optInt("actionMotionBase", Int.MAX_VALUE)
         val tagBase = info.optInt("tagMotionBase", Int.MAX_VALUE)
         val tagSlots = info.optInt("tagSlots", 1)
         val partners = info.optJSONObject("tagPartners")
         val paired = info.optJSONObject("pairedTags")
-        val switches = info.optJSONArray("actionSwitches")
-        val switchIds = if (switches == null) emptySet() else (0 until switches.length()).map { switches.getInt(it) }.toSet()
         motions = (0 until clips.length()).map {
             val row = clips.getJSONArray(it)
             val key = row.getInt(0)
-            Motion(key, row.getInt(1), commonSlot = if (key in commonBase until actionBase) key - commonBase else null,
-                action = if (key in actionBase until tagBase) key - actionBase else null,
+            Motion(key, row.getInt(1), commonSlot = if (key in commonBase until tagBase) key - commonBase else null,
                 tagSlot = if (key >= tagBase) (key - tagBase) % tagSlots else null,
                 partner = if (key >= tagBase) partners?.getString(((key - tagBase) / tagSlots).toString()) else null,
-                partnerSlot = if (paired?.has(key.toString()) == true) paired.getInt(key.toString()) else null,
-                switchesAtEnd = key in actionBase until tagBase && key - actionBase in switchIds)
+                partnerSlot = if (paired?.has(key.toString()) == true) paired.getInt(key.toString()) else null)
         }.sortedWith(compareBy(Motion::displayNumber, Motion::slot))
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])

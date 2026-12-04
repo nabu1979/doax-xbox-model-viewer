@@ -14,10 +14,21 @@ import android.widget.*
 internal fun <T> chooseFavorite(
     activity: Activity, title: String, hint: String, preferenceKey: String,
     items: List<T>, current: Int, idOf: (T) -> Int,
+    isPaired: ((T) -> Boolean)? = null, select: (T) -> Unit
+) {
+    val dialog = AlertDialog.Builder(activity).setTitle(title).setNegativeButton("閉じる", null).create()
+    dialog.setView(favoritePage(activity, hint, preferenceKey, items, current, idOf,
+        isPaired = isPaired, dismiss = dialog::dismiss, select = select))
+    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+    dialog.show()
+}
+
+internal fun <T> favoritePage(
+    activity: Activity, hint: String, preferenceKey: String, items: List<T>, current: Int, idOf: (T) -> Int,
     favoriteIds: (T) -> List<Int> = { listOf(idOf(it)) },
     selectFiltered: ((T, Set<String>) -> Unit)? = null,
-    isGrouped: ((T) -> Boolean)? = null, isPaired: ((T) -> Boolean)? = null, select: (T) -> Unit
-) {
+    isPaired: ((T) -> Boolean)? = null, dismiss: () -> Unit, select: (T) -> Unit
+): View {
     val prefs = activity.getSharedPreferences("favorites", Context.MODE_PRIVATE)
     val favorites = prefs.getStringSet(preferenceKey, emptySet()).orEmpty().toMutableSet()
     val layout = LinearLayout(activity).apply {
@@ -25,37 +36,30 @@ internal fun <T> chooseFavorite(
         setPadding(dp(16), 0, dp(16), 0)
     }
     val query = EditText(activity).apply { this.hint = hint; setSingleLine() }
-    val only = CheckBox(activity).apply { text = "お気に入りのみ" }
+    val only = CheckBox(activity).apply { text = "★"; contentDescription = "お気に入りのみ" }
     val empty = TextView(activity).apply {
         gravity = Gravity.CENTER
         setPadding(0, dp(12), 0, dp(12))
     }
     val list = ListView(activity)
-    val groups = if (isGrouped != null && items.any(isGrouped)) CheckBox(activity).apply {
-        text = "連結モーションを表示"
-        isChecked = items.any { idOf(it) == current && isGrouped(it) }
-        layout.addView(this)
-    } else null
+    val filters = LinearLayout(activity)
     val pairs = if (isPaired != null && items.any(isPaired)) CheckBox(activity).apply {
-        text = "相方と同時開始する単体のみ"
-        visibility = if (groups?.isChecked == true) View.GONE else View.VISIBLE
-        layout.addView(this)
+        text = "ペア単体"
+        contentDescription = "相方と同時開始する単体のみ"
+        filters.addView(this)
     } else null
-    layout.addView(query)
-    layout.addView(only)
+    if (items.size > 6) layout.addView(query)
+    filters.addView(only)
+    layout.addView(filters)
     layout.addView(empty)
     layout.addView(list)
     list.emptyView = empty
-    val dialog = AlertDialog.Builder(activity).setTitle(title)
-        .setView(layout).setNegativeButton("閉じる", null).create()
-
     val adapter = object : BaseAdapter() {
         var matches = items
         fun update() {
             val term = query.text.toString().trim()
             matches = items.filter {
-                (groups == null || isGrouped?.invoke(it) == groups.isChecked) &&
-                        (groups?.isChecked == true || pairs?.isChecked != true || isPaired?.invoke(it) == true) &&
+                (pairs?.isChecked != true || isPaired?.invoke(it) == true) &&
                         (!only.isChecked || favoriteIds(it).any { id -> id.toString() in favorites }) &&
                         it.toString().contains(term, ignoreCase = true)
             }
@@ -88,7 +92,7 @@ internal fun <T> chooseFavorite(
                 isChecked = id == current
                 minHeight = dp(48)
                 setOnClickListener {
-                    dialog.dismiss()
+                    dismiss()
                     if (only.isChecked && selectFiltered != null) selectFiltered(item, favorites) else select(item)
                 }
             }
@@ -106,10 +110,6 @@ internal fun <T> chooseFavorite(
         }
     }
     list.adapter = adapter
-    groups?.setOnCheckedChangeListener { _, checked ->
-        pairs?.visibility = if (checked) View.GONE else View.VISIBLE
-        adapter.update()
-    }
     pairs?.setOnCheckedChangeListener { _, _ -> adapter.update() }
     only.setOnCheckedChangeListener { _, _ -> adapter.update() }
     query.addTextChangedListener(object : TextWatcher {
@@ -119,6 +119,5 @@ internal fun <T> chooseFavorite(
     })
     adapter.update()
     adapter.matches.indexOfFirst { idOf(it) == current }.takeIf { it >= 0 }?.let(list::setSelection)
-    dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-    dialog.show()
+    return layout
 }

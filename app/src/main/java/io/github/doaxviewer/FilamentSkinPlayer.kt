@@ -1,5 +1,6 @@
 package io.github.doaxviewer
 
+import com.google.android.filament.Box
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.gltfio.FilamentAsset
 import java.nio.ByteBuffer
@@ -21,6 +22,22 @@ internal class FilamentSkinPlayer(asset: FilamentAsset, private val manager: Ren
             manager.getInstance(asset.getFirstEntityByName(name)).also { require(it != 0) { "Missing skin target $name" } }
         }.toIntArray()
         Palette(skin, targets)
+    }
+
+    // The GLB stores mesh-local bind positions. Filament fits directional shadows to
+    // renderable bounds, even though setBonesAsMatrices moves vertices outside them.
+    private val casterBounds = Box()
+    private var halfSize = 0f
+
+    fun updateCasterBounds(pose: GroundContact) {
+        val center = casterBounds.center
+        val radius = pose.radius
+        if (halfSize > 0f && radius + maxOf(kotlin.math.abs(pose.centerX - center[0]),
+                kotlin.math.abs(pose.centerY - center[1]), kotlin.math.abs(pose.centerZ - center[2])) <= halfSize) return
+        halfSize = radius * 1.1f
+        casterBounds.setCenter(pose.centerX, pose.centerY, pose.centerZ)
+        casterBounds.setHalfExtent(halfSize, halfSize, halfSize)
+        for (palette in palettes) for (instance in palette.targets) manager.setAxisAlignedBoundingBox(instance, casterBounds)
     }
 
     fun apply(packet: FloatArray) {

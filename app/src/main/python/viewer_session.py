@@ -398,19 +398,24 @@ def personal_bank_entries(entries, *, ultimate):
     return banks
 
 
+def _disc_edition(disc):
+    from inspect_title import EDITIONS
+    executable = b'doa2.xbe' if b'doa2.xbe' in disc.root else b'default.xbe'
+    edition = EDITIONS.get(disc.identity(executable)['sha256'])
+    if edition is None:
+        raise ValueError("この版のISOには対応していません。")
+    return executable, 'DOAX' if edition == 'DOAX US' else edition
+
+
+def identify_title(fd):
+    return _disc_edition(Disc(fd))[1]
+
+
 def open_session(fd, character, outfit, fighting_outfit=-1, fighter="kasumi"):
     disc = Disc(fd)
-    if b'doa2.xbe' in disc.root:
-        executable = b'doa2.xbe'
-        edition = 'DOA2 Ultimate Disc 2'
-    elif b'loadfile.afs' in disc.root:
-        executable = b'default.xbe'
-        edition = 'DOA3 Japan 3.1'
-    else:
+    executable, edition = _disc_edition(disc)
+    if edition == 'DOAX':
         return Playback(fd, character, outfit)
-    from inspect_title import EDITIONS
-    if EDITIONS.get(disc.identity(executable)['sha256']) != edition:
-        raise ValueError("この版の対戦タイトルにはまだ対応していません。")
     return FightingPose(disc, executable, edition, fighting_outfit, fighter)
 
 
@@ -636,14 +641,13 @@ class FightingPose:
             from doa2u_eyelids import Disc2Eyelids
             self.eyelids = Disc2Eyelids(self.model, self.cat)
             self.blinks = eye_scripts(self.rig, ultimate=True)
-        self.clips = FighterMotions(personal, common, actions, tags)
+        self.clips = FighterMotions(personal, common, tags=tags)
         self.frozen = self.frame_key = None
         self.skin = None
 
     def info(self):
         return json.dumps(dict(edition=self.edition, blinks=self.blinks, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
-                               commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
-                               actionSwitches=sorted(self.clips.switches),
+                               commonMotionBase=self.clips.COMMON_BASE,
                                tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
                                slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 

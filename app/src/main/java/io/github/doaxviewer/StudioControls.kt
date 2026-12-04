@@ -61,8 +61,8 @@ internal fun styleButton(button: Button, primary: Boolean = false) = button.appl
 }
 
 internal fun showDisplayOptions(activity: Activity, backdrop: Backdrop, finish: Finish, shadows: Boolean,
-        grid: Boolean, rotate: Boolean, ready: Boolean, onBackground: (Backdrop) -> Unit, onFinish: (Finish) -> Unit,
-        onShadow: (Boolean) -> Unit, onGrid: (Boolean) -> Unit, onRotate: (Boolean) -> Unit, reset: () -> Unit, capture: () -> Unit) {
+        grid: Boolean, rotate: Boolean, onBackground: (Backdrop) -> Unit, onFinish: (Finish) -> Unit,
+        onShadow: (Boolean) -> Unit, onGrid: (Boolean) -> Unit, onRotate: (Boolean) -> Unit) {
     val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(4),dp(20),dp(2)) }
     fun choices(title: String, labels: List<String>, selected: Int, action: (Int) -> Unit) {
         box.addView(TextView(activity).apply { text = title; textSize = 14f })
@@ -93,13 +93,5 @@ internal fun showDisplayOptions(activity: Activity, backdrop: Backdrop, finish: 
     toggle("自動回転", rotate, onRotate)
     val dialog = AlertDialog.Builder(activity).setTitle("表示").setView(ScrollView(activity).apply { addView(box) })
         .setNegativeButton("閉じる", null).create()
-    for ((label, action) in listOf("視点リセット" to reset, "スクリーンショットを保存" to capture)) {
-        box.addView(Button(activity).apply {
-            text = label
-            styleButton(this)
-            isEnabled = ready
-            setOnClickListener { dialog.dismiss(); action() }
-        })
-    }
     dialog.show()
 }
