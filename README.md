@@ -114,12 +114,15 @@ JDK 17、Android SDK Platform 35、Build Tools 35.0.0を使用します。Gradle
 
 スマホ用の出力は `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`、x86_64エミュレーター用は `app/build/outputs/apk/emulator/debug/app-emulator-debug.apk` です。KotlinとFilamentで表示し、Chaquopyで同梱したPython変換コードを動かします。ゲームの資産は利用者のISOから読み取ります。[ソースとライセンス](NOTICE.md)
 
-床のFilamentマテリアルはコンパイル済みです。マテリアルを編集したときはFilament 1.56.0の `matc` で再生成できます。
+床とDOA2Uの布に使うFilamentマテリアルはコンパイル済みです。マテリアルを編集したときはFilament 1.56.0の `matc` で再生成できます。
 
 ```sh
 matc -p mobile -a opengl -o app/src/main/assets/stage.filamat app/src/main/materials/stage.mat
 matc -p mobile -a opengl -o app/src/main/assets/grid.filamat app/src/main/materials/grid.mat
+matc -p mobile -a opengl -a vulkan -o app/src/main/assets/cloth_corner.filamat app/src/main/materials/cloth_corner.mat
 ```
+
+布の材質を更新したときは、同じバージョンの `matinfo app/src/main/assets/cloth_corner.filamat` で、GLSLとVulkanの両方に `SKN|DEP|VSM`（0x58）があることを確認します。これは影をオンにして動く布を表示するときに使う頂点シェーダーです。
 
 変換結果はPC上でも検証できます。Python 3.11以降で下記を実行します。2番目のコマンドには対応版ISOと、研究で生成した8人分の参照ZIPを指定します。メッシュ構造・三角形・UV・画像を照合し、頂点・法線の最大誤差を出力します。
 
