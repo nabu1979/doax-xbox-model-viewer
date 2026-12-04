@@ -13,7 +13,7 @@ def values(glb, idx):
     return np.frombuffer(glb.view(a['bufferView']), dtype={5126:'<f4',5123:'<u2'}[a['componentType']]).reshape(a['count'], -1)
 
 
-def triangles(glb, matrices=None, chest_weight=0.):
+def triangles(glb, matrices=None, chest_weight=0., blink=0.):
     nodes = glb.doc['nodes']
     worlds = {}
     def visit(i, parent):
@@ -35,9 +35,10 @@ def triangles(glb, matrices=None, chest_weight=0.):
 
             else:
                 if targets := prim.get('targets'):
-                    assert len(targets) == 2 and all(set(t) == {'POSITION'} for t in targets)
-                    selected = targets[0 if chest_weight >= 0. else 1]
-                    p = p + abs(chest_weight)*values(glb, selected['POSITION'])
+                    assert len(targets) in (1, 2) and all(set(t) == {'POSITION'} for t in targets)
+                    weight = blink if len(targets) == 1 else chest_weight
+                    selected = targets[0 if weight >= 0. else 1]
+                    p = p + abs(weight)*values(glb, selected['POSITION'])
                 joint_nodes = glb.doc['skins'][node['skin']]['joints']
                 palette = np.array([int(nodes[j]['name'].removeprefix('joint_')) for j in joint_nodes])
                 ids = palette[values(glb,attr['JOINTS_0'])]
@@ -75,13 +76,16 @@ def triangles(glb, matrices=None, chest_weight=0.):
             yield node['name'], prim['material'], pos[idx], normal[idx], uv[idx]
 
 
-def compare(live, packet, reference):
+def compare(live, packet, reference, *, blink=0.):
+    assert 0. <= blink <= 1.
+    if blink:
+        assert any(len(mesh.get('weights', ())) == 1 for mesh in live.doc['meshes'])
     matrices = np.frombuffer(packet[:-4], dtype='<f4').reshape(-1,4,4)
     errors = [0., 0., 0.]
     chest_weight, = np.frombuffer(packet[-4:], dtype='<f4')
     def grouped(glb, pose):
         out = {}
-        for name,mat,*channels in triangles(glb,pose,chest_weight):
+        for name,mat,*channels in triangles(glb,pose,chest_weight,blink):
             out.setdefault((name,mat),[]).append(channels)
         return {key:[np.concatenate(arrays) for arrays in zip(*rows)] for key,rows in out.items()}
     cpu, gpu = grouped(reference,None), grouped(live,matrices)
@@ -104,23 +108,40 @@ if __name__ == '__main__':
     parser.add_argument('iso',type=Path)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('glb',nargs='?',type=Path, help='Reference GLB or GLB saved by Android')
+    source.add_argument('--check-blink', action='store_true',
+                        help='Freeze one body frame, save open/half/closed lids, then seek back and repeat')
     source.add_argument('--sample-clips',action='store_true',
                         help='Compare the end, start and midpoint of every registered clip with the static exporter')
     parser.add_argument('--character',default='kasumi')
     parser.add_argument('--costume',default=0,type=int)
     parser.add_argument('--motion',default=12,type=int)
     parser.add_argument('--tick',default=17,type=int,help='Zero-based')
+    parser.add_argument('--blink', type=float, default=0., help='Saved eyelid weight (0=open, 1=closed)')
     args = parser.parse_args()
     with args.iso.open('rb') as f:
         session = open_session(f.fileno(),args.character,-1,args.costume,args.character)
     live = Glb(session.live_preview(0,0))
-    if args.sample_clips:
+    if args.check_blink:
+        assert session.eyelids is not None
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)/'paused.glb'
+            snapshots = {}
+            for tick, blink in [(args.tick, 0.), (args.tick, .5), (args.tick, 1.), (args.tick, .5),
+                                (0, 0.), (args.tick, 1.)]:
+                packet = session.frame(args.motion, tick)
+                session.save(args.motion, tick, out, blink)
+                blob = out.read_bytes()
+                key = (tick, blink)
+                assert snapshots.setdefault(key, blob) == blob
+                print(tick, blink, *compare(live, packet, Glb(blob), blink=blink))
+            assert len({snapshots[args.tick, blink] for blink in (0., .5, 1.)}) == 3
+    elif args.sample_clips:
         with TemporaryDirectory() as tmp:
             out = Path(tmp)/'pose.glb'
             for slot, clip in session.clips.items():
                 for tick in dict.fromkeys((clip.count-1, 0, clip.count//2)):
                     packet = session.frame(slot,tick)
-                    session.save(slot,tick,out)
-                    print(slot,tick,*compare(live,packet,Glb(out.read_bytes())),flush=True)
+                    session.save(slot,tick,out, args.blink)
+                    print(slot,tick,*compare(live,packet,Glb(out.read_bytes()), blink=args.blink),flush=True)
     else:
-        print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes())))
+        print(compare(live,session.frame(args.motion,args.tick),Glb(args.glb.read_bytes()), blink=args.blink))

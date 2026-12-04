@@ -629,12 +629,19 @@ class FightingPose:
             from doa3_object import read_object
             self.chest = Disc3Chest(self.model, self.cat, self.rig, self.select)
             self.chest_rest_mesh = read_object(self.model, self.chest.obj, base_color_only=True)
+        self.eyelids = None
+        self.blinks = None
+        if self.ultimate and fighter == 'kasumi':
+            from blink import eye_scripts
+            from doa2u_eyelids import Disc2Eyelids
+            self.eyelids = Disc2Eyelids(self.model, self.cat)
+            self.blinks = eye_scripts(self.rig, ultimate=True)
         self.clips = FighterMotions(personal, common, actions, tags)
         self.frozen = self.frame_key = None
         self.skin = None
 
     def info(self):
-        return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
+        return json.dumps(dict(edition=self.edition, blinks=self.blinks, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
                                commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
                                actionSwitches=sorted(self.clips.switches),
                                tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
@@ -648,7 +655,7 @@ class FightingPose:
     def frame(self, slot, tick):
         return self.skin.frame(slot, tick)
 
-    def preview(self, slot, tick):
+    def preview(self, slot, tick, blink=0.):
         from doa2u_head import posed_body_glb
         from doa3_object import body_glb
         from doa3_cloth import Disc3Skirt
@@ -657,7 +664,8 @@ class FightingPose:
 
         clip = self.clips[slot]
         if self.ultimate:
-            blob = posed_body_glb(self.model, self.cat, self.rig, clip, tick, hair=self.has_hair,
+            model = self.eyelids.bake(self.model, blink) if self.eyelids else self.model
+            blob = posed_body_glb(model, self.cat, self.rig, clip, tick, hair=self.has_hair,
                                   stem=self.stem, select=self.select, body_objects=self.body_strands, chest=self.chest)
         else:
             model = self.chest.bake(self.model, self.chest.weight(clip, tick)) if self.chest else self.model
@@ -677,12 +685,15 @@ class FightingPose:
             blob = body_glb(model, self.stem, self.cat, self.rig, self.select, pose,
                             hair_objects=hair, hair_matrices=matrices, hair_normals=hair_normals, body_objects=self.body_strands, cloth_surfaces=surfaces,
                             authored_meshes={self.chest.obj: self.chest_rest_mesh} if self.chest else None)
-        self.frame_key, self.frozen = (slot, tick), blob
+        self.frame_key, self.frozen = (slot, tick, blink), blob
         return blob
 
     def save(self, slot, tick, filename, blink=0.):
-        if self.skin is not None and (slot, tick) != self.frame_key:
-            self.preview(slot, tick)
-        if (slot, tick) != self.frame_key:
-            raise ValueError("表示中のフレームを確定できません。")
+        if not 0. <= blink <= 1.:
+            raise ValueError('Invalid eyelid weight')
+        key = (slot, tick, blink if self.eyelids else 0.)
+        if key != self.frame_key:
+            if self.skin is None and (self.frame_key is None or self.frame_key[:2] != (slot, tick)):
+                raise ValueError("表示中のフレームを確定できません。")
+            self.preview(*key)
         Path(filename).write_bytes(self.frozen)

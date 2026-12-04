@@ -1,4 +1,4 @@
-"""Compare retail eyelid vertex writes on the two supported Kasumi kas00 costumes."""
+"""Compare retail eyelid writes for Disc 2 Kasumi or Japan 3.1 kas00."""
 import argparse
 from pathlib import Path
 import struct
@@ -24,6 +24,14 @@ def ultimate(rig, model, cat):
     from unicorn import UC_HOOK_CODE
     from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
+    from blink import eye_scripts
+    from doa2u_eyelids import Disc2Eyelids
+
+    eyelids = Disc2Eyelids(model, cat)
+    scripts = eye_scripts(rig, ultimate=True)
+    starts = [0]
+    for script in scripts:
+        starts.append(starts[-1] + 60 + script['activeTicks'])
     n = Replay(True, rig, model, cat, register_hair=False)
     n.call(0x283730)
     n.call(0x2841a0)
@@ -38,7 +46,7 @@ def ultimate(rig, model, cat):
     assert main[rel:rel+4] == b'apa\0' and cat[start:start+4] == b'apv\0'
     descriptor = start + words(cat, start+16, 1)[0]
     count_shapes, obj, count, normals, forms, dest, _ = words(cat, descriptor, 7)
-    assert (count_shapes, obj, count, normals) == (7, 1, 288, 0)
+    assert (count_shapes, count, normals) == (7, 288, 0) and obj == eyelids.obj
     destinations = words(cat, start+dest, count)
     neutral, _, closed, _ = words(cat, start+forms, 4)
     def shape(offset):
@@ -55,7 +63,7 @@ def ultimate(rig, model, cat):
     record = actor+0x98
     assert n.read(record) == apv+descriptor-start
     table = n.read(n.read(record)+16)
-    choices = iter((0, 0, 0, 1, 0, 2))
+    choices = iter((0, 0, 0, 1, 0, 2, 0, 0))
     calls = []
     def random_word(cpu, address, size, user):
         sp = cpu.reg_read(UC_X86_REG_ESP)
@@ -70,22 +78,30 @@ def ultimate(rig, model, cat):
     size = 32*n.vertex_counts[obj]
     rest = bytes(n.cpu.mem_read(n.buffers[obj], size))
     weights, errors = [], []
-    for tick in range(240):
+    for tick in range(320):
         n.call(0x5fe10, 0)
         pointers = (n.read(record+8), n.read(record+12))
         assert all(p in (table, table+8) for p in pointers)
         mix = struct.unpack('<2f', n.cpu.mem_read(record+20, 8))
         w = sum(v for p, v in zip(pointers, mix) if p == table+8)
         weights.append(w)
+        run = max(i for i,start in enumerate(starts) if start <= tick)
+        script_weights = scripts[run % 3]['weights']
+        offset = tick - starts[run]
+        predicted = script_weights[offset] if offset < len(script_weights) else 0.
+        assert abs(w-predicted) < 2e-7, (tick, w, predicted)
         n.call(0x5db80, record)
         raw = bytes(n.cpu.mem_read(n.buffers[obj], size))
         positions = ((dst, [f32(f32(a*(1-w))+f32(b*w)) for a,b in zip(op,cl)])
                      for dst, op, cl in zip(destinations, opened, shut))
         errors.append(check_buffer(raw, rest, positions))
+        baked = eyelids.bake(model, predicted)
+        app_positions = ((dst, struct.unpack_from('<3f', baked, eyelids.start+dst)) for dst in destinations)
+        errors.append(check_buffer(raw, rest, app_positions))
     peaks = [i for i,w in enumerate(weights) if w > .9999 and weights[i-1] <= .9999]
-    assert calls == [0,0,79,79,177,177] and peaks == [13,92,113,199]
+    assert calls == [0,0,79,79,177,177,296,296] and peaks == [13,92,113,199,309]
     assert weights[0] == weights[-1] == 0.
-    print('Disc 2: 240 stationary-body updates, closed at', peaks, 'max vertex error', max(errors))
+    print('Disc 2: 320 stationary-body updates, closed at', peaks, 'max vertex error', max(errors))
 
 
 def japan(rig, model, cat):
@@ -144,5 +160,15 @@ def japan(rig, model, cat):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    _, disc2, rig, model, cat, _ = kasumi_assets(parser.parse_args().iso)
+    parser.add_argument('--costume', type=int, default=0, help='Disc 2 Kasumi model number')
+    args = parser.parse_args()
+    if args.costume:
+        from viewer_session import open_session
+        with args.iso.open('rb') as source:
+            session = open_session(source.fileno(), 'kasumi', -1, args.costume, 'kasumi')
+        if not session.ultimate:
+            parser.error('--costume is only available for Disc 2')
+        rig, model, cat, disc2 = session.rig, bytes(session.model), bytes(session.cat), True
+    else:
+        _, disc2, rig, model, cat, _ = kasumi_assets(args.iso)
     (ultimate if disc2 else japan)(rig, model, cat)

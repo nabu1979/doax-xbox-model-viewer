@@ -117,8 +117,10 @@ class FightingSkin:
             meshes[obj] = mesh
             positions, normals = list(mesh.positions), list(mesh.normals)
             secondary_positions = set()
-            if session.chest and obj == session.chest.obj:
-                for vertex, forms in session.chest.shapes.items():
+            for binding in (session.chest, session.eyelids):
+                if not binding or obj != binding.obj:
+                    continue
+                for vertex, forms in binding.shapes.items():
                     positions[vertex] = mirror(forms[0])
             count = len(positions)
             if op == 2:
@@ -219,6 +221,7 @@ class FightingSkin:
         palettes = []
         materials = {}
         chest = self.session.chest
+        bindings = {binding.obj: binding for binding in (chest, self.session.eyelids) if binding}
         patches = []
         for obj, mesh, pos, norm, ids, weights, secondary_positions in self.geometry():
             if self.session.ultimate and obj in self.cloths:
@@ -241,14 +244,15 @@ class FightingSkin:
                         corners = [(vertices[v], ids[v][0], norm[v]) for v in original]
                         prim['extras'] = {'clothLighting': corners}
                         patches.append((len(doc.json['meshes']) - 1, index, len(vertices), corners))
-                if chest and obj == chest.obj:
+                if binding := bindings.get(obj):
                     surface = doc.json['meshes'][-1]
-                    surface['weights'] = [0., 0.]
+                    sides = (1, 2) if binding is chest else (1,)
+                    surface['weights'] = [0.] * len(sides)
                     targets = []
-                    for side in (1, 2):
+                    for side in sides:
                         deltas = []
                         for vertex in vertices:
-                            forms = chest.shapes.get(vertex) if vertex not in secondary_positions else None
+                            forms = binding.shapes.get(vertex) if vertex not in secondary_positions else None
                             delta = tuple(b-a for a,b in zip(forms[0], forms[side])) if forms else (0., 0., 0.)
                             deltas.append(mirror(delta))
                         targets.append(dict(POSITION=doc.accessor(deltas, 'VEC3', target=34962, bounds=True)))
@@ -262,6 +266,8 @@ class FightingSkin:
     def preview(self, slot, tick, cache_dir=None, revision=''):
         session = self.session
         model_id = (session.edition, session.fighter, session.select, session.stem, session.outfit)
+        if session.eyelids:
+            model_id += ('eyelids',)
         doc, state, cached = prepared_model(cache_dir, revision, model_id,
                                             (session.rig.data, session.model, session.cat), self.prepare_model)
         if cached:
@@ -273,7 +279,7 @@ class FightingSkin:
         if session.chest:
             weight = session.chest.weight(session.clips[slot], tick)
             for surface in doc.json['meshes']:
-                if 'weights' in surface:
+                if len(surface.get('weights', ())) == 2:
                     surface['weights'] = [max(weight, 0.), max(-weight, 0.)]
         for mesh, index, count, corners in state['patches']:
             primitive = doc.json['meshes'][mesh]['primitives'][index]
@@ -340,6 +346,7 @@ class FightingSkin:
 
     def packet(self, worlds, points, chest_weight):
         chest = self.session.chest
+        bindings = {binding.obj: binding for binding in (chest, self.session.eyelids) if binding}
 
         def rest_position(obj, vertex, rest):
             if chest and obj == chest.obj and vertex in chest.shapes:
