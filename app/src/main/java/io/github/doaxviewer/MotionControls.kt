@@ -39,17 +39,11 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
                 textOn = label
                 textOff = label
                 textSize = 12f
-                styleButton(this)
+                styleChoice(this)
                 setPadding(dp(6), 0, dp(6), 0)
                 isChecked = prefs.getBoolean(key, key == "loop")
-                fun tint() {
-                    fill(if (isChecked) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
-                    setTextColor(if (isChecked) 0xff112d29.toInt() else android.graphics.Color.WHITE)
-                }
-                tint()
                 setOnCheckedChangeListener { _, checked ->
                     prefs.edit().putBoolean(key, checked).apply()
-                    tint()
                     optionChanged()
                 }
             }

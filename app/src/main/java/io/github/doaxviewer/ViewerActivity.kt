@@ -750,7 +750,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val dialog = AlertDialog.Builder(this).setTitle(if (styles.size > 1) "衣装・髪型" else "衣装")
             .setView(layout).setNegativeButton("閉じる", null).create()
-        val tabs = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val tabs = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL; setPadding(dp(16), 0, dp(16), 0) }
         if (styles.size > 1) layout.addView(tabs)
         val page = FrameLayout(this)
         layout.addView(page)
@@ -773,9 +773,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 tabs.addView(RadioButton(this).apply {
                     id = View.generateViewId()
                     text = label
+                    buttonDrawable = null
+                    gravity = Gravity.CENTER
+                    styleChoice(this)
                     isChecked = index == 0
                     setOnClickListener { show(index == 1) }
-                })
+                }, RadioGroup.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(4) })
             }
         }
         show(false)

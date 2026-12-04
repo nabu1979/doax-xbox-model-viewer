@@ -60,6 +60,13 @@ internal fun styleButton(button: Button, primary: Boolean = false) = button.appl
     fill(if (primary) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
 }
 
+internal fun styleChoice(button: CompoundButton) = button.apply {
+    styleButton(this)
+    val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+    backgroundTintList = ColorStateList(states, intArrayOf(0xff9ce4ce.toInt(), 0xff32393c.toInt()))
+    setTextColor(ColorStateList(states, intArrayOf(0xff112d29.toInt(), Color.WHITE)))
+}
+
 internal fun showDisplayOptions(activity: Activity, backdrop: Backdrop, finish: Finish, shadows: Boolean,
         grid: Boolean, rotate: Boolean, onBackground: (Backdrop) -> Unit, onFinish: (Finish) -> Unit,
         onShadow: (Boolean) -> Unit, onGrid: (Boolean) -> Unit, onRotate: (Boolean) -> Unit) {

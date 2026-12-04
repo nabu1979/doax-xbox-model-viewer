@@ -36,18 +36,21 @@ internal fun <T> favoritePage(
         setPadding(dp(16), 0, dp(16), 0)
     }
     val query = EditText(activity).apply { this.hint = hint; setSingleLine() }
-    val only = CheckBox(activity).apply { text = "★"; contentDescription = "お気に入りのみ" }
+    fun filter(label: String, description: String) = ToggleButton(activity).apply {
+        textOn = label; textOff = label; text = label
+        contentDescription = description
+        styleChoice(this)
+        minWidth = dp(44)
+    }
+    val only = filter("★", "お気に入りのみ")
     val empty = TextView(activity).apply {
         gravity = Gravity.CENTER
         setPadding(0, dp(12), 0, dp(12))
     }
     val list = ListView(activity)
     val filters = LinearLayout(activity)
-    val pairs = if (isPaired != null && items.any(isPaired)) CheckBox(activity).apply {
-        text = "ペア単体"
-        contentDescription = "相方と同時開始する単体のみ"
-        filters.addView(this)
-    } else null
+    val pairs = if (isPaired != null && items.any(isPaired)) filter("ペア単体", "相方と同時開始する単体のみ") else null
+    pairs?.let { filters.addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = filters.dp(4) }) }
     if (items.size > 6) layout.addView(query)
     filters.addView(only)
     layout.addView(filters)
