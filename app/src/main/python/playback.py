@@ -205,6 +205,9 @@ class Playback:
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
             elif kind == 'attachment':
                 matrix = attachments[index]
+                if arg:
+                    matrix = list(matrix)
+                    matrix[12:15] = transform(world[index], arg)
             elif kind == 'costume':
                 # The native draw writes XYZ only. Normals follow the attachment.
                 bone, point = arg
@@ -235,7 +238,7 @@ class Playback:
         mesh = mf.read_mesh(model, oid)
         attachment = self.costume and model is self.assets[2] and draw in self.costume.extra_draws
         if 'bone' in draw:
-            rigid = self.recipe(('attachment' if attachment else 'palette', draw['bone'], ()))
+            rigid = self.recipe(('attachment' if attachment else 'palette', draw['bone'], draw.get('local_offset', ())))
             ids = [(rigid,0,0,0)]*len(mesh.positions)
             weights = [(1.,0.,0.,0.)]*len(ids)
         else:
@@ -303,6 +306,7 @@ class Playback:
         palettes = [{}, {}] if self.costume else None
         if self.split_head_skin:
             palettes = [*(palettes or [{}]), {}]
+        garment_skin = 1
         chest_weight = self.chest_weight(slot, tick)
         for label,model,draws,extra,bound in ((self.char['stem'],body,body_draws,inserts,self.bindings[0]),
                                         (self.char['title'],suit,suit_draws,{},self.bindings[1])):
@@ -316,7 +320,15 @@ class Playback:
                 amount = 0. if is_eye else chest_weight
                 for i, values in shapes:
                     pos[i] = values[0]
-                skin = int(self.costume is not None and model is suit)
+                skin = 0
+                if self.costume and model is suit:
+                    # Continue in a new palette at a draw boundary, retaining the
+                    # original material order and every vertex of each attachment.
+                    required = {index for row in ids for index in row}
+                    if palettes[garment_skin] and len(palettes[garment_skin].keys() | required) > 256:
+                        garment_skin = len(palettes)
+                        palettes.append({})
+                    skin = garment_skin
                 head = self.split_head_skin and model is body and oid == self.hair.object_id
                 if head:
                     skin = len(palettes) - 1

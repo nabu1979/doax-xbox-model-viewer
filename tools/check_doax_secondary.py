@@ -15,7 +15,7 @@ from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
 from playback import HEAD_HAIR_SLOTS, Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import HIP_TIE_CHAINS, WIDE_HIP_TIES, Chain, tie_objects, add, read_strands, local_frames, transform
+from secondary import HIP_TIE_CHAINS, WIDE_HIP_TIES, MIXED_TIE_OUTFITS, Chain, tie_objects, add, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -124,7 +124,7 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False
         write(at+0x64, state)
         state += 64*len(strand.nodes)
     assert state < 0x1090000
-    assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,0),(0xfff8,2),(0xfff8,3),(0xfff8,4),(0xfff8,5),(0xfff9,1)))
+    assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,0),(0xfff8,2),(0xfff8,3),(0xfff8,4),(0xfff8,5),(0xfff8,7),(0xfff8,8),(0xfff9,1)))
     for a,v in [(0xa241d4,0xf20000),(0x499b48,0x4d3650),(0x4256ec,0x4d72f0),
                 (0x4256f4 if hair else 0x493170,0x1090000),(0x1090000+4*obj,0x10a0000),
                 (0x10a0024,0x10b0000)]:
@@ -248,7 +248,17 @@ def attachment_worlds(fd, key, outfit, poses):
     return result
 
 
-def tie_vertex_count(outfit):
+def tie_vertex_count(outfit, oid):
+    if 33 <= outfit <= 38:
+        return 90 if oid == 6 else 170
+    if outfit in (64, 66, 68):
+        return 185
+    if outfit in (109, 110, 111):
+        return 130 if oid == 2 else 170
+    if outfit in MIXED_TIE_OUTFITS:
+        if oid in (2, 3):
+            return 130
+        return 170 if 205 <= outfit <= 213 or 288 <= outfit <= 290 else 336
     if outfit in WIDE_HIP_TIES:
         return 170 if len(WIDE_HIP_TIES[outfit]) == 2 else 336
     if HIP_TIE_CHAINS.get(outfit) == 3:
@@ -269,7 +279,7 @@ def verify_costume(fd, key, outfit, native, worlds, path):
             node = next(n for n in baked.doc['nodes'] if n.get('name') == label)
             attrs = baked.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
             positions = rows(baked, attrs['POSITION'], '3f')
-            assert len(vertices) == tie_vertex_count(outfit)
+            assert len(vertices) == tie_vertex_count(outfit, oid)
             matrix = worlds[slot,tick,oid]
             for v, local in vertices.items():
                 expected = mirror(transform(matrix,local))
@@ -379,13 +389,26 @@ def check_family(fd,key,outfit,path,variants=()):
         objects = {section[p+5] for p in attachments}
         is_hip = outfit in HIP_TIE_CHAINS or outfit in WIDE_HIP_TIES
         expected = WIDE_HIP_TIES.get(outfit, (2, 3)) if is_hip else tie_objects(outfit, key)
-        assert objects == set(expected)
-        assert all(section[p+1] == (2 if is_hip else 0) for p in attachments)
+        if 33 <= outfit <= 38:
+            layout = {6: (0, 0), 7: (2, 5), 8: (2, 5)}
+        elif outfit in (109, 110, 111):
+            layout = {2: (0, 4), 3: (2, 5), 4: (2, 5)}
+        elif outfit in (64, 66, 68):
+            layout = {2: (0, 3)}
+        elif outfit in MIXED_TIE_OUTFITS:
+            layout = {2: (0, 4), 3: (0, 4), 4: (2, 5), 5: (2, 5)}
+        else:
+            count = 5 if outfit in WIDE_HIP_TIES else HIP_TIE_CHAINS.get(outfit, 4)
+            layout = dict.fromkeys(expected, (2 if is_hip else 0, count))
+        assert objects == set(layout)
+        assert all(section[p+1] == layout[section[p+5]][0] for p in attachments)
         for target in sorted(objects):
             selected = [i for i, (kind, p) in enumerate(entries) if kind == 1
                         and struct.unpack_from('<2H', section, struct.unpack_from('<I', section, p+76)[0])
                         == (0xfff8, target)]
-            assert len(selected) == (5 if outfit in WIDE_HIP_TIES else HIP_TIE_CHAINS.get(outfit, 4))
+            assert len(selected) == layout[target][1]
+            if not selected:
+                continue
             oid, samples = trace(fd, key, outfit, selected, slots, cache, full_motion=True)
             assert oid == target and len(samples) == 6
             for pose, vertices in samples.items():
@@ -408,7 +431,11 @@ def check_family(fd,key,outfit,path,variants=()):
             assert not skipped and objects.isdisjoint(draw['object'] for draw in draws)
             for oid in objects:
                 (stream,) = read_mesh(other[2], oid).streams
-                assert stream[2:] == (32, tie_vertex_count(variant)), (key, variant, oid, stream)
+                assert stream[2:] == (32, tie_vertex_count(variant, oid)), (key, variant, oid, stream)
+            if 33 <= variant <= 38:
+                rigid = dict(enumerate(read_mesh(other[2], 6).positions))
+                for draws_at_pose in native.values():
+                    draws_at_pose[6] = rigid
             verify_costume(fd,key,variant,dict(reversed(list(native.items()))),worlds,path)
     else:
         verify_costume(fd,key,outfit,native,{(*pose,1):w[0] for pose,w in poses.items()},path)
@@ -425,6 +452,7 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('--leifang-hair', action='store_true', help='Verify the two motions and both wardrobe selections')
     parser.add_argument('--head-hair', choices=['leifang', *HEAD_HAIR_SLOTS], help='Check a registered head against its own two motion timelines')
+    parser.add_argument('--mixed-ties', action='store_true', help='Check upper and hip attachments drawn together')
     parser.add_argument('--hip-ties', action='store_true', help='Compare the hip attachments in each verified costume')
     parser.add_argument('--single-ties', action='store_true', help='Check every registered single attachment for this wearer')
     parser.add_argument('--character', choices=list(roster()))
@@ -434,10 +462,17 @@ if __name__ == '__main__':
         if args.leifang_hair or args.head_hair:
             check_head_hair(iso.fileno(), Path(tmp)/'frozen.glb', args.head_hair or 'leifang')
             raise SystemExit(0)
-        if args.hip_ties:
+        if args.hip_ties or args.mixed_ties:
             for key in ([args.character] if args.character else roster()):
                 groups = {}
-                for outfit in (*HIP_TIE_CHAINS, *WIDE_HIP_TIES):
+                outfits = (*HIP_TIE_CHAINS, *WIDE_HIP_TIES)
+                if args.mixed_ties:
+                    outfits = sorted(MIXED_TIE_OUTFITS | set(range(33, 39)))
+                    if key != 'tina':
+                        outfits.extend((64, 66, 68))
+                    if key != 'christie':
+                        outfits.extend((109, 110, 111))
+                for outfit in outfits:
                     cat = read_character(iso.fileno(), key, outfit)[2][3]
                     groups.setdefault(directory(cat)[0], []).append(outfit)
                 for variants in groups.values():

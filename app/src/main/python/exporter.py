@@ -91,6 +91,10 @@ def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest
         else:
             ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
+        if 'local_offset' in draw:
+            from secondary import transform
+            matrix, = matrices
+            matrix[12:15] = transform(matrix, draw['local_offset'])
         if 'seed_scale' in draw:
             matrices = [[v*draw['seed_scale'] if i<12 else v for i,v in enumerate(m)] for m in matrices]
         positions = mesh.positions

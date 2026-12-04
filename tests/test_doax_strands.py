@@ -53,9 +53,38 @@ class StrandSkinTest(unittest.TestCase):
         struct.pack_into('<I', data, 80, 0xff)
         self.assertEqual(list(tie_attachments(data, (2, 3))),
                          [(3, [1, 3, 5, 7]), (2, [0, 2, 4, 6])])
+        # Moving only object 3 to the pelvis must preserve submission order.
+        data[100 + 96*8 + 1] = 2
+        self.assertEqual(list(tie_attachments(data, {2: (0, 4), 3: (2, 4)})),
+                         [(3, [1, 3, 5, 7]), (2, [0, 2, 4, 6])])
+        with self.assertRaises(ValueError):
+            list(tie_attachments(data, (2, 3)))
+        data[100 + 96*8 + 1] = 0
         struct.pack_into('<H', data, 100+82, 3)
         with self.assertRaises(ValueError):
             list(tie_attachments(data, (2, 3)))
+
+    def test_rigid_accessory_keeps_its_authored_offset(self):
+        from secondary import attachment_records
+
+        data = bytearray(96)
+        struct.pack_into('<4I', data, 0, 0, 24, 0xff, 0)
+        data[28:30] = bytes((0xfd, 6))
+        struct.pack_into('<3f', data, 60, 1., 1., 1.)
+        struct.pack_into('<3f', data, 76, 0., .25, -.125)
+        self.assertEqual(list(attachment_records(data, {6: (0, 0)})),
+                         [(6, [], (0., .25, -.125))])
+        struct.pack_into('<f', data, 80, float('nan'))
+        with self.assertRaises(ValueError):
+            list(attachment_records(data, {6: (0, 0)}))
+
+    def test_tie_layout_respects_the_wearers_registered_variant(self):
+        from secondary import verified_tie_layout
+
+        self.assertEqual(verified_tie_layout(109, 'tina')[3], (2, 5))
+        self.assertIsNone(verified_tie_layout(109, 'christie'))
+        self.assertEqual(verified_tie_layout(64, 'christie')[2], (0, 3))
+        self.assertIsNone(verified_tie_layout(64, 'tina'))
 
     def test_sparse_links_count_distinct_points_including_seam_copies(self):
         body = bytearray(128)

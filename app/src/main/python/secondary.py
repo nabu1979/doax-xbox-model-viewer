@@ -358,37 +358,45 @@ SEED_SCALE = sine_cosine(0.)[1] ** 2
 
 
 def tie_attachments(data, objects, parent=0, chains_per_object=4):
-    """Return each rigid draw and its chain slots in original submission order."""
-    count = (1+chains_per_object)*len(objects)
+    """Read ordered draws from an object layout or a uniform group of attachments."""
+    layout = objects if isinstance(objects, dict) else dict.fromkeys(objects, (parent, chains_per_object))
+    for oid, slots, _ in attachment_records(data, layout):
+        yield oid, slots
+
+
+def attachment_records(data, layout):
+    count = sum(1+chains for parent, chains in layout.values())
     records = list(struct.iter_unpack('<2I', data[:8*count]))
     attachments = [p for kind, p in records if kind == 0]
     chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1]
-    if (len(attachments) != len(objects) or len(chains) != chains_per_object*len(objects)
+    if (len(attachments) != len(layout) or len(chains) != count-len(layout)
             or data[8*count] != 0xff):
         raise ValueError('Unexpected costume attachment directory')
-    chains_by_object = {oid: [] for oid in objects}
+    chains_by_object = {oid: [] for oid in layout}
     for slot in chains:
         resource, = struct.unpack_from('<I', data, records[slot][1]+76)
         selector, oid = struct.unpack_from('<2H', data, resource)
         if selector != 0xfff8 or oid not in chains_by_object:
             raise ValueError('Unexpected costume strand target')
         chains_by_object[oid].append(slot)
-    if {data[p+5] for p in attachments} != set(objects) or any(
-            len(slots) != chains_per_object for slots in chains_by_object.values()):
+    if {data[p+5] for p in attachments} != set(layout) or any(
+            len(slots) != layout[oid][1] for oid, slots in chains_by_object.items()):
         raise ValueError('Unexpected costume attachment objects')
     for p in attachments:
         oid = data[p+5]
-        identity_attachment = (
+        parent, _ = layout[oid]
+        offset = struct.unpack_from('<3f', data, p+52)
+        valid_attachment = (
             bytes(data[p:p+12]) == bytes((0,parent,0,0,0xfd,oid,0,0,0,0,0,0))
             and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
-            and struct.unpack_from('<3f', data, p+52) == (0.,0.,0.))
-        if not identity_attachment:
+            and (offset == (0.,0.,0.) or (not chains_by_object[oid] and all(map(math.isfinite, offset)))))
+        if not valid_attachment:
             raise ValueError('Unexpected costume attachment transform')
-        yield oid, chains_by_object[oid]
+        yield oid, chains_by_object[oid], offset
 
 
 class GarmentStrands:
-    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4, compact_skin=False):
+    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4, compact_skin=False, layout=None):
         self.compact_skin = compact_skin
         self.strands = []
         self.streams = {}
@@ -398,11 +406,18 @@ class GarmentStrands:
             return
         _, _, section, end, _ = companion_header(cat)
         data = memoryview(cat)[section:end]
-        if objects is None:
-            objects = (2,) if single else (2, 3)
-        for oid, slots in tie_attachments(data, objects, parent, chains_per_object):
-            self.extra_draws.append(dict(object=oid, bone=parent))
-            self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, parent))
+        if layout is None:
+            if objects is None:
+                objects = (2,) if single else (2, 3)
+            layout = dict.fromkeys(objects, (parent, chains_per_object))
+        for oid, slots, offset in attachment_records(data, layout):
+            parent, _ = layout[oid]
+            draw = dict(object=oid, bone=parent)
+            if any(offset):
+                draw['local_offset'] = offset
+            self.extra_draws.append(draw)
+            if slots:
+                self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, parent))
 
     def add_stream(self, model, oid, strands):
         obj, = struct.unpack_from('<I', model, 40+4*oid)
@@ -486,9 +501,30 @@ WIDE_HIP_TIES = {
 }
 
 
+# Upper ties use the root, lower ties use the pelvis. The CAT gives the draw order.
+MIXED_TIE_OUTFITS = frozenset((31, 32, *range(205, 214), *range(248, 255),
+                              *range(267, 273), 288, 289, 290))
+MIXED_TIE_LAYOUT = {2: (0, 4), 3: (0, 4), 4: (2, 5), 5: (2, 5)}
+
+
+def verified_tie_layout(outfit, wearer):
+    if outfit in MIXED_TIE_OUTFITS:
+        return MIXED_TIE_LAYOUT
+    if 33 <= outfit <= 38:
+        return {6: (0, 0), 7: (2, 5), 8: (2, 5)}
+    if outfit in (109, 110, 111) and wearer != 'christie':
+        return {2: (0, 4), 3: (2, 5), 4: (2, 5)}
+    if outfit in (64, 66, 68) and wearer != 'tina':
+        return {2: (0, 3)}
+    return None
+
+
 def garment_strands(model, cat, outfit, wearer):
     if outfit in (18, 19, 20):
         return GarmentStrands(model, cat, outfit)
+    layout = verified_tie_layout(outfit, wearer)
+    if layout:
+        return GarmentStrands(model, cat, outfit, layout=layout, compact_skin=True)
     if outfit in WIDE_HIP_TIES:
         return GarmentStrands(model, cat, outfit, objects=WIDE_HIP_TIES[outfit], parent=2,
                               chains_per_object=5, compact_skin=True)
