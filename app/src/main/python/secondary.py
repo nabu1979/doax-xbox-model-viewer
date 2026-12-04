@@ -366,11 +366,13 @@ def tie_attachments(data, objects, parent=0, chains_per_object=4):
 
 def attachment_records(data, layout):
     count = sum(1+chains for parent, chains in layout.values())
-    records = list(struct.iter_unpack('<2I', data[:8*count]))
+    # Skirted Carnation models register their cloth before the accessory.
+    first = int(struct.unpack_from('<I', data)[0] == 2)
+    records = list(struct.iter_unpack('<2I', data[:8*(first+count)]))
     attachments = [p for kind, p in records if kind == 0]
     chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1]
     if (len(attachments) != len(layout) or len(chains) != count-len(layout)
-            or data[8*count] != 0xff):
+            or data[8*(first+count)] != 0xff):
         raise ValueError('Unexpected costume attachment directory')
     chains_by_object = {oid: [] for oid in layout}
     for slot in chains:
@@ -512,10 +514,15 @@ def verified_tie_layout(outfit, wearer):
         return MIXED_TIE_LAYOUT
     if 33 <= outfit <= 38:
         return {6: (0, 0), 7: (2, 5), 8: (2, 5)}
-    if outfit in (109, 110, 111) and wearer != 'christie':
-        return {2: (0, 4), 3: (2, 5), 4: (2, 5)}
-    if outfit in (64, 66, 68) and wearer != 'tina':
-        return {2: (0, 3)}
+    if outfit in (109, 110, 111):
+        first = 1 if wearer == 'christie' else 2
+        return {first: (0, 4), first+1: (2, 5), first+2: (2, 5)}
+    if 63 <= outfit <= 68:
+        return {3 if wearer == 'tina' else 2: (0, 3)}
+    if wearer == 'hitomi' and outfit in (218, 245):
+        return {4 if outfit == 218 else 3: (0, 3)}
+    if wearer == 'kasumi' and outfit == 48:
+        return {4: (2, 5), 5: (2, 5)}
     return None
 
 

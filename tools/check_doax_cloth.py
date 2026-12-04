@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 
-from check_doax_secondary import directory
+from check_doax_secondary import attachment_worlds, directory, trace, verify_costume
 from check_motion import Glb, compare_pose, rows
 from doax_cloth import BeachCloth, CLOTH_OUTFITS
 from exporter import read_character
@@ -31,26 +31,34 @@ class RetailCloth:
         from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_ESI
 
         data, entries = directory(cat)
-        (kind, pos), = entries
-        assert kind == 2
+        pos, = (offset for kind, offset in entries if kind == 2)
         self.parent, bank, obj, self.columns, self.levels = data[pos+2:pos+7]
         assert bank == 0 and obj & 128
         mesh = read_mesh(model, obj & 127)
         (_, start, self.stride, count), = mesh.streams
         original = model[start:start+self.stride*count]
         cursor, = struct.unpack_from('<I', data, pos+0x44)
+        offsets, = struct.unpack_from('<I', data, pos+0x58)
         self.copies = []
         for _ in range(self.columns*self.levels):
             group = []
             while True:
-                entry, = struct.unpack_from('<I', data, cursor)
-                if entry == 0xffffffff:
-                    break
-                cursor += 4
-                vertex, follows = divmod(entry, self.stride)
-                assert vertex < count and follows in (0, 1)
-                group.append(vertex)
-                if not follows:
+                if offsets:
+                    sentinel, = struct.unpack_from('<f', data, offsets)
+                    offsets += 16
+                    if sentinel == 999.:
+                        break
+                while True:
+                    entry, = struct.unpack_from('<I', data, cursor)
+                    if entry == 0xffffffff:
+                        break
+                    cursor += 4
+                    vertex, follows = divmod(entry, self.stride)
+                    assert vertex < count and follows in (0, 1)
+                    group.append(vertex)
+                    if not follows:
+                        break
+                if not offsets:
                     break
             self.copies.append(group)
         self.expected = {v*self.stride+b for group in self.copies for v in group for b in range(12)}
@@ -127,12 +135,12 @@ def check(fd, character, outfit, slot, path):
     for tick in range(clip.count):
         world = rig.evaluate(prepared, clip, tick)
         raw = native.step(world, tick)
-        points = cloth.at(tick, None, world)
+        vertices = cloth.binding.positions(cloth.at(tick, None, world))
         positions = {}
-        for i, group in enumerate(native.copies):
+        for group in native.copies:
             for vertex in group:
                 xyz = struct.unpack_from('<3f', raw, vertex*native.stride)
-                error = math.dist(points[i], xyz)
+                error = math.dist(vertices[vertex], xyz)
                 assert math.isfinite(error) and error < 1e-5, (tick, vertex, error)
                 worst = max(worst, error)
                 if tick in (0, clip.count//2, clip.count-1):
@@ -151,6 +159,14 @@ def check(fd, character, outfit, slot, path):
         assert max(math.dist(exported[v], p) for v,p in positions.items()) < 1e-5
         matrices = list(struct.iter_unpack('<16f', session.matrices(slot, tick)))
         compare_pose(live, matrices, frozen, session.chest_weight(slot, tick))
+    if session.costume:
+        _, entries = directory(cat)
+        chains = [i for i, (kind, _) in enumerate(entries) if kind == 1]
+        poses = {}
+        accessory, reference = trace(fd, character, outfit, chains, [slot], poses, full_motion=True)
+        worlds = attachment_worlds(fd, character, outfit, {key: poses[key][0] for key in reference})
+        verify_costume(fd, character, outfit, {k: {accessory: reference[k]} for k in sorted(reference, reverse=True)},
+                       worlds, path)
     print(character, outfit, slot, clip.count, 'frames, max local XYZ error', worst)
 
 

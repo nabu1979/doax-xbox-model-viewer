@@ -302,14 +302,14 @@ class Playback:
                     weights[i] = (1.,0.,0.,0.)
         if self.cloth and model is self.assets[2] and oid == self.cloth.obj:
             weights = list(weights)
-            for vertex, particle in self.cloth.vertex_particles.items():
+            for vertex, (particle, offset) in self.cloth.vertex_particles.items():
                 if 'bone' in draw:
                     on_parent = draw['bone'] == self.cloth.parent
                 else:
                     on_parent = all(op == (self.cloth.parent, []) for op,w in zip(ops,weights[vertex]) if w)
                 if not on_parent:
                     raise ValueError('Unexpected DOAX cloth vertex palette')
-                pos[vertex] = (0.,0.,0.)
+                pos[vertex] = offset
                 ids[vertex] = (self.recipe(('cloth', particle, None)),0,0,0)
                 weights[vertex] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights

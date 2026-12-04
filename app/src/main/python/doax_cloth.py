@@ -10,7 +10,7 @@ from joints import inverse_affine
 from model_format import companion_header
 from model_skeleton import f32, sine_cosine
 
-CLOTH_OUTFITS = frozenset((72, 73, 74, 144, 146, 148, 150, 219, 220, 221, 222))
+CLOTH_OUTFITS = frozenset((63, 65, 67, 72, 73, 74, 144, 146, 148, 150, 219, 220, 221, 222))
 
 
 class BeachCloth(Disc3Skirt):
@@ -21,20 +21,29 @@ class BeachCloth(Disc3Skirt):
     def __init__(self, model, cat):
         _, _, start, end, _ = companion_header(cat)
         section = memoryview(cat)[start:end]
-        kind, pos, terminator = struct.unpack_from('<3I', section)
+        kind, pos, next_kind = struct.unpack_from('<3I', section)
         mode, space, parent, separate, target, columns, levels, pivot, flags = struct.unpack_from('<8BI', section, pos)
-        if ((kind, terminator, mode, space, parent, separate, pivot, flags) != (2,255,0,1,2,0,255,0)
-                or target not in (0x80, 0x83) or (columns, levels) not in ((14,4), (16,3))
-                or any(struct.unpack_from('<4I', section, pos+0x4c))):
+        offset_table, = struct.unpack_from('<I', section, pos+0x58)
+        if ((kind, mode, space, parent, separate, pivot) != (2,0,1,2,0,255)
+                or any(struct.unpack_from('<3I', section, pos+0x4c))):
             raise ValueError('Unexpected DOAX wardrobe cloth record')
+        if next_kind == 255:
+            valid = (flags == 0 and not offset_table and target in (0x80, 0x83)
+                     and (columns, levels) in ((14,4), (16,3)))
+        else:
+            kinds = struct.unpack_from('<11I', section)[::2]
+            valid = (kinds == (2,0,1,1,1,255) and flags == 0xc0 and offset_table
+                     and target in (0x80, 0x82) and (columns, levels) == (14,4))
+        if not valid:
+            raise ValueError('Unexpected DOAX cloth layout')
         header, = struct.unpack_from('<I', model, 40 + 4*(target & 127))
         weight_count, = struct.unpack_from('<I', model, header+4)
         if weight_count not in (0, 1):
             raise ValueError('Unexpected DOAX cloth vertex weights')
         self.stride = 32 + 4*weight_count
         super().__init__(model, section, pos, object_mask=127, stride=self.stride)
-        self.vertex_particles = {v: particle for particle, groups in enumerate(self.binding.copies)
-                                 for _, copies in groups for v in copies}
+        self.vertex_particles = {v: (particle, delta) for particle, groups in enumerate(self.binding.copies)
+                                 for delta, copies in groups for v in copies}
 
     def column_bias(self, angle, root, radial, vertical):
         # The XBE quantizes the heading to a 16-bit turn before its sin/cos approximation.
@@ -65,6 +74,6 @@ class BeachCloth(Disc3Skirt):
 
     def bake_frame(self, model, points):
         result = bytearray(model)
-        for vertex, particle in self.vertex_particles.items():
-            struct.pack_into('<3f', result, self.stream+self.stride*vertex, *points[particle])
+        for vertex, position in self.binding.positions(points).items():
+            struct.pack_into('<3f', result, self.stream+self.stride*vertex, *position)
         return result

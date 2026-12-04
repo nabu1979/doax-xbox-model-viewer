@@ -82,9 +82,9 @@ class StrandSkinTest(unittest.TestCase):
         from secondary import verified_tie_layout
 
         self.assertEqual(verified_tie_layout(109, 'tina')[3], (2, 5))
-        self.assertIsNone(verified_tie_layout(109, 'christie'))
+        self.assertEqual(verified_tie_layout(109, 'christie'), {1: (0, 4), 2: (2, 5), 3: (2, 5)})
         self.assertEqual(verified_tie_layout(64, 'christie')[2], (0, 3))
-        self.assertIsNone(verified_tie_layout(64, 'tina'))
+        self.assertEqual(verified_tie_layout(64, 'tina'), {3: (0, 3)})
 
     def test_sparse_links_count_distinct_points_including_seam_copies(self):
         body = bytearray(128)
