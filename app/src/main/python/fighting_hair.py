@@ -210,6 +210,41 @@ def garment_binding(selector, obj, parent):
     return obj if selector in (0xfffd, 0xffff) else selector
 
 
+@dataclass(frozen=True)
+class HeadAttachment:
+    parent: int
+    obj: int
+    offset: tuple
+
+    @classmethod
+    def read(cls, cat):
+        start, end = struct.unpack_from('<2I', cat, 8)
+        data = memoryview(cat)[start:end]
+        props = []
+        for index in range(0, len(data)-7, 8):
+            kind, pos = struct.unpack_from('<2I', data, index)
+            if kind == 255:
+                break
+            if kind == 0 and data[pos+2]:
+                mode, parent, publish = data[pos:pos+3]
+                if (mode, parent, publish) != (1, 1, 1) or any(struct.unpack_from('<3H', data, pos+44)):
+                    raise ValueError('Unsupported accessory parent transform')
+                props.append(cls(parent, struct.unpack_from('<H', data, pos+50)[0],
+                                 struct.unpack_from('<3f', data, pos+28)))
+        if len(props) != 1:
+            raise ValueError('Missing unique accessory parent')
+        return props[0]
+
+    def matrix(self, worlds, ultimate):
+        parent = list(worlds[self.parent])
+        if ultimate:
+            from doa2u_pose import move
+            return move(parent, self.offset)
+        matrix = parent.copy()
+        matrix[12:15] = vec32(xyz(parent, self.offset, True))
+        return matrix
+
+
 def read_head_strands(model, cat, ultimate, body_objects=()):
     start, end = struct.unpack_from('<2I', cat, 8)
     if not 0 < start < end <= len(cat):
@@ -251,7 +286,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
         fixed_draw = (not ultimate and mode == 0 and count == 1 and fixed_root
                       and struct.unpack_from('<f', data, p+4)[0] == 0.
                       and struct.unpack_from('<3f', data, p+36) == (0., 0., 0.))
-        if not 1 <= count <= 16 or not 0 <= parent < 17 or (mode not in (1, 3) and not fixed_draw) or (not fixed_root and anchor is None):
+        if not 1 <= count <= 16 or (parent >= 17 and parent != (128 if ultimate else 255)) or (mode not in (1, 3) and not fixed_draw) or (not fixed_root and anchor is None):
             raise ValueError('Unsupported strand binding')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
@@ -513,27 +548,40 @@ class KasumiHair:
         self.head = next((s.head for s in self.strands if s.parent == 1 and not s.separate_draw), self.strands[0].head)
         if any(s.head != self.head for s in self.strands if s.parent == 1 and not s.separate_draw):
             raise ValueError('Inconsistent primary hair target')
-        self.direct_parts = []
-        self.rigid_indices = set()
+        self.prop_slot = 128 if ultimate else 255
+        self.prop = (HeadAttachment.read(cat) if any(s.parent == self.prop_slot for s in self.strands) else None)
+        self.direct_parts = [(self.prop.parent, self.prop.obj, self.prop.offset)] if self.prop else []
+        self.rigid_indices = {0} if self.prop else set()
         for strand in self.strands:
             for obj in strand.draw_objects:
                 if strand.rigid_objects:
                     self.rigid_indices.add(len(self.direct_parts))
-                self.direct_parts.append((strand.parent, obj, strand.root))
+                parent, root = strand.parent, strand.root
+                if parent == self.prop_slot:
+                    parent = self.prop.parent
+                    root = tuple(a+b for a,b in zip(self.prop.offset, root))
+                self.direct_parts.append((parent, obj, root))
         self.direct_objects = tuple(obj for _, obj, _ in self.direct_parts)
         vertex_strands = [s for s in self.strands if not s.rigid_objects]
         self.target_bones = {obj: s.parent for s in vertex_strands for obj in s.copies}
         self.draw_offsets = {obj: s.root for s in vertex_strands if s.separate_draw for obj in s.copies}
         self.targets = {obj for s in self.strands for obj in s.copies}
+        if self.prop:
+            self.targets.add(self.prop.obj)
         if any(self.target_bones[obj] != s.parent for s in vertex_strands for obj in s.copies):
             raise ValueError('Conflicting vertex update coordinate spaces')
+        if self.prop:
+            for parent, obj, offset in self.direct_parts:
+                if self.target_bones.get(obj) == self.prop_slot:
+                    self.target_bones[obj] = parent
+                    self.draw_offsets[obj] = offset
         embedded = {(s.parent, s.head) for s in self.strands if not s.separate_draw}
         if not set(body_objects) <= set(self.direct_objects) | embedded:
             raise ValueError('Missing garment strand target')
         contact_bones = {bone for strand in self.strands for bone, _ in strand.contacts}
         self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
         parents = {parent for parent, _ in self.extended.values()}
-        self.world_count = 1 + max({s.parent for s in self.strands} | {k for k in contact_bones if k < 128} | parents)
+        self.world_count = 1 + max({self.prop.parent if s.parent == self.prop_slot else s.parent for s in self.strands} | {k for k in contact_bones if k < 128} | parents)
         tables = {}
         for strand in self.strands:
             for obj, surface in strand.surfaces.items():
@@ -561,8 +609,12 @@ class KasumiHair:
         worlds = worlds[:self.world_count]
         inverses = [vec32(inverse_affine(m)) for m in worlds]
         worlds = [vec32(m) for m in worlds]
-        if self.extended:
+        if self.extended or self.prop:
             worlds, inverses = dict(enumerate(worlds)), dict(enumerate(inverses))
+            if self.prop:
+                matrix = self.prop.matrix(worlds, self.ultimate)
+                worlds[self.prop_slot] = matrix
+                inverses[self.prop_slot] = contact_inverse(matrix, x87=not self.ultimate)
             for slot, (parent, angles) in self.extended.items():
                 worlds[slot], inverses[slot] = disc2_contact_frame(worlds[parent], angles)
         self.links = [next_links(s, prev, worlds, inverses, self.ultimate)
@@ -584,11 +636,15 @@ class KasumiHair:
         if not self.rigid_indices:
             return {}
         result = {}
-        draw_index = 0
+        prop_matrix = self.prop.matrix(worlds, self.ultimate) if self.prop else None
+        if self.prop:
+            result[0] = prop_matrix
+        draw_index = int(self.prop is not None)
         for strand, links in zip(self.strands, self.links):
             if strand.rigid_objects:
-                parent = worlds[strand.parent]
-                inverse = vec32(inverse_affine(parent))
+                parent = prop_matrix if strand.parent == self.prop_slot else worlds[strand.parent]
+                inverse = (contact_inverse(parent, x87=not self.ultimate) if strand.parent == self.prop_slot
+                           else vec32(inverse_affine(parent)))
                 if self.ultimate:
                     from doa2u_pose import rigid_strand_matrices
                     matrices = rigid_strand_matrices(parent, inverse, strand, links)

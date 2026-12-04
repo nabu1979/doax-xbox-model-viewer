@@ -9,7 +9,7 @@ from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
 from model_format import DiffuseMaterial, Mesh, ReflectionTexture
 from disc import Disc
-from fighting_hair import read_head_strands, sample_hair
+from fighting_hair import KasumiHair, read_head_strands, sample_hair
 from doa3_skirt import SkirtContact
 from playback import mirror
 from rig import Rig
@@ -457,11 +457,14 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
         hair_objects = {parts[1][1]: hair_positions}
     draw_offsets = {}
     if select == 5 or animated_hair:
-        for strand in read_head_strands(model, companion, False, body_objects):
-            if strand.separate_draw:
-                for obj in strand.draw_objects:
-                    parts.append((strand.parent, obj))
-                    draw_offsets[obj] = strand.root
+        if body_objects:
+            layers = KasumiHair(model, companion, ultimate=False, body_objects=body_objects).direct_parts
+        else:
+            layers = ((s.parent, obj, s.root) for s in read_head_strands(model, companion, False)
+                      for obj in s.draw_objects)
+        for parent, obj, offset in layers:
+            parts.append((parent, obj))
+            draw_offsets[obj] = offset
         parts.extend(hair_layer_draws(companion))
     for obj, (bone, offset) in accessory_draws(companion).items():
         parts.append((bone, obj))

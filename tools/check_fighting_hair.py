@@ -16,7 +16,7 @@ from playback import mirror
 from model_pose import identity
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
 from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_ECX
-from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
+from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
 
 
 @dataclass(frozen=True)
@@ -67,6 +67,7 @@ class Replay:
         self.normal_targets = {}
         self.vertex_counts = {}
         self.pose_bones = {0, 1}
+        self.prop = None
         cpu.hook_add(UC_HOOK_CODE, self.lock, begin=self.game.lock, end=self.game.lock)
         cpu.mem_write(self.game.lock, bytes((0xc2, 8 if ultimate else 20, 0)))
         if not register_hair:
@@ -84,7 +85,7 @@ class Replay:
                 assert remainder == 0 and obj in self.buffers
                 self.direct_draws.append((obj, struct.unpack('<16f', machine.mem_read(0xea6080, 64))))
             cpu.mem_write(0x288aa0, bytes((0xc3,)))
-            for site in (0x50362, 0x504cc, 0x50925):
+            for site in (0x50362, 0x504cc, 0x50925, 0x53670, 0x5404b):
                 cpu.hook_add(UC_HOOK_CODE, capture_layer, begin=site, end=site)
         else:
             def capture_draw(machine, address, size, user):
@@ -109,6 +110,28 @@ class Replay:
                 self.register(data, src, chest_contacts, model)
         else:
             raise ValueError('Missing end of secondary directory')
+        prop_slot = 128 if ultimate else 255
+        if prop_slot in self.pose_bones:
+            props = []
+            for at in range(0, len(data)-7, 8):
+                kind, src = struct.unpack_from('<2I', data, at)
+                if kind == 255:
+                    break
+                if kind == 0 and data[src+2]:
+                    props.append(src)
+            if len(props) == 1:
+                src, = props
+                self.prop = 0x1980000
+                oid, = struct.unpack_from('<H', data, src+50)
+                self.install_buffer(model, oid)
+                self.pose_bones.add(data[src+1])
+                if ultimate:
+                    self.call(0x4db40, self.prop, self.section+src)
+                else:
+                    self.write(0xa49264, 0x1960000)
+                    cpu.reg_write(UC_X86_REG_EDX, self.section+src)
+                    cpu.reg_write(UC_X86_REG_ECX, self.prop)
+                    self.call(0x40bf0)
         read_only = self.anchor_sources.keys() - self.buffers.keys()
         for obj in read_only:
             self.install_buffer(model, obj)
@@ -283,7 +306,7 @@ class Replay:
                 assert max(abs(x-y) for x,y in zip(actual,worlds[bone],strict=True)) < 1e-5
                 worlds[bone] = actual
         for bone in self.pose_bones:
-            if self.ultimate and bone >= 128:
+            if (self.ultimate and bone >= 128) or (self.prop and bone == 255):
                 continue
             matrix = worlds[bone]
             self.cpu.mem_write(self.worlds+64*bone, struct.pack('<16f', *matrix))
@@ -291,6 +314,19 @@ class Replay:
         self.direct_draws.clear()
         for writes in self.writes.values():
             writes.clear()
+        if self.prop:
+            if self.ultimate:
+                if tick:
+                    self.call(0x53680, 0, 0, self.prop, 0)
+                else:
+                    self.call(0x535b0, self.prop)
+            else:
+                self.cpu.reg_write(UC_X86_REG_ESI, self.prop)
+                self.cpu.reg_write(UC_X86_REG_EAX, 0)
+                if tick:
+                    self.call(0x40e80, 0, 0)
+                else:
+                    self.call(0x40d10)
         if tick == 0:
             for record in self.chains:
                 if self.ultimate:
@@ -474,6 +510,13 @@ def check_costume_motion(iso, character, costume, motion, last=None):
         matrices = actor.rigid_matrices(worlds)
         assert tuple(obj for obj, _ in native.direct_draws) == actor.direct_objects
         matrix_error = 0.
+        if actor.prop:
+            from doa2u_hair_normals import contact_inverse
+            m = actor.prop.matrix(worlds, ultimate)
+            for address, frame in zip((0x84a0c0, 0x849e40) if ultimate else (0x566360, 0x566320),
+                                      (m, contact_inverse(m, x87=not ultimate)), strict=True):
+                source = struct.unpack('<16f', native.cpu.mem_read(address, 64))
+                assert tuple(frame) == source, (character, motion, tick, hex(address))
         for index, (obj, source) in enumerate(native.direct_draws):
             if index in matrices:
                 matrix = matrices[index]

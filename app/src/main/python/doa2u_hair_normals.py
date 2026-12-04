@@ -31,8 +31,9 @@ def unit_normal(v):
     return [f32(c*factor) for c in v]
 
 
-def contact_inverse(matrix):
-    """Disc 2 0x2847f0 factors the transposed matrix with scaled partial pivoting."""
+def contact_inverse(matrix, *, x87=False):
+    """Scaled LU in Disc 2 SSE (0x2847f0) or DOA3 x87 (0x17c700)."""
+    intermediate = float if x87 else f32
     rows = [list(matrix[i::4]) for i in range(4)]
     scales = [f32(1 / max(map(abs, row))) for row in rows]
     order = list(range(4))
@@ -40,25 +41,25 @@ def contact_inverse(matrix):
         pivot = max(range(column, 4), key=lambda i: f32(abs(rows[order[i]][column]) * scales[order[i]]))
         order[column], order[pivot] = order[pivot], order[column]
         top = rows[order[column]]
-        inverse = f32(1 / top[column])
+        inverse = intermediate(1 / top[column])
         for index in order[column+1:]:
             row = rows[index]
             factor = row[column] = f32(row[column] * inverse)
             for j in range(column+1, 4):
-                row[j] = f32(row[j] - f32(factor * top[j]))
+                row[j] = f32(row[j] - intermediate(factor * top[j]))
     result = []
     for column in range(4):
         solution = []
         for i, index in enumerate(order):
             value = float(index == column)
             for j in range(i):
-                value = f32(value - f32(rows[index][j] * solution[j]))
-            solution.append(value)
+                value = intermediate(value - intermediate(rows[index][j] * solution[j]))
+            solution.append(f32(value))
         for i in range(3, -1, -1):
             row = rows[order[i]]
             value = solution[i]
             for j in range(i+1, 4):
-                value = f32(value - f32(row[j] * solution[j]))
+                value = intermediate(value - intermediate(row[j] * solution[j]))
             solution[i] = f32(value / row[i])
         result.extend(solution)
     return result
