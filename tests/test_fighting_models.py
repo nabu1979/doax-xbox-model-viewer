@@ -461,7 +461,18 @@ class KasumiAssemblyTest(unittest.TestCase):
                 self.assertEqual(project_contact(3, sphere, sphere[:3], ultimate=ultimate),
                                  (sphere[:3], True))
                 with self.assertRaises(ValueError):
-                    project_contact(6, sphere, sphere[:3], ultimate=ultimate)
+                    project_contact(99, sphere, sphere[:3], ultimate=ultimate)
+
+    def test_disc3_inner_capsule(self):
+        from fighting_hair import project_contact
+
+        capsule = (1., 0., 0., .5, -1., 1.)
+        self.assertEqual(project_contact(6, capsule, (1., 0., 0.), ultimate=False),
+                         ((.5, 0., 0.), True))
+        self.assertEqual(project_contact(6, capsule, (0., 1.5, 0.), ultimate=False),
+                         ((0., 1.5, 0.), False))
+        with self.assertRaises(ValueError):
+            project_contact(6, capsule, (1., 0., 0.), ultimate=True)
 
     def test_garment_box_nearest_face_and_boundary(self):
         from fighting_hair import project_contact
