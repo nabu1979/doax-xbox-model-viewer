@@ -15,7 +15,7 @@ from model_format import companion_header, companion_draws, read_mesh
 from rig import Rig
 from playback import HEAD_HAIR_SLOTS, Playback, clip_catalog, mirror
 from check_motion import Glb, compare_pose, rows
-from secondary import Chain, TIE_OUTFITS, add, read_strands, local_frames, transform
+from secondary import Chain, paired_ties, add, read_strands, local_frames, transform
 from wardrobe import suits
 
 
@@ -60,7 +60,7 @@ def inventory(fd):
     assert (len(seen), populated, kinds[1]) == (1654, 976, 904)
 
 
-def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
+def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_WRITE
     from unicorn.x86_const import (UC_X86_REG_CR4, UC_X86_REG_EDI, UC_X86_REG_EIP,
                                     UC_X86_REG_ESI, UC_X86_REG_ESP)
@@ -140,7 +140,7 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     expected = {buffer + stride*v + axis for v in destinations for axis in (0,4,8)}
     for slot in slots:
         clip = parse_clip(motion,slot)
-        count = clip.count if hair or key == "hitomi" else min(121, clip.count)
+        count = clip.count if full_motion or hair or key == "hitomi" else min(121, clip.count)
         chains = [Chain(s) for s in strands]
         worst = 0.
         for tick in range(count):
@@ -173,7 +173,7 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
             for v, point in points.items():
                 native = struct.unpack('<3f', cpu.mem_read(buffer+stride*v,12))
                 worst = max(worst, *(abs(a-b) for a,b in zip(point,native)))
-            if tick in ((0,count//2,count-1) if hair else (0,count-1)):
+            if tick in ((0,count//2,count-1) if hair or full_motion else (0,count-1)):
                 samples[slot,tick] = {v: struct.unpack('<3f',cpu.mem_read(buffer+stride*v,12))
                                       for v in destinations}
             assert written == expected
@@ -222,9 +222,8 @@ def attachment_worlds(fd, key, outfit, poses):
     cpu.mem_write(0xfc0100,bytes.fromhex('db e3'))
     cpu.emu_start(0xfc0100,0xfc0102)
     result = {}
-    for i,(kind,p) in enumerate(entries):
-        if kind != 0:
-            continue
+    # The retail draw loop numbers attachments in its type-0 array.
+    for i, p in enumerate(p for kind,p in entries if kind == 0):
         oid = data[p+5]
         address = 0x10a0000+0x1000*oid
         word(0x1090000+4*oid,address)
@@ -326,20 +325,24 @@ def tie_families(fd, key):
     for outfit, entry in catalog.items():
         cat = costume_cat(disc, hashes, entry['cat'])
         section, entries = directory(cat)
-        if [kind for kind, _ in entries] != [0,0]+[1]*8:
+        if sorted(kind for kind, _ in entries) != [0,0]+[1]*8:
+            continue
+        attachments = [p for kind, p in entries if kind == 0]
+        if {section[p+5] for p in attachments} != {2, 3}:
             continue
         attachments_match = all(
-            section[p:p+12] == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
+            section[p:p+12] == bytes((0,0,0,0,0xfd,section[p+5],0,0,0,0,0,0))
             and struct.unpack_from('<3f', section, p+36) == (1.,1.,1.)
             and struct.unpack_from('<3f', section, p+52) == (0.,0.,0.)
-            for oid, (_, p) in enumerate(entries[:2], start=2))
+            for p in attachments)
         if not attachments_match:
             continue
         bindings = []
-        for _, p in entries[2:]:
-            resource, = struct.unpack_from('<I', section, p+76)
-            bindings.append((section[p+1], *struct.unpack_from('<2H', section, resource)))
-        if bindings != [(0,0xfff8,2)]*4 + [(0,0xfff8,3)]*4:
+        for kind, p in entries:
+            if kind == 1:
+                resource, = struct.unpack_from('<I', section, p+76)
+                bindings.append((section[p+1], *struct.unpack_from('<2H', section, resource)))
+        if sorted(bindings) != [(0,0xfff8,2)]*4 + [(0,0xfff8,3)]*4:
             continue
         draws, skipped = companion_draws(cat)
         if skipped or not {2,3}.isdisjoint(draw['object'] for draw in draws):
@@ -348,7 +351,7 @@ def tie_families(fd, key):
         streams = [read_mesh(assets[2], oid).streams for oid in (2,3)]
         if all(len(rows) == 1 and rows[0][2:] == (32,130) for rows in streams):
             families.setdefault(section, []).append(outfit)
-    assert {n for group in families.values() for n in group} == TIE_OUTFITS
+    assert {n for group in families.values() for n in group} == paired_ties(key)
     return families.values()
 
 
@@ -357,10 +360,21 @@ def check_family(fd,key,outfit,path,variants=()):
     slots = [slot for slot in clip_catalog(assets[-1]) if 61 <= slot <= 63][:2]
     assert len(slots) == 2
     native, cache = {}, {}
-    for entry in (range(2,10) if variants else range(14)):
-        oid,samples = trace(fd,key,outfit,entry,slots,cache)
-        for pose, vertices in samples.items():
-            native.setdefault(pose, {}).setdefault(oid,{}).update(vertices)
+    if variants:
+        section, entries = directory(assets[3])
+        for target in (2, 3):
+            selected = [i for i, (kind, p) in enumerate(entries) if kind == 1
+                        and struct.unpack_from('<2H', section, struct.unpack_from('<I', section, p+76)[0])
+                        == (0xfff8, target)]
+            assert len(selected) == 4
+            oid, samples = trace(fd, key, outfit, selected, slots, cache, full_motion=True)
+            for pose, vertices in samples.items():
+                native.setdefault(pose, {})[oid] = vertices
+    else:
+        for entry in range(14):
+            oid, samples = trace(fd, key, outfit, entry, slots, cache)
+            for pose, vertices in samples.items():
+                native.setdefault(pose, {}).setdefault(oid,{}).update(vertices)
     poses = {pose:cache[pose][0] for pose in native}
     if variants:
         worlds = attachment_worlds(fd,key,outfit,poses)
@@ -386,7 +400,7 @@ def check_single_ties(fd, key, path):
     for outfit in sorted(SINGLE_TIES[key]):
         _, _, (_, _, model, cat, motion) = read_character(fd, key, outfit)
         section, entries = directory(cat)
-        assert [kind for kind, _ in entries] == [0, 1, 1, 1, 1]
+        assert sorted(kind for kind, _ in entries) == [0, 1, 1, 1, 1]
         draws, skipped = companion_draws(cat)
         assert not skipped and all(draw['object'] != 2 for draw in draws)
         (stream,) = read_mesh(model, 2).streams
@@ -398,12 +412,12 @@ def check_single_ties(fd, key, path):
     assert len(slots) == 2
     for variants in families.values():
         first = variants[0]
-        native, cache = {}, {}
-        for entry in range(1, 5):
-            obj, samples = trace(fd, key, first, entry, slots, cache)
-            assert obj == 2
-            for pose, vertices in samples.items():
-                native.setdefault(pose, {}).setdefault(obj, {}).update(vertices)
+        cache = {}
+        entries = directory(read_character(fd, key, first)[2][3])[1]
+        chains = [i for i, (kind, _) in enumerate(entries) if kind == 1]
+        obj, samples = trace(fd, key, first, chains, slots, cache, full_motion=True)
+        assert obj == 2
+        native = {pose: {obj: vertices} for pose,vertices in samples.items()}
         worlds = attachment_worlds(fd, key, first, {pose: cache[pose][0] for pose in native})
         for outfit in variants:
             verify_costume(fd, key, outfit, dict(reversed(list(native.items()))), worlds, path)

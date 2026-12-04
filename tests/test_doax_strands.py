@@ -15,6 +15,29 @@ class StrandSkinTest(unittest.TestCase):
         self.assertIs(project(boundary, 7, bounds), boundary)
         self.assertEqual(project((-2., 7., -3.), 7, bounds), (-1., 5., -3.))
 
+    def test_ties_follow_the_resource_and_keep_the_attachment_draw_order(self):
+        from secondary import tie_attachments
+
+        data = bytearray(1100)
+        # Both attachments follow their strands. The object 3 draw precedes 2.
+        targets = (2, 3, 2, 3, 2, 3, 2, 3, 3, 2)
+        for slot, obj in enumerate(targets):
+            record = 100 + 96*slot
+            if slot < 8:
+                struct.pack_into('<2I', data, 8*slot, 1, record)
+                struct.pack_into('<I', data, record+76, record+80)
+                struct.pack_into('<2H', data, record+80, 0xfff8, obj)
+            else:
+                struct.pack_into('<2I', data, 8*slot, 0, record)
+                data[record+4:record+6] = bytes((0xfd, obj))
+                struct.pack_into('<3f', data, record+36, 1., 1., 1.)
+        struct.pack_into('<I', data, 80, 0xff)
+        self.assertEqual(list(tie_attachments(data, (2, 3))),
+                         [(3, [1, 3, 5, 7]), (2, [0, 2, 4, 6])])
+        struct.pack_into('<H', data, 100+82, 3)
+        with self.assertRaises(ValueError):
+            list(tie_attachments(data, (2, 3)))
+
     def test_sparse_links_count_distinct_points_including_seam_copies(self):
         body = bytearray(128)
         struct.pack_into('<I', body, 48, 64)

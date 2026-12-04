@@ -15,6 +15,8 @@
 
 DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの全91本が動きます。リサには該当するレコードがありません。ヒトミ・あやね・かすみは長い毛束を含む頭部を2つのスキンに分けて表示します。[人物別の毛束と検証範囲](docs/research/2026-12-04-0845-physics.md#0420配布後のdoax頭部)
 
+開発ブランチで水着の結びひもを203通り追加し、独立して揺れる衣装パーツは着用者と水着の組み合わせ603通りに対応しました。[追加した水着IDと残件](docs/research/2026-12-04-0845-physics.md#0420配布後の水着の結びひも)
+
 **[0.4.20-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/1YFFRBLzB8jUZjs5y60Ah7_-PrhESHU5s/view?usp=drivesdk)**
 
 DOA3のレイファン衣装03とティナ衣装03に胸の揺れを追加しました。日本版3.1で専用の形状データがある全46モデルに対応しています。2着の再生・逆シーク・テクスチャ付き停止GLBを原作と照合しました。[検証結果](docs/research/2026-12-04-fighting-chest.md)・[ビルドしたコミット](https://github.com/nabu1979/doax-xbox-model-viewer/commit/2602b121759c4f5e0e33fc5b0af80f6caf54ac90)

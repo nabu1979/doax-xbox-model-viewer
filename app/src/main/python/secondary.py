@@ -348,6 +348,36 @@ class GarmentStream:
 SEED_SCALE = sine_cosine(0.)[1] ** 2
 
 
+def tie_attachments(data, objects):
+    """Return each rigid draw and its four chain slots in original submission order."""
+    count = 5*len(objects)
+    records = list(struct.iter_unpack('<2I', data[:8*count]))
+    attachments = [p for kind, p in records if kind == 0]
+    chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1]
+    if (len(attachments) != len(objects) or len(chains) != 4*len(objects)
+            or data[8*count] != 0xff):
+        raise ValueError('Unexpected costume attachment directory')
+    chains_by_object = {oid: [] for oid in objects}
+    for slot in chains:
+        resource, = struct.unpack_from('<I', data, records[slot][1]+76)
+        selector, oid = struct.unpack_from('<2H', data, resource)
+        if selector != 0xfff8 or oid not in chains_by_object:
+            raise ValueError('Unexpected costume strand target')
+        chains_by_object[oid].append(slot)
+    if {data[p+5] for p in attachments} != set(objects) or any(
+            len(slots) != 4 for slots in chains_by_object.values()):
+        raise ValueError('Unexpected costume attachment objects')
+    for p in attachments:
+        oid = data[p+5]
+        identity_attachment = (
+            bytes(data[p:p+12]) == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
+            and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
+            and struct.unpack_from('<3f', data, p+52) == (0.,0.,0.))
+        if not identity_attachment:
+            raise ValueError('Unexpected costume attachment transform')
+        yield oid, chains_by_object[oid]
+
+
 class GarmentStrands:
     def __init__(self, model, cat, outfit, single=False):
         self.strands = []
@@ -359,19 +389,9 @@ class GarmentStrands:
         _, _, section, end, _ = companion_header(cat)
         data = memoryview(cat)[section:end]
         objects = (2,) if single else (2, 3)
-        for i, oid in enumerate(objects):
-            kind, p = struct.unpack_from('<II', data, i*8)
-            identity_attachment = (
-                bytes(data[p:p+12]) == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
-                and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
-                and struct.unpack_from('<3f', data, p+52) == (0.,0.,0.))
-            if kind != 0 or not identity_attachment:
-                raise ValueError('Unexpected costume attachment transform')
+        for oid, slots in tie_attachments(data, objects):
             self.extra_draws.append(dict(object=oid, bone=0))
-            start = len(objects) + 4*i
-            self.add_stream(model, oid, read_strands(model, cat, range(start,start+4), 0xfff8, oid, 0))
-        if data[40 * len(objects)] != 0xff:
-            raise ValueError('Unexpected costume attachment directory')
+            self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, 0))
 
     def add_stream(self, model, oid, strands):
         obj, = struct.unpack_from('<I', model, 40+4*oid)
@@ -402,19 +422,25 @@ class GarmentStrands:
 
 # Every wearer of these registered US outfits has the two rigid tie draws and
 # eight chains verified against the XBE. Each load uses the wearer's own CAT.
-TIE_OUTFITS = frozenset((*range(1, 10), *range(24, 31), *range(121, 124),
-                         *range(130, 133), *range(231, 238), *range(242, 245)))
+TIE_OUTFITS = frozenset((*range(1, 10), 11, 12, *range(24, 31), *range(106, 109),
+                         *range(121, 124), *range(130, 133), *range(231, 238),
+                         *range(242, 245), *range(292, 295), *range(313, 323)))
+
+
+def paired_ties(wearer):
+    return TIE_OUTFITS | {299, 308} if wearer == 'christie' else TIE_OUTFITS
 
 
 # Single rigid attachment and four CAT chains, verified on each wearer.
-COMMON_SINGLE_TIES = frozenset((53, 54, 55, 56, 57, 214, 215, 216, 217, 255, 256, 257, 258, 326, 327,))
+COMMON_SINGLE_TIES = frozenset((*range(53, 58), *range(112, 115), *range(214, 218),
+                                *range(238, 242), *range(255, 259), 326, 327))
 SINGLE_TIES = {
     "hitomi": COMMON_SINGLE_TIES,
     "ayane": COMMON_SINGLE_TIES,
     "kasumi": COMMON_SINGLE_TIES,
     "tina": COMMON_SINGLE_TIES,
     "helena": COMMON_SINGLE_TIES,
-    "leifang": COMMON_SINGLE_TIES,
+    "leifang": COMMON_SINGLE_TIES | {124},
     "lisa": COMMON_SINGLE_TIES,
     "christie": COMMON_SINGLE_TIES,
 }
@@ -423,6 +449,6 @@ SINGLE_TIES = {
 def garment_strands(model, cat, outfit, wearer):
     if outfit in SINGLE_TIES.get(wearer, ()):
         return GarmentStrands(model, cat, outfit, single=True)
-    if outfit in (18, 19, 20) or outfit in TIE_OUTFITS:
+    if outfit in (18, 19, 20) or outfit in paired_ties(wearer):
         return GarmentStrands(model, cat, outfit)
     return None
