@@ -16,21 +16,6 @@ PERSONAL_BANKS = {"ein": "karate", "leon": "bayman", "hitomi": "koryu",
 DOA3_DEFAULT_OUTFITS = {"hitomi": 5}
 
 
-# Personal MOT slot and zero-based frame used when a fighter is first selected.
-# These are standing moments from the original animations on each supported disc.
-STANDING_POSES = {
-    "ayane": (650, 12), "bass": (65, 66), "bayman": (650, 12), "brad": (284, 18),
-    "christie": (654, 12), "ein": (40, 18), "genfu": (600, 12), "hayate": (650, 12),
-    "hika": (600, 12), "hitomi": (48, 144), "janlee": (48, 204), "kasumi": (650, 12),
-    "leifan": (69, 192), "leon": (63, 264), "ryu": (616, 324), "tina": (602, 12),
-    "zack": (41, 132),
-}
-DOA2U_STANDING_POSES = {
-    **STANDING_POSES, "bass": (65, 12), "hitomi": (48, 150),
-    "janlee": (48, 228), "leon": (63, 324), "zack": (41, 156),
-}
-
-
 # Disc 2 personal motions with a sampled pelvis rotation verified against the XBE.
 DOA2U_PACKED_MOTIONS = {
     "kasumi": (105, 498), "ayane": (105, 456), "genfu": (493, 650, 801),
@@ -649,15 +634,11 @@ class FightingPose:
         self.skin = None
 
     def info(self):
-        poses = DOA2U_STANDING_POSES if self.ultimate else STANDING_POSES
-        slot, tick = poses[self.fighter]
-        if tick >= self.clips.frame_counts.get(slot, 0):
-            slot, tick = 0, 0
         return json.dumps(dict(edition=self.edition, characters=self.characters, character=self.fighter, clips=list(self.clips.frame_counts.items()),
                                commonMotionBase=self.clips.COMMON_BASE, actionMotionBase=self.clips.ACTION_BASE,
                                actionSwitches=sorted(self.clips.switches),
                                tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
-                               slot=slot, tick=tick, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
+                               slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
     def live_preview(self, slot, tick):
         from fighting_playback import FightingSkin
