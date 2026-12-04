@@ -250,7 +250,7 @@ def read_object(model, ordinal, *, base_color_only=False):
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
-def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, normal_overrides=None):
+def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, normal_overrides=None, preserve_collapsed=False):
     positions = mesh.positions
     if position_overrides:
         positions = list(positions)
@@ -263,10 +263,31 @@ def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, 
         normals = list(normals)
         for index, value in normal_overrides.items():
             normals[index] = value
+    collapsed = {v for v, n in (normal_overrides or {}).items() if preserve_collapsed and n == (0., 0., 0.)}
+    if collapsed:
+        for _, indices in mesh.subsets:
+            for a, b, c in zip(indices[::3], indices[1::3], indices[2::3]):
+                if collapsed.isdisjoint((a, b, c)):
+                    continue
+                u = tuple(x-y for x, y in zip(positions[b], positions[a]))
+                v = tuple(x-y for x, y in zip(positions[c], positions[a]))
+                if any(u[i]*v[j] != u[j]*v[i] for i,j in ((1,2), (2,0), (0,1))):
+                    raise ValueError('Zero cloth normal on a nondegenerate triangle')
+        # glTF requires a unit base NORMAL. A fixed morph records the native zero
+        # at fully collapsed triangles without an animation or a nonunit accessor.
+        for v in collapsed:
+            normals[v] = (0., 1., 0.)
     attrs = dict(POSITION=doc.accessor(positions, 'VEC3', target=34962, bounds=True),
                  NORMAL=doc.accessor(normals, 'VEC3', target=34962),
                  TEXCOORD_0=doc.accessor(mesh.uvs, 'VEC2', target=34962))
     emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
+    if collapsed:
+        delta = [(0., -1., 0.) if v in collapsed else (0., 0., 0.) for v in range(len(normals))]
+        target = doc.accessor(delta, 'VEC3', target=34962)
+        output = doc.json['meshes'][-1]
+        output['weights'] = [1.]
+        for prim in output['primitives']:
+            prim['targets'] = [dict(NORMAL=target)]
     return doc.json['nodes'][-1]
 
 
@@ -484,7 +505,8 @@ def body_glb(model, stem, companion, exe, select, pose=None, *, hair_positions=N
             positions.update((v, mirror(p)) for v, p in cloth_positions.items())
             normals = dict(normals or {})
             normals.update((v, mirror(n)) for v, n in cloth_normals.items())
-        node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=positions, normal_overrides=normals)
+        node = add_object(doc, stem, ordinal, materials, mesh, position_overrides=positions, normal_overrides=normals,
+                          preserve_collapsed=ordinal in surfaces)
         # Native row-vector matrices flatten in the same order as glTF's
         # column-major transpose. Reflect both the local and world Z axes.
         world = worlds[slot]

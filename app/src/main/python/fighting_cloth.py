@@ -173,6 +173,7 @@ class ClothMesh:
 class PelvisCloth:
     binding_type = SkirtBinding
     """Read the particle grid and mesh bindings of one CAT cloth record."""
+    collapsed_normal_panels = {}
     contact_frames = {}
     parent = 2
     panels = {}
@@ -217,7 +218,10 @@ class PelvisCloth:
                 axis_panels.remove((at//8, parent, obj))
             else:
                 continue
-            parts.setdefault(obj, []).append(cls(model, section, pos))
+            piece = cls(model, section, pos)
+            if at//8 in cls.collapsed_normal_panels.get(stem.lower(), ()):
+                piece.keep_collapsed_normals(model)
+            parts.setdefault(obj, []).append(piece)
         else:
             raise ValueError('Unterminated secondary directory')
         if required != matched or opened or axis_panels or separate_panels:
@@ -316,6 +320,17 @@ class PelvisCloth:
                                if self.surface else frozenset())
         self.reset()
 
+    def keep_collapsed_normals(self, model):
+        # These garment strips include seams which collapse to a line. Position-only
+        # writes leave the original zero normals at some of their vertices intact.
+        self.fixed_zero_normals = {}
+        for v in self.binding.targets - self.rest_normals.keys():
+            normal = struct.unpack_from('<3f', model, self.stream + 32*v + 12)
+            if normal == (0., 0., 0.):
+                self.fixed_zero_normals[v] = normal
+                self.rest_normals[v] = normal
+                self.representatives[v] = v
+
     def reset(self):
         self.history = None
         self.hem = None
@@ -346,6 +361,8 @@ class PelvisCloth:
         if self.surface and not self.initial:
             inputs = preceding | positions if preceding else positions
             normals = self.surface.normals(inputs, points) if self.particle_normals else self.surface.normals(inputs)
+        if getattr(self, 'fixed_zero_normals', None):
+            normals = self.fixed_zero_normals | normals
         return positions, normals
 
     def bake(self, model, worlds):

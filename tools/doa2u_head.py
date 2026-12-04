@@ -193,7 +193,7 @@ def primary_body_draws(model, companion, exe, joints):
             raise ValueError("Shared CAT object uses a distinct primary bone")
 
 
-def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, layer_positions=None, layer_normals=None, strand_layers=(), stem="kas00", select=5):
+def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_normals=None, hair_object=None, layer_positions=None, layer_normals=None, strand_layers=(), stem="kas00", select=5, collapsed_objects=()):
     """Bake the original primary draw list and every CAT joint in the same posed space."""
     table = exe.word(exe.pos(0x6978e0 + select*4))
     offsets = [struct.unpack_from('<3f', exe.data, exe.pos(table+16*i)) for i in range(24)]
@@ -212,7 +212,8 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
             has_hair = selector == 1 if hair_object is None else obj == hair_object
             node = add_object(doc, stem, obj, materials, reflected(mesh),
                               position_overrides=(layer_positions or {}).get(obj, hair_positions if has_hair else None),
-                              normal_overrides=(layer_normals or {}).get(obj, hair_normals if has_hair else None))
+                              normal_overrides=(layer_normals or {}).get(obj, hair_normals if has_hair else None),
+                              preserve_collapsed=obj in collapsed_objects)
             node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
         else:
             at = exe.pos(0x64c8b0+16*selector)
@@ -258,6 +259,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     actor = KasumiHair(model, companion, ultimate=True, body_objects=body_objects) if hair else None
     cloth_meshes = Disc2Skirt.for_actor(model, companion, stem) if skirt else {}
     anchors = Disc2ClothAnchors(cloth_meshes, chest, model, companion)
+    collapsed_objects = set()
     cloths = cloth_meshes.values()
     if actor or cloths:
         count = max([actor.world_count if actor else 0] + [cloth.world_count for cloth in cloths])
@@ -274,6 +276,13 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     for cloth in cloths:
         cloth.step(worlds)
         model = cloth.bake(model, worlds)
+        pieces = getattr(cloth, 'pieces', (cloth,))
+        if any(hasattr(piece, 'fixed_zero_normals') for piece in pieces):
+            collapsed_objects.add(cloth.obj)
+            for v in cloth.rest_normals:
+                raw = struct.unpack_from('<3f', model, pieces[0].stream + 32*v + 12)
+                if raw == (0., 0., 0.):
+                    normals.setdefault(cloth.obj, {})[v] = raw
     if actor:
         actor.update_anchors(chest, clip, tick)
         heads = actor.step(worlds)
@@ -281,7 +290,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
         for obj, points in heads.items():
             positions[obj] = {v: mirror(point) for v, point in points.items()}
             if obj in actor.surfaces:
-                normals[obj] = {v: mirror(n) for v, n in actor.surfaces[obj].normals(points).items()}
+                normals.setdefault(obj, {}).update((v, mirror(n)) for v, n in actor.surfaces[obj].normals(points).items())
     if chest:
         # Disc 2 dispatches APV after its strand and cloth updates for the primary body draw.
         model = chest.bake(model, chest.weight(clip, tick))
@@ -295,7 +304,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
                          for index, (parent, obj, root) in enumerate(actor.direct_parts)]
     return full_body_glb(model, companion, exe, worlds, hair_positions=positions.get(hair_object),
                          hair_normals=normals.get(hair_object), hair_object=hair_object,
-                         layer_positions=positions, layer_normals=normals, strand_layers=strand_layers,
+                         layer_positions=positions, layer_normals=normals, strand_layers=strand_layers, collapsed_objects=collapsed_objects,
                          stem=stem, select=select)
 
 

@@ -381,6 +381,8 @@ def compare_meshes(native, worlds, head, blob, stem="kas00", cloth_frames=None, 
                        for p in primitives)
         attrs = primitives[0]['attributes']
         def vectors(name):
+            if name == 'NORMAL' and 'targets' in primitives[0]:
+                return actual.static_normals(actual.doc['meshes'][node['mesh']], primitives[0])
             accessor = actual.doc['accessors'][attrs[name]]
             return struct.iter_unpack('<3f',actual.view(accessor['bufferView']))
         for (pos,normal),v,n in zip(by_object[obj].pop(0),vectors('POSITION'),vectors('NORMAL'),strict=True):

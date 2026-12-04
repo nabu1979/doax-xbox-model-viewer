@@ -345,7 +345,9 @@ def compare_saved(glb, stem, cloth, raw):
         accessor = glb.doc['accessors'][index]
         assert accessor['count'] == len(raw)//32 and accessor['type'] == 'VEC3'
         worst = 0.
-        for vertex, point in enumerate(struct.iter_unpack('<3f', glb.view(accessor['bufferView']))):
+        points = (glb.static_normals(glb.doc['meshes'][node['mesh']], primitives[0]) if key == 'NORMAL'
+                  else struct.iter_unpack('<3f', glb.view(accessor['bufferView'])))
+        for vertex, point in enumerate(points):
             x, y, z = struct.unpack_from('<3f', raw, 32*vertex+component)
             error = math.dist(point, (x, y, -z))
             assert math.isfinite(error) and error < 1e-5, (key, vertex, error)

@@ -30,6 +30,9 @@ def triangles(glb, matrices=None, chest_weight=0.):
             p, n, uv = (values(glb,attr[k]) for k in ('POSITION','NORMAL','TEXCOORD_0'))
             if matrices is None:
                 m = worlds[i][None]
+                if 'targets' in prim:
+                    n = np.array(list(glb.static_normals(glb.doc['meshes'][node['mesh']], prim)))
+
             else:
                 if targets := prim.get('targets'):
                     assert len(targets) == 2 and all(set(t) == {'POSITION'} for t in targets)
@@ -42,8 +45,15 @@ def triangles(glb, matrices=None, chest_weight=0.):
                 m = (matrices[ids] * weights[:,:,None,None]).sum(axis=1)
             pos = np.einsum('vi,vij->vj',p,m[:,:3,:3]) + m[:,3,:3]
             normal = np.einsum('vi,vij->vj',n,m[:,:3,:3])
-            normal /= np.linalg.norm(normal, axis=1)[:,None]
+            lengths = np.linalg.norm(normal, axis=1)[:,None]
             idx = values(glb,prim['indices']).ravel()
+            if matrices is None and (lengths == 0.).any():
+                assert prim.get('targets'), 'An unexplained zero normal was stored in the frozen mesh'
+                faces = idx.reshape(-1, 3)
+                collapsed = faces[(lengths[faces, 0] == 0.).any(axis=1)]
+                points = pos[collapsed]
+                assert not np.cross(points[:,1]-points[:,0], points[:,2]-points[:,0]).any()
+            np.divide(normal, lengths, out=normal, where=lengths != 0.)
             yield node['name'], prim['material'], pos[idx], normal[idx], uv[idx]
 
 

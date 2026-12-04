@@ -203,7 +203,9 @@ class Disc2Skirt(PelvisCloth):
         'lei09', 'lei15', 'lei29', 'lei35',
         'tin06',
     }
+    collapsed_normal_panels = {"kor06": (17,)}
     open_panels = {
+        "kor06": ((17, 2, 3),),
         "aya00": ((0, 2, 1),),
         "aya01": ((0, 2, 1),),
         "aya04": ((17, 0, 0),),
