@@ -246,7 +246,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     return@setOnClickListener
                 }
                 chooseFavorite(this@ViewerActivity, "衣装を選ぶ（${outfits.size}着）", "衣装名・番号で検索",
-                    "${favoriteKey()}/outfits", outfits, current, Outfit::id) { outfit ->
+                    "${favoriteKey()}/outfits", outfits.sortedBy(Outfit::id), current, Outfit::id) { outfit ->
                     if (outfit.id != current) iso?.let {
                         if (!fighting) outfitId = outfit.id
                         load(it, displayedSlot, displayedTick, keepView = true, fighterCostume = outfit.id, fighter = fighterKey)
@@ -679,7 +679,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         fun preferred(group: HairGroup) = group.styles.firstOrNull { it.title == current?.title }
             ?: group.styles.firstOrNull { it.id.toString() in favorites } ?: group.styles.first()
         chooseFavorite(this, "衣装を選ぶ（${hairGroups.size}着）", "衣装番号で検索", key,
-            hairGroups, fightingOutfit, { preferred(it).id }, { group -> group.styles.map { it.id } },
+            hairGroups.sortedBy(HairGroup::base), fightingOutfit, { preferred(it).id }, { group -> group.styles.map { it.id } },
             selectFiltered = { group, starred ->
                 val style = preferred(group).takeIf { it.id.toString() in starred }
                     ?: group.styles.first { it.id.toString() in starred }

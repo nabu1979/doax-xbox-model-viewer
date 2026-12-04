@@ -75,7 +75,7 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
                 partner = if (key >= tagBase) partners?.getString(((key - tagBase) / tagSlots).toString()) else null,
                 partnerSlot = if (paired?.has(key.toString()) == true) paired.getInt(key.toString()) else null,
                 switchesAtEnd = key in actionBase until tagBase && key - actionBase in switchIds)
-        }
+        }.sortedWith(compareBy(Motion::displayNumber, Motion::slot))
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])
         showFrame(tick)

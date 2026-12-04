@@ -3,6 +3,7 @@ package io.github.doaxviewer
 data class Motion(val slot: Int, val frames: Int, val commonSlot: Int? = null, val action: Int? = null,
                 val tagSlot: Int? = null, val partner: String? = null, val partnerSlot: Int? = null,
                 val switchesAtEnd: Boolean = false) {
+    val displayNumber get() = tagSlot ?: action ?: commonSlot ?: slot
     val grouped get() = action != null
     override fun toString() = when {
         partnerSlot != null -> "タッグ単体 %03d（%s %03d と同時開始）".format(tagSlot, partner, partnerSlot)
