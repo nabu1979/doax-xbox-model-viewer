@@ -62,18 +62,21 @@ def inventory(fd):
 
 def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_WRITE
-    from unicorn.x86_const import UC_X86_REG_CR4, UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESP
+    from unicorn.x86_const import (UC_X86_REG_CR4, UC_X86_REG_EDI, UC_X86_REG_EIP,
+                                    UC_X86_REG_ESI, UC_X86_REG_ESP)
 
     exe, char, (body, body_cat, suit, suit_cat, motion) = read_character(fd,key,outfit)
     rig = Rig(exe)
     prepared = rig.prepare(char)
     hair = outfit == -1
     section, entries = directory(body_cat if hair else suit_cat)
-    kind, offset = entries[ordinal]
-    assert kind == 1
-    selector, obj = struct.unpack_from('<2H', section, struct.unpack_from('<I', section, offset+76)[0])
-    strand = read_strands(body if hair else suit, body_cat if hair else suit_cat,
-                          (ordinal,), selector, obj, 1 if hair else 0)[0]
+    ordinals = (ordinal,) if isinstance(ordinal, int) else tuple(ordinal)
+    assert ordinals and list(ordinals) == sorted(set(ordinals))
+    assert all(entries[i][0] == 1 for i in ordinals)
+    offsets = [entries[i][1] for i in ordinals]
+    selector, obj = struct.unpack_from('<2H', section, struct.unpack_from('<I', section, offsets[0]+76)[0])
+    strands = read_strands(body if hair else suit, body_cat if hair else suit_cat,
+                           ordinals, selector, obj, 1 if hair else 0)
     attachment = selector == 0xfff8
     stride = 32 if hair or attachment else 44
     cpu = Uc(UC_ARCH_X86,UC_MODE_32)
@@ -88,16 +91,8 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     def read(address):
         return struct.unpack('<I',cpu.mem_read(address,4))[0]
 
-    stack, stop = 0xfc0004, 0xfc8000
+    stack = 0xfc0004
     section_base, record, state, buffer = 0x1010000, 0x1070000, 0x1080000, 0x1100000
-
-    def call(ip, *args):
-        write(stack,stop)
-        for i,arg in enumerate(args):
-            write(stack+4*(i+1),arg)
-        cpu.reg_write(UC_X86_REG_ESP, stack)
-        cpu.emu_start(ip,stop,count=500000)
-        assert cpu.reg_read(UC_X86_REG_EIP) == stop
 
     cpu.reg_write(UC_X86_REG_CR4, cpu.reg_read(UC_X86_REG_CR4) | 0x200)
     cpu.mem_write(0xfc0100,bytes.fromhex('db e3'))
@@ -110,14 +105,23 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     cpu.mem_write(0x1e4d00,b'\xb8'+struct.pack('<I',buffer)+bytes.fromhex('c2 08 00'))
     cpu.mem_write(0x1e4dd0,bytes.fromhex('c2 04 00'))
     cpu.mem_write(section_base,section)
-    cpu.mem_write(record,section[offset:offset+100])
-    for i in range(0x48,0x64,4):
-        relative = read(record+i)
-        if relative:
-            write(record+i,section_base+relative)
-    write(record+0x60,0)  # unused sibling buffer in the isolated head draw
-    write(record+0x64,state)
-    selector,obj = struct.unpack('<2H',cpu.mem_read(read(record+0x4c),4))
+    context = record - 0x1c
+    write(0x4c56c0, context)
+    cpu.mem_write(context+2, bytes((len(strands),)))
+    for index, (strand, offset) in enumerate(zip(strands, offsets, strict=True)):
+        at = record + index*0x68
+        cpu.mem_write(at, section[offset:offset+100])
+        for field in range(0x48, 0x64, 4):
+            relative = read(at+field)
+            if relative:
+                write(at+field, section_base+relative)
+        sibling = read(at+0x60)
+        if sibling and hair:
+            assert struct.unpack_from('<2H', section, read(sibling)) == (0xfffe, 0)
+        write(at+0x60, 0)  # Measure only the primary buffer.
+        write(at+0x64, state)
+        state += 64*len(strand.nodes)
+    assert state < 0x1090000
     assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,2),(0xfff8,3),(0xfff9,1)))
     for a,v in [(0xa241d4,0xf20000),(0x499b48,0x4d3650),(0x4256ec,0x4d72f0),
                 (0x4256f4 if hair else 0x493170,0x1090000),(0x1090000+4*obj,0x10a0000),
@@ -132,12 +136,12 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
     assert 0 < vertices*stride < 0x100000
     cpu.hook_add(UC_HOOK_MEM_WRITE, remember, begin=buffer, end=buffer+vertices*stride-1)
     samples = {}
-    destinations = set(strand.fixed).union(*strand.nodes)
+    destinations = {v for strand in strands for row in (strand.fixed, *strand.nodes) for v in row}
     expected = {buffer + stride*v + axis for v in destinations for axis in (0,4,8)}
     for slot in slots:
         clip = parse_clip(motion,slot)
         count = clip.count if hair or key == "hitomi" else min(121, clip.count)
-        chain = Chain(strand)
+        chains = [Chain(s) for s in strands]
         worst = 0.
         for tick in range(count):
             frame = slot, tick
@@ -151,20 +155,24 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None):
             for address,bank in [(0x4d3650,world),(0x4d72f0,inverses)]:
                 cpu.mem_write(address,b''.join(struct.pack('<16f',*m) for m in bank))
             written.clear()
-            if tick == 0:
-                cpu.reg_write(UC_X86_REG_EAX, record)
-                call(0x58740,0)
-            else:
-                call(0x57300,record)
-                call(0x57cb0,record,0)
-            directions = chain.step(world,inverses)
-            for v, point in strand.fixed.items():
+            # Run the original reset/update loop on contiguous CAT records. Its
+            # writes share the same buffer even when two strands touch one vertex.
+            cpu.mem_write(context, bytes((int(tick == 0),)))
+            cpu.reg_write(UC_X86_REG_ESI, context)
+            cpu.reg_write(UC_X86_REG_EDI, record)
+            cpu.reg_write(UC_X86_REG_ESP, stack)
+            cpu.emu_start(0x56fcd, 0x57037, count=500000*len(chains))
+            assert cpu.reg_read(UC_X86_REG_EIP) == 0x57037
+            points = {}
+            for strand, chain in zip(strands, chains):
+                directions = chain.step(world, inverses)
+                points.update((v, add(strand.root,p)) for v,p in strand.fixed.items())
+                frames = local_frames(strand, directions, inverses[strand.bone])
+                for matrix, row in zip(frames, strand.nodes, strict=True):
+                    points.update((v, transform(matrix,p)) for v,p in row.items())
+            for v, point in points.items():
                 native = struct.unpack('<3f', cpu.mem_read(buffer+stride*v,12))
-                worst = max(worst, *(abs(x-y) for x,y in zip(native,add(strand.root,point))))
-            for matrix,row in zip(local_frames(strand,directions,inverses[strand.bone]),strand.nodes):
-                for vertex,point in row.items():
-                    native = struct.unpack('<3f',cpu.mem_read(buffer+stride*vertex,12))
-                    worst = max(worst,*(abs(x-y) for x,y in zip(native,transform(matrix,point))))
+                worst = max(worst, *(abs(a-b) for a,b in zip(point,native)))
             if tick in ((0,count//2,count-1) if hair else (0,count-1)):
                 samples[slot,tick] = {v: struct.unpack('<3f',cpu.mem_read(buffer+stride*v,12))
                                       for v in destinations}
@@ -265,17 +273,12 @@ def verify_costume(fd, key, outfit, native, worlds, path):
 
 def check_head_hair(fd, path, character):
     """Compare head chains with the original writer, backwards seeks and frozen GLBs."""
-    cache, results = {}, {}
+    cache = {}
     records = range(6) if character == 'leifang' else HEAD_HAIR_SLOTS[character]
     motion = read_character(fd, character, -1)[2][-1]
     slots = [slot for slot in clip_catalog(motion) if 61 <= slot <= 63][:2]
     assert len(slots) == 2
-    for record in records:
-        _, samples = trace(fd, character, -1, record, slots, cache)
-        for pose, vertices in samples.items():
-            combined = results.setdefault(pose, {})
-            assert combined.keys().isdisjoint(vertices)
-            combined.update(vertices)
+    _, results = trace(fd, character, -1, records, slots, cache)
     for outfit in (-1, 18):
         session = Playback(fd, character, outfit)
         live = Glb(session.preview(slots[0], 0))
@@ -285,6 +288,12 @@ def check_head_hair(fd, path, character):
         draws, _ = companion_draws(cat)
         from playback import joint_meshes
         assert 0 not in {d['object'] for d in draws} | {r[0] for r in joint_meshes(cat)}
+        corrected = set()
+        if character == 'helena':
+            # The ponytail and bow have an additional body-clearance pass in the
+            # viewer. Compare the other strands directly to the retail draw.
+            corrected = {v for strand in session.hair.strands[8:] for row in strand.nodes for v in row}
+            assert len(corrected) == 412 and len(session.hair.vertices) == 570
         for (slot, tick), vertices in sorted(results.items(), reverse=True):
             assert vertices.keys() == session.hair.vertices.keys()
             if character == 'leifang':
@@ -296,7 +305,7 @@ def check_head_hair(fd, path, character):
             attrs = frozen.doc['meshes'][node['mesh']]['primitives'][0]['attributes']
             positions = rows(frozen, attrs['POSITION'], '3f')
             head_matrix = cache[slot, tick][0][1]
-            error = max(abs(a-b) for v, p in vertices.items() for a,b in
+            error = max(abs(a-b) for v, p in vertices.items() if v not in corrected for a,b in
                         zip(positions[start+v], mirror(transform(head_matrix, p)), strict=True))
             assert error < 1e-5, (outfit, slot, tick, error)
             matrices = list(struct.iter_unpack('<16f', session.matrices(slot, tick)))

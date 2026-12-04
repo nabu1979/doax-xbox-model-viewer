@@ -13,19 +13,53 @@ def rows(glb, index, fmt):
     return list(struct.iter_unpack('<'+fmt, glb.view(glb.doc['accessors'][index]['bufferView'])))
 
 
+def logical_meshes(live):
+    """Recover original draw order and global joint IDs across Filament palettes."""
+    nodes = live.doc['nodes']
+    palettes = [[int(nodes[j]['name'].removeprefix('joint_')) for j in s['joints']] for s in live.doc['skins']]
+    assert all(0 < len(p) <= 256 for p in palettes)
+    skin = {n['mesh']: palettes[n['skin']] for n in nodes if 'mesh' in n}
+    groups = {}
+    for i, part in enumerate(live.doc['meshes']):
+        source = part.get('extras', {}).get('sourceMesh', i)
+        assert source == i or source in groups
+        groups.setdefault(source, []).append((part, skin[i]))
+    for group in groups.values():
+        first = group[0][0]
+        base = first['primitives'][0]
+        attrs = base['attributes']
+        count = live.doc['accessors'][attrs['POSITION']]['count']
+        ids = [None] * count
+        primitives = []
+        for part, palette in group:
+            drawers = part['primitives']
+            local = rows(live, drawers[0]['attributes']['JOINTS_0'], '4H')
+            assert len(local) == count and part.get('weights') == first.get('weights')
+            used = set()
+            for draw in drawers:
+                assert draw['attributes'] == drawers[0]['attributes']
+                assert all(draw['attributes'][k] == v for k,v in attrs.items() if k != 'JOINTS_0')
+                assert draw.get('targets') == base.get('targets')
+                if len(group) > 1:
+                    used.update(v for v, in rows(live, draw['indices'], 'H'))
+            for v in (used if len(group) > 1 else range(count)):
+                global_ids = tuple(palette[j] for j in local[v])
+                assert ids[v] is None or ids[v] == global_ids
+                ids[v] = global_ids
+            primitives.extend(drawers)
+        assert all(row is not None for row in ids)
+        yield first, primitives, ids
+
+
 def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
     errors = {'POSITION': 0., 'NORMAL': 0.}
-    nodes = live.doc['nodes']
-    palettes = [[int(nodes[j]['name'].removeprefix('joint_')) for j in skin['joints']] for skin in live.doc['skins']]
-    mesh_skins = {node['mesh']: palettes[node['skin']] for node in nodes if 'mesh' in node}
-    for mesh_index, (source, static) in enumerate(zip(live.doc['meshes'], baked.doc['meshes'], strict=True)):
-        for a,b in zip(source['primitives'], static['primitives'], strict=True):
+    for (source, primitives, ids), static in zip(logical_meshes(live), baked.doc['meshes'], strict=True):
+        for a,b in zip(primitives, static['primitives'], strict=True):
             assert a['material'] == b['material']
             assert rows(live,a['indices'],'H') == rows(baked,b['indices'],'H')
         attrs = source['primitives'][0]['attributes']
         expected = static['primitives'][0]['attributes']
         assert rows(live,attrs['TEXCOORD_0'],'2f') == rows(baked,expected['TEXCOORD_0'],'2f')
-        ids = rows(live,attrs['JOINTS_0'],'4H')
         weights = rows(live,attrs['WEIGHTS_0'],'4f')
         for name in errors:
             vertices = rows(live,attrs[name],'3f')
@@ -46,7 +80,7 @@ def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
                 out = [0.,0.,0.]
                 for bone, weight in zip(bones,w):
                     if weight:
-                        m = matrices[mesh_skins[mesh_index][bone]]
+                        m = matrices[bone]
                         for k in range(3):
                             out[k] += weight*(v[0]*m[k]+v[1]*m[k+4]+v[2]*m[k+8]+
                                               (m[k+12] if name=='POSITION' else 0))
@@ -55,6 +89,7 @@ def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
                     out = [x/length for x in out]
                 errors[name] = max(errors[name], *(abs(x-y) for x,y in zip(out,target)))
     assert live.doc['materials'] == baked.doc['materials']
+    assert len(live.doc['images']) == len(baked.doc['images'])
     for i in range(len(live.doc['images'])):
         assert live.bitmap(i) == baked.bitmap(i)
     assert max(errors.values()) < 1e-5, errors

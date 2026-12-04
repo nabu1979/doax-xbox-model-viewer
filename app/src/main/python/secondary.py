@@ -100,8 +100,8 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
     return result
 
 
-def helena_strands(model, cat):
-    return read_strands(model, cat, (8,9,10), 0xfffe, 2, 1)
+def helena_strands(model, cat, ordinals=(8, 9, 10)):
+    return read_strands(model, cat, ordinals, 0xfffe, 2, 1)
 
 
 def spica_strands(model, cat):
@@ -246,8 +246,8 @@ class HeadHair:
         self.vertices = {}
         for node, rows in enumerate(nodes):
             for vertex, point in rows.items():
-                if vertex in self.vertices:
-                    raise ValueError("Overlapping strand destinations")
+                # The head draw submits CAT chains in order to one position buffer.
+                # A later chain owns a shared vertex at reset and on every update.
                 weights = tuple((v+span)/(6*span) for v in point)
                 self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
 
@@ -265,10 +265,16 @@ class HeadHair:
 
 
 class HelenaHair(HeadHair):
+    head_slots = tuple(range(11))
+
     def __init__(self, body, cat):
-        super().__init__(body, helena_strands(body, cat))
-        nodes = [row for strand in self.strands for row in strand.nodes]
-        self.clearance_shapes = [s for s in self.strands[0].contacts if s[0] != 1]
+        strands = helena_strands(body, cat, self.head_slots)
+        super().__init__(body, strands, compact=True)
+        # Only records 8–10 draw the ponytail and bow which need extra clearance.
+        self.ponytail_start = sum(len(s.nodes) for s in strands[:8])
+        self.ponytail = strands[8]
+        nodes = [row for strand in strands[8:] for row in strand.nodes]
+        self.clearance_shapes = [s for s in self.ponytail.contacts if s[0] != 1]
         # The primary CAT contacts stop at the arms. Include the two visible distal
         # hand meshes when a motion brings the hand behind the actor.
         for obj, bone in ((18,30),(36,31)):
@@ -287,7 +293,7 @@ class HelenaHair(HeadHair):
         for bone, kind, args in self.clearance_shapes:
             inverse = inverse_affine(world[bone])
             contacts.append((inverse, transform(inverse, back, False), kind, args))
-        for link, points, section_radius in zip(links,self.sections,self.section_radii):
+        for link, points, section_radius in zip(links[self.ponytail_start:], self.sections, self.section_radii, strict=True):
             center = transform(world[1], link[12:15])
             # Project onto the actor's back axis before testing the link section.
             axes = [transform(world[1], link[k:k+3], False) for k in (0,4,8)]
@@ -296,7 +302,7 @@ class HelenaHair(HeadHair):
             clearance = 0.
             for inverse, direction, kind, args in contacts:
                 local = transform(inverse, center)
-                padding = (thickness if kind is not None else section_radius + .5*self.strands[0].length) + .012
+                padding = (thickness if kind is not None else section_radius + .5*self.ponytail.length) + .012
                 if inside_contact(add(local,scale(direction,clearance)), kind, args, padding):
                     low, high = clearance, clearance+.5
                     for _ in range(10):

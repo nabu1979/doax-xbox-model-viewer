@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import struct
 
 from check_reference import roster
-from check_motion import compare_pose, Glb, rows
+from check_motion import compare_pose, Glb, logical_meshes, rows
 from playback import Playback
 from rig import Rig
 
@@ -68,7 +68,7 @@ def verify(fd, key, path):
 
     pose = session.char['slot'], session.char['tick']
     live = Glb(session.preview(*pose))
-    eyes = [m for m in live.doc['meshes'] if m.get('weights') == [0.]]
+    eyes = [m for m, _, _ in logical_meshes(live) if m.get('weights') == [0.]]
     assert len(eyes) == 1
     primitive = eyes[0]['primitives'][0]
     delta = rows(live,primitive['targets'][0]['POSITION'],'3f')

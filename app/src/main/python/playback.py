@@ -1,6 +1,7 @@
 """Live GPU skinning for authenticated body, costume and CAT4 joint meshes."""
 import json
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import model_format as mf
@@ -25,12 +26,41 @@ def gl_matrix(m):
 # Primary head-buffer chains verified against the retail CAT writer. Sibling
 # buffers in these records belong to the alternate, undisplayed head mesh.
 HEAD_HAIR_SLOTS = {
-    "hitomi": (4, 8, 24, 28, 29, 30, 32, 33, 34, 35, 36, 37),
-    "ayane": (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
-    "kasumi": (4, 5, 6, 7, 8, 9, 10, 11, 12),
-    "tina": (0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
+    "hitomi": (0, 1, 2, 3, 4, 8, 12, 16, 20, 24, *range(28, 38)),
+    "ayane": (*range(15), 16, 17),
+    "kasumi": tuple(range(13)),
+    "tina": tuple(range(13)),
     "christie": tuple(range(11)),
+    "helena": HelenaHair.head_slots,
 }
+
+
+def skin_groups(mesh, ids, palettes, skin, head):
+    if palettes is None:
+        yield mesh, ids, skin
+        return
+    palette = palettes[skin]
+    if not head or len({bone for row in ids for bone in row}) <= 256:
+        local = [tuple(palette.setdefault(bone, len(palette)) for bone in row) for row in ids]
+        yield mesh, local, skin
+        return
+
+    # The head's original material draws fit independently. Keep their order and
+    # vertex indices. Only the palette and JOINTS_0 differ between renderables.
+    start = 0
+    for i, (_, indices) in enumerate(mesh.subsets):
+        required = dict.fromkeys(bone for v in indices for bone in ids[v])
+        if len(required) > 256:
+            raise ValueError('A head material exceeds the Filament skin limit')
+        if len(palette.keys() | required.keys()) > 256:
+            local = [tuple(palette.get(bone, 0) for bone in row) for row in ids]
+            yield replace(mesh, subsets=mesh.subsets[start:i]), local, skin
+            start, skin, palette = i, len(palettes), {}
+            palettes.append(palette)
+        for bone in required:
+            palette.setdefault(bone, len(palette))
+    local = [tuple(palette.get(bone, 0) for bone in row) for row in ids]
+    yield replace(mesh, subsets=mesh.subsets[start:]), local, skin
 
 
 def clip_catalog(bank):
@@ -111,8 +141,8 @@ class Playback:
         elif key == "leifang":
             self.hair = HeadHair(body, read_strands(body, cat, range(6), 0xfffe, 2, 1))
         elif self.split_head_skin:
-            slots = HEAD_HAIR_SLOTS[key]
-            self.hair = HeadHair(body, read_strands(body, cat, slots, 0xfffe, 2, 1), compact=True)
+            strands = read_strands(body, cat, HEAD_HAIR_SLOTS[key], 0xfffe, 2, 1)
+            self.hair = HeadHair(body, strands, compact=True)
         self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"], key)
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
@@ -274,18 +304,22 @@ class Playback:
                 for i, values in shapes:
                     pos[i] = values[0]
                 skin = int(self.costume is not None and model is suit)
-                if self.split_head_skin and model is body and oid == self.hair.object_id:
+                head = self.split_head_skin and model is body and oid == self.hair.object_id
+                if head:
                     skin = len(palettes) - 1
-                local_ids = ids
-                if palettes is not None:
-                    palette = palettes[skin]
-                    local_ids = [tuple(palette.setdefault(bone,len(palette)) for bone in row) for row in ids]
                 attrs = dict(POSITION=doc.accessor(list(map(mirror,pos)),'VEC3',target=34962,bounds=True),
                              NORMAL=doc.accessor(list(map(mirror,normals)),'VEC3',target=34962),
-                             TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962),
-                             JOINTS_0=doc.accessor(local_ids,'VEC4',5123,34962),
-                             WEIGHTS_0=doc.accessor(weights,'VEC4',target=34962))
-                emit_mesh(doc,label,oid,mesh,attrs,materials,skin=skin)
+                             TEXCOORD_0=doc.accessor(mesh.uvs,'VEC2',target=34962))
+                first = len(doc.json['meshes'])
+                for part, local, part_skin in skin_groups(mesh, ids, palettes, skin, head):
+                    attrs['JOINTS_0'] = doc.accessor(local, 'VEC4', 5123, 34962)
+                    if 'WEIGHTS_0' not in attrs:
+                        attrs['WEIGHTS_0'] = doc.accessor(weights,'VEC4',target=34962)
+                    emit_mesh(doc,label,oid,part,attrs.copy(),materials,skin=part_skin)
+                    index = len(doc.json['meshes']) - 1
+                    if index != first:
+                        doc.json['meshes'][index]['extras'] = dict(sourceMesh=first)
+                        doc.json['nodes'][-1]['name'] += f'_part{index-first+1}'
                 if shapes:
                     targets = []
                     for side in range(1, len(shapes[0][1])):
@@ -293,10 +327,10 @@ class Playback:
                         for i, values in shapes:
                             delta[i] = mirror(tuple(b-a for a,b in zip(values[0], values[side])))
                         targets.append(dict(POSITION=doc.accessor(delta, 'VEC3', target=34962, bounds=True)))
-                    surface = doc.json['meshes'][-1]
-                    surface['weights'] = [0.] if is_eye else [max(amount, 0.), max(-amount, 0.)]
-                    for primitive in surface['primitives']:
-                        primitive['targets'] = targets
+                    for surface in doc.json['meshes'][first:]:
+                        surface['weights'] = [0.] if is_eye else [max(amount, 0.), max(-amount, 0.)]
+                        for primitive in surface['primitives']:
+                            primitive['targets'] = targets
                 points.extend(zip(posed_positions(pos, shapes, amount), ids, weights))
             add_materials(doc,label,model,materials)
         matrices = self.evaluate(slot,tick)
