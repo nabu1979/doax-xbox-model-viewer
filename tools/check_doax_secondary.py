@@ -60,6 +60,45 @@ def inventory(fd):
     assert (len(seen), populated, kinds[1]) == (1654, 976, 904)
 
 
+class RetailAnchor:
+    """Expose a second private vertex buffer to the XBE's wardrobe anchor reader."""
+    def __init__(self, cpu, exe, char, model, cat, motion):
+        from chest import bindings
+        self.cpu, self.rig, self.motion = cpu, Rig(exe), motion
+        self.prepared = self.rig.prepare(char)
+        data, entries = directory(cat)
+        pos, = (p for k,p in entries if k == 0xf8)
+        resource, copies = (struct.unpack_from('<I', data, pos+i)[0] for i in (76,84))
+        selector, obj = struct.unpack_from('<2H', data, resource)
+        assert selector == 0xfff8
+        (_, start, stride, count), = read_mesh(model, obj).streams
+        offset, = struct.unpack_from('<I', data, copies)
+        self.buffer = 0x1150000
+        self.point = self.buffer + (offset & ~1)
+        self.shapes = bindings(model,cat)[obj][start+(offset & ~1)]
+        self.shift = struct.unpack_from('<3f',data,pos+20)
+        self.timelines = {}
+        section = 0x1180000
+        cpu.mem_write(section,data)
+        cpu.mem_write(self.buffer,model[start:start+count*stride])
+        for adr,value in ((0x499a18,section+pos),(section+pos+76,section+resource),
+                          (section+pos+84,section+copies),(0x1090000+4*obj,0x10c0000),(0x10c0024,0x10d0000)):
+            cpu.mem_write(adr,struct.pack('<I',value))
+        # D3D lock(buffer,flags): route the source and destination to distinct storage.
+        cpu.mem_write(0x1e4d00,bytes.fromhex('81 7c 24 04 00 00 0d 01 75 08')+
+                      b'\xb8'+struct.pack('<I',self.buffer)+bytes.fromhex('c2 08 00 b8')+
+                      struct.pack('<I',0x1100000)+bytes.fromhex('c2 08 00'))
+
+    def sample(self, slot, tick):
+        from chest import ChestTimeline, posed_positions
+        if slot not in self.timelines:
+            self.timelines[slot] = ChestTimeline(self.rig,self.prepared,parse_clip(self.motion,slot))
+        weight = self.timelines[slot].at(tick)
+        point, = posed_positions([self.shapes[0]],[(0,self.shapes)],weight)
+        self.cpu.mem_write(self.point,struct.pack('<3f',*point))
+        return add(point,self.shift)
+
+
 def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_WRITE
     from unicorn.x86_const import (UC_X86_REG_CR4, UC_X86_REG_EDI, UC_X86_REG_EIP,
@@ -76,11 +115,11 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False
     offsets = [entries[i][1] for i in ordinals]
     selector, obj = struct.unpack_from('<2H', section, struct.unpack_from('<I', section, offsets[0]+76)[0])
     parent = section[offsets[0]+1]
-    assert parent in ((1,) if hair else (0, 2))
+    assert parent in ((1,) if hair else (0, 2, 239))
     strands = read_strands(body if hair else suit, body_cat if hair else suit_cat,
                            ordinals, selector, obj, parent)
     attachment = selector == 0xfff8
-    stride = 32 if hair or attachment else 44
+    stride = read_mesh(body if hair else suit, obj).streams[0][2]
     cpu = Uc(UC_ARCH_X86,UC_MODE_32)
     cpu.mem_map(0x10000,0x1200000)
     for _, address, _, at, size in rig.sections:
@@ -124,11 +163,15 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False
         write(at+0x64, state)
         state += 64*len(strand.nodes)
     assert state < 0x1090000
-    assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,0),(0xfff8,1),(0xfff8,2),(0xfff8,3),(0xfff8,4),(0xfff8,5),(0xfff8,7),(0xfff8,8),(0xfff9,1)))
+    assert (selector,obj) in (((0xfffe,2),) if hair else ((0xfff8,0),(0xfff8,1),(0xfff8,2),(0xfff8,3),(0xfff8,4),(0xfff8,5),(0xfff8,7),(0xfff8,8),(0xfff9,1),(0xfff9,0)))
     for a,v in [(0xa241d4,0xf20000),(0x499b48,0x4d3650),(0x4256ec,0x4d72f0),
                 (0x4256f4 if hair else 0x493170,0x1090000),(0x1090000+4*obj,0x10a0000),
                 (0x10a0024,0x10b0000)]:
         write(a,v)
+    anchor = RetailAnchor(cpu,exe,char,suit,suit_cat,motion) if parent == 239 else None
+    if anchor:
+        for strand in strands:
+            strand.bone = 0
     written = set()
     def remember(cpu, access, address, size, value, _):
         written.add(address)
@@ -156,6 +199,7 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False
                 world, inverses = pose_cache[frame]
             for address,bank in [(0x4d3650,world),(0x4d72f0,inverses)]:
                 cpu.mem_write(address,b''.join(struct.pack('<16f',*m) for m in bank))
+            anchor_point = anchor.sample(slot,tick) if anchor else None
             written.clear()
             # Run the original reset/update loop on contiguous CAT records. Its
             # writes share the same buffer even when two strands touch one vertex.
@@ -168,9 +212,11 @@ def trace(fd, key, outfit, ordinal, slots, pose_cache=None, *, full_motion=False
             points = {}
             for strand, chain in zip(strands, chains):
                 directions = chain.step(world, inverses)
-                points.update((v, add(strand.root,p)) for v,p in strand.fixed.items())
+                points.update((v, add(anchor_point or strand.root,p)) for v,p in strand.fixed.items())
                 frames = local_frames(strand, directions, inverses[strand.bone])
                 for matrix, row in zip(frames, strand.nodes, strict=True):
+                    if anchor:
+                        matrix[12:15] = add(anchor_point,tuple(a-b for a,b in zip(matrix[12:15],strand.root)))
                     points.update((v, transform(matrix,p)) for v,p in row.items())
             for v, point in points.items():
                 native = struct.unpack('<3f', cpu.mem_read(buffer+stride*v,12))
@@ -196,7 +242,7 @@ def attachment_worlds(fd, key, outfit, poses):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
     from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX,
                                     UC_X86_REG_ESI, UC_X86_REG_ESP, UC_X86_REG_EIP)
-    exe, _, assets = read_character(fd, key, outfit)
+    exe, char, assets = read_character(fd, key, outfit)
     data, entries = directory(assets[3])
     rig = Rig(exe)
     cpu = Uc(UC_ARCH_X86,UC_MODE_32)
@@ -224,6 +270,7 @@ def attachment_worlds(fd, key, outfit, poses):
     cpu.mem_write(0xfc0100,bytes.fromhex('db e3'))
     cpu.emu_start(0xfc0100,0xfc0102)
     result = {}
+    anchor = RetailAnchor(cpu,exe,char,assets[2],assets[3],assets[4]) if any(k==0xf8 for k,_ in entries) else None
     # The retail draw loop numbers attachments in its type-0 array.
     for i, p in enumerate(p for kind,p in entries if kind == 0):
         oid = data[p+5]
@@ -231,6 +278,8 @@ def attachment_worlds(fd, key, outfit, poses):
         word(0x1090000+4*oid,address)
         cpu.mem_write(record,data[p:p+68])
         for (slot,tick),world in sorted(poses.items()):
+            if anchor:
+                anchor.sample(slot,tick)
             if tick == 0:
                 cpu.mem_write(state,bytes(128))
                 cpu.reg_write(UC_X86_REG_EAX,record)
@@ -249,6 +298,18 @@ def attachment_worlds(fd, key, outfit, poses):
 
 
 def tie_vertex_count(outfit, oid, wearer=None):
+    if 81 <= outfit <= 83:
+        return 185 if oid == 2 else 187
+    if 125 <= outfit <= 129:
+        return 170 if oid in (4, 5) else 185
+    if 134 <= outfit <= 137 or 167 <= outfit <= 169 or (wearer, outfit) == ('hitomi', 204):
+        return 336
+    if (wearer, outfit) == ('ayane', 173):
+        return 336 if oid == 3 else 130
+    if (wearer, outfit) == ('tina', 17):
+        return 336 if oid == 3 else 130
+    if (wearer, outfit) == ('tina', 10):
+        return 137
     if 33 <= outfit <= 38:
         return 90 if oid == 6 else 170
     if 63 <= outfit <= 68 or (wearer == 'hitomi' and outfit in (218, 245)):
@@ -404,6 +465,10 @@ def check_family(fd,key,outfit,path,variants=()):
             layout = {4: (2, 5), 5: (2, 5)}
         elif outfit in MIXED_TIE_OUTFITS:
             layout = {2: (0, 4), 3: (0, 4), 4: (2, 5), 5: (2, 5)}
+        elif (key, outfit) == ('tina', 10):
+            layout = {2: (0, 4)}
+        elif verified_tie_layout(outfit, key):
+            layout = verified_tie_layout(outfit, key)
         else:
             count = 5 if outfit in WIDE_HIP_TIES else HIP_TIE_CHAINS.get(outfit, 4)
             layout = dict.fromkeys(expected, (2 if is_hip else 0, count))
@@ -459,6 +524,7 @@ if __name__ == '__main__':
     parser.add_argument('iso', type=Path)
     parser.add_argument('--leifang-hair', action='store_true', help='Verify the two motions and both wardrobe selections')
     parser.add_argument('--head-hair', choices=['leifang', *HEAD_HAIR_SLOTS], help='Check a registered head against its own two motion timelines')
+    parser.add_argument('--attachment-outfit', type=int, help='Compare every FFF8 draw on this wardrobe model')
     parser.add_argument('--mixed-ties', action='store_true', help='Check upper and hip attachments drawn together')
     parser.add_argument('--hip-ties', action='store_true', help='Compare the hip attachments in each verified costume')
     parser.add_argument('--single-ties', action='store_true', help='Check every registered single attachment for this wearer')
@@ -466,6 +532,11 @@ if __name__ == '__main__':
     parser.add_argument('--outfit', type=int, choices=(1,18,19,20))
     args = parser.parse_args()
     with args.iso.open('rb') as iso, TemporaryDirectory() as tmp:
+        if args.attachment_outfit is not None:
+            if not args.character:
+                parser.error('--attachment-outfit requires --character')
+            check_family(iso.fileno(), args.character, args.attachment_outfit, Path(tmp)/'frozen.glb', (args.attachment_outfit,))
+            raise SystemExit(0)
         if args.leifang_hair or args.head_hair:
             check_head_hair(iso.fileno(), Path(tmp)/'frozen.glb', args.head_hair or 'leifang')
             raise SystemExit(0)
@@ -477,7 +548,10 @@ if __name__ == '__main__':
                     outfits = [n for n in range(328) if verified_tie_layout(n, key)]
                 for outfit in outfits:
                     cat = read_character(iso.fileno(), key, outfit)[2][3]
-                    groups.setdefault(directory(cat)[0], []).append(outfit)
+                    section, entries = directory(cat)
+                    # A colour variant may have the same chain table but a different APV anchor.
+                    group = (section, outfit if any(kind == 248 for kind, _ in entries) else None)
+                    groups.setdefault(group, []).append(outfit)
                 for variants in groups.values():
                     check_family(iso.fileno(), key, variants[0], Path(tmp)/'frozen.glb', variants)
             raise SystemExit(0)

@@ -91,12 +91,15 @@ def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest
         else:
             ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
+        if 'matrix' in draw:
+            matrices = [draw['matrix']]
         if 'local_offset' in draw:
             from secondary import transform
             matrix, = matrices
             matrix[12:15] = transform(matrix, draw['local_offset'])
-        if 'seed_scale' in draw:
-            matrices = [[v*draw['seed_scale'] if i<12 else v for i,v in enumerate(m)] for m in matrices]
+        scale = draw.get('seed_scale',1.) * draw.get('scale',1.)
+        if scale != 1.:
+            matrices = [[v*scale if i<12 else v for i,v in enumerate(m)] for m in matrices]
         positions = mesh.positions
         if eyelids and oid in eyelids:
             positions = posed_positions(positions, vertex_shapes(mesh, eyelids[oid]), blink)
@@ -224,7 +227,7 @@ def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindi
     add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world,chest_bindings[0],chest_weight,eyelids,blink)
     if attachments and character['tick'] == 0:
         from secondary import SEED_SCALE
-        attachments = [dict(draw, seed_scale=SEED_SCALE) for draw in attachments]
+        attachments = [draw if 'matrix' in draw else dict(draw, seed_scale=SEED_SCALE) for draw in attachments]
     add_part(doc,character["title"],suit,[*suit_draws, *attachments],rig,offsets,world,chest_bindings[1],chest_weight)
     return pack(doc)
 

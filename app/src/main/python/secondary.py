@@ -5,7 +5,7 @@ from array import array
 from dataclasses import dataclass
 from joints import inverse_affine
 from model_format import companion_header, read_mesh
-from model_skeleton import sine_cosine
+from model_skeleton import f32, identity, multiply, rotate, sine_cosine
 
 
 def add(a, b):
@@ -50,6 +50,12 @@ class Strand:
     nodes: list
     contacts: list
     fixed: dict
+    anchored_draw: bool = False
+    rigid_objects: tuple = ()
+
+    @property
+    def draw_root(self):
+        return (0., 0., 0.) if self.anchored_draw else self.root
 
 
 def read_strands(model, cat, ordinals, selector, object_id, parent):
@@ -68,7 +74,10 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
         if (kind,bone,selected,mode) != (1,parent,(selector,object_id),1):
             raise ValueError('Unexpected CAT strand binding')
         nodes = []
-        for _ in range(count + (selector == 0xfff8)):
+        rigid = selector == 0xffd7
+        if rigid and (coords or copies):
+            raise ValueError('Unexpected rigid strand vertices')
+        for _ in range(0 if rigid else count + (selector == 0xfff8)):
             rows = {}
             while True:
                 point = struct.unpack_from('<3f',data,coords)
@@ -96,7 +105,10 @@ def read_strands(model, cat, ordinals, selector, object_id, parent):
             contacts += 28
         params = struct.unpack_from('<15f',data,p+4)
         fixed = nodes.pop(0) if selector == 0xfff8 else {}
-        result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes,fixed))
+        objects = struct.unpack_from(f'<{count}H',data,resource+2) if rigid else ()
+        if rigid:
+            nodes = [{} for _ in objects]
+        result.append(Strand(bone,*params[:4],params[4:7],params[8:11],params[12],params[13],nodes,shapes,fixed,rigid_objects=objects))
     return result
 
 
@@ -190,9 +202,23 @@ class Chain:
 
 
 def local_frames(strand, directions, inverse):
-    dirs = [transform(inverse,d,False) for d in directions]
-    origin = strand.root
-    for i,d in enumerate(dirs):
+    origin = strand.draw_root
+    if strand.rigid_objects:
+        from doax_rigid import bone_vector, xbox_length
+        inverse = tuple(map(f32, inverse))
+        to_turns, to_radians = f32(65536/math.tau), f32(math.tau/65536)
+        for direction in directions:
+            x, y, z = bone_vector(inverse, direction)
+            angle_x = 32768 - int(math.atan2(z, y) * -to_turns)
+            angle_z = int(math.atan2(x, xbox_length((y, z))) * to_turns)
+            matrix = rotate(identity(), 0, f32(angle_x*to_radians))
+            matrix = rotate(matrix, 2, f32(angle_z*to_radians))
+            matrix[12:15] = origin
+            yield matrix
+            origin = transform(matrix, (0., -strand.length, 0.))
+        return
+    dirs = [transform(inverse, d, False) for d in directions]
+    for i, d in enumerate(dirs):
         origin = add(origin,d)
         tangent = add(d,dirs[i+1]) if i+1<len(dirs) else d
         y = lengthen(tangent,-1.)
@@ -204,7 +230,8 @@ def local_frames(strand, directions, inverse):
 class StrandTimeline:
     """Retain world-space link directions for a single clip; regenerate skin frames on demand."""
     def __init__(self, strands):
-        self.chains = [Chain(s) for s in strands]
+        from doax_rigid import RigidChain
+        self.chains = [RigidChain(s) if s.rigid_objects else Chain(s) for s in strands]
         self.contact_bones = {s.bone for s in strands} | {j for s in strands for j,_,_ in s.contacts}
         self.samples = []
         self.strands = strands
@@ -364,15 +391,15 @@ def tie_attachments(data, objects, parent=0, chains_per_object=4):
         yield oid, slots
 
 
-def attachment_records(data, layout):
+def attachment_records(data, layout, rigid_slots=()):
     count = sum(1+chains for parent, chains in layout.values())
     # Skirted Carnation models register their cloth before the accessory.
-    first = int(struct.unpack_from('<I', data)[0] == 2)
-    records = list(struct.iter_unpack('<2I', data[:8*(first+count)]))
+    first = int(struct.unpack_from('<I', data)[0] in (2, 0xf8))
+    records = list(struct.iter_unpack('<2I', data[:8*(first+count+len(rigid_slots))]))
     attachments = [p for kind, p in records if kind == 0]
-    chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1]
+    chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1 and slot not in rigid_slots]
     if (len(attachments) != len(layout) or len(chains) != count-len(layout)
-            or data[8*(first+count)] != 0xff):
+            or data[8*(first+count+len(rigid_slots))] != 0xff):
         raise ValueError('Unexpected costume attachment directory')
     chains_by_object = {oid: [] for oid in layout}
     for slot in chains:
@@ -390,19 +417,26 @@ def attachment_records(data, layout):
         offset = struct.unpack_from('<3f', data, p+52)
         valid_attachment = (
             bytes(data[p:p+12]) == bytes((0,parent,0,0,0xfd,oid,0,0,0,0,0,0))
-            and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
-            and (offset == (0.,0.,0.) or (not chains_by_object[oid] and all(map(math.isfinite, offset)))))
+            and struct.unpack_from('<3f', data, p+36) == ((.5, .5, .5) if parent == 239 else (1., 1., 1.))
+            and (offset == (0.,0.,0.) or ((not chains_by_object[oid] or parent == 239) and all(map(math.isfinite, offset)))))
         if not valid_attachment:
             raise ValueError('Unexpected costume attachment transform')
         yield oid, chains_by_object[oid], offset
 
 
 class GarmentStrands:
-    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4, compact_skin=False, layout=None):
+    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4, compact_skin=False, layout=None, vertex_update=False, rigid=False):
         self.compact_skin = compact_skin
         self.strands = []
         self.streams = {}
         self.extra_draws = []
+        self.anchor_shapes = None
+        self.anchored_objects = {}
+
+        self.rigid_draws = []
+        if vertex_update:
+            self.add_stream(model, 0, read_strands(model, cat, (0,), 0xfff9, 0, 2))
+            return
         if outfit in (18, 19, 20):
             self.add_stream(model, 1, spica_strands(model, cat))
             return
@@ -412,14 +446,86 @@ class GarmentStrands:
             if objects is None:
                 objects = (2,) if single else (2, 3)
             layout = dict.fromkeys(objects, (parent, chains_per_object))
-        for oid, slots, offset in attachment_records(data, layout):
+        if struct.unpack_from('<I', data)[0] == 0xf8:
+            from chest import bindings
+            anchor, = struct.unpack_from('<I', data, 4)
+            self.anchor_offset = struct.unpack_from('<3f', data, anchor+20)
+            resource, copies = (struct.unpack_from('<I', data, anchor+i)[0] for i in (76,84))
+            selector, source = struct.unpack_from('<2H', data, resource)
+            (_, start, stride, size), = read_mesh(model, source).streams
+            offset, = struct.unpack_from('<I', data, copies)
+            vertex, flag = divmod(offset,stride)
+            if selector != 0xfff8 or vertex >= size or flag > 1:
+                raise ValueError('Unexpected wardrobe anchor')
+            self.anchor_shapes = bindings(model,cat)[source][start+vertex*stride]
+        rigid_slots = []
+        if rigid:
+            for slot, (kind, pos) in enumerate(struct.iter_unpack('<II', data[:len(data)//8*8])):
+                if kind == 255:
+                    break
+                if kind == 1:
+                    resource, = struct.unpack_from('<I',data,pos+76)
+                    if struct.unpack_from('<H',data,resource)[0] == 0xffd7:
+                        rigid_slots.append(slot)
+        for oid, slots, offset in attachment_records(data, layout, rigid_slots):
             parent, _ = layout[oid]
-            draw = dict(object=oid, bone=parent)
+            draw = dict(object=oid, bone=0 if parent == 239 else parent)
+            if parent == 239:
+                draw['scale'] = .5
             if any(offset):
                 draw['local_offset'] = offset
             self.extra_draws.append(draw)
             if slots:
-                self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, parent))
+                chain_parent = data[struct.unpack_from('<I',data,8*slots[0]+4)[0]+1]
+                strands = read_strands(model, cat, slots, 0xfff8, oid, chain_parent)
+                if chain_parent == 239:
+                    for strand in strands:
+                        strand.bone, strand.anchored_draw = 0, True
+                if chain_parent == 239 or parent == 239:
+                    if self.anchor_shapes is None:
+                        raise ValueError('Missing wardrobe anchor')
+                    self.anchored_objects[oid] = parent == 239
+                self.add_stream(model, oid, strands)
+                if chain_parent == 239 and len(self.streams[oid].vertices) != len(read_mesh(model,oid).positions):
+                    raise ValueError('Partial anchored costume draw')
+
+        for slot in rigid_slots:
+            pos, = struct.unpack_from('<I',data,8*slot+4)
+            resource, = struct.unpack_from('<I',data,pos+76)
+            oid, = struct.unpack_from('<H',data,resource+2)
+            parent = data[pos+1]
+            strand, = read_strands(model,cat,[slot],0xffd7,oid,parent)
+            if parent in (238,239):
+                strand.bone, strand.anchored_draw = 0, True
+            start = sum(len(s.nodes) for s in self.strands)
+            for i, obj in enumerate(strand.rigid_objects):
+                self.rigid_draws.append(dict(object=obj, bone=strand.bone, link=start+i, anchor=parent))
+            self.strands.append(strand)
+
+    def rigid_at(self, links, world, weight):
+        anchor = self.anchor_at(weight) if self.anchor_shapes else None
+        result = []
+        for draw in self.rigid_draws:
+            local = links[draw['link']]
+            if draw['anchor'] in (238,239):
+                shift = self.anchor_offset if draw['anchor'] == 239 else (.002,-.005,-.002)
+                local = list(local)
+                local[12:15] = add(local[12:15],add(anchor,shift))
+            result.append(multiply(local,world[draw['bone']]))
+        return result
+
+    def anchor_at(self, weight):
+        from chest import posed_positions
+        point, = posed_positions([self.anchor_shapes[0]], [(0, self.anchor_shapes)], weight)
+        return point
+
+    def draws_at(self, tick, weight):
+        if not self.anchored_objects:
+            return self.extra_draws
+        point = add(self.anchor_at(weight), self.anchor_offset)
+        return [dict(draw,local_offset=scale(point, SEED_SCALE) if tick == 0 else point)
+                if draw['object'] in self.anchored_objects and (tick or not self.anchored_objects[draw['object']])
+                else draw for draw in self.extra_draws]
 
     def add_stream(self, model, oid, strands):
         obj, = struct.unpack_from('<I', model, 40+4*oid)
@@ -431,7 +537,7 @@ class GarmentStrands:
             # The native vertex writer processes CAT records in directory order.
             # A later strand can own a destination also present in an earlier ring.
             for v, point in strand.fixed.items():
-                vertices[v] = None, add(strand.root, point)
+                vertices[v] = None, add(strand.draw_root, point)
             for rows in strand.nodes:
                 for v, point in rows.items():
                     vertices[v] = node, point
@@ -510,6 +616,18 @@ MIXED_TIE_LAYOUT = {2: (0, 4), 3: (0, 4), 4: (2, 5), 5: (2, 5)}
 
 
 def verified_tie_layout(outfit, wearer):
+    if 125 <= outfit <= 129:
+        return {2:(0,3), 3:(0,3), 4:(2,5), 5:(2,5)}
+    if 81 <= outfit <= 83:
+        return {2:(0,3), 3:(2,3), 4:(2,3)}
+    if 134 <= outfit <= 137:
+        return {3:(0,5)}
+    if 167 <= outfit <= 169:
+        return {2:(239,5)}
+    if wearer == 'ayane' and outfit == 173:
+        return {3:(0,5), 4:(0,4)}
+    if wearer == 'hitomi' and outfit == 204:
+        return dict.fromkeys((2,3,4),(0,5))
     if outfit in MIXED_TIE_OUTFITS:
         return MIXED_TIE_LAYOUT
     if 33 <= outfit <= 38:
@@ -519,6 +637,8 @@ def verified_tie_layout(outfit, wearer):
         return {first: (0, 4), first+1: (2, 5), first+2: (2, 5)}
     if 63 <= outfit <= 68:
         return {3 if wearer == 'tina' else 2: (0, 3)}
+    if wearer == 'tina' and outfit == 17:
+        return {2:(0,4),3:(2,5)}
     if wearer == 'hitomi' and outfit in (218, 245):
         return {4 if outfit == 218 else 3: (0, 3)}
     if wearer == 'kasumi' and outfit == 48:
@@ -526,7 +646,16 @@ def verified_tie_layout(outfit, wearer):
     return None
 
 
+RACCOON_OUTFITS = {'ayane':193, 'tina':39, 'helena':115, 'lisa':291, 'christie':328}
+
+
 def garment_strands(model, cat, outfit, wearer):
+    if RACCOON_OUTFITS.get(wearer) == outfit:
+        return GarmentStrands(model,cat,outfit,vertex_update=True)
+
+    if outfit in (75,76,283) or (wearer == 'tina' and outfit == 10):
+        return GarmentStrands(model,cat,outfit,layout={2:(0,4)} if outfit == 10 else {},
+                             compact_skin=True,rigid=True)
     if outfit in (18, 19, 20):
         return GarmentStrands(model, cat, outfit)
     layout = verified_tie_layout(outfit, wearer)

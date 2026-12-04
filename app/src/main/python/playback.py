@@ -205,29 +205,33 @@ class Playback:
         strands = self.strand_frames(tick, world) if self.strands else []
         result = []
         cloth = self.cloth_points(tick, world) if self.cloth else None
-        attachments = {0: world[0]}
+        attachments = {None: world[0]}
         if self.costume:
-            for bone in {draw['bone'] for draw in self.costume.extra_draws}:
-                matrix = world[bone]
-                if tick == 0:
-                    matrix = [v*SEED_SCALE if i < 12 else v for i,v in enumerate(matrix)]
-                attachments[bone] = matrix
+            for draw in self.costume.draws_at(tick, self.chest_weight(slot,tick)):
+                parent = world[draw['bone']]
+                matrix = list(parent)
+                if 'local_offset' in draw:
+                    matrix[12:15] = transform(parent, draw['local_offset'])
+                scale = draw.get('scale',1.) * (SEED_SCALE if tick == 0 else 1.)
+                if scale != 1.:
+                    matrix[:12] = [v*scale for v in matrix[:12]]
+                attachments[draw['object']] = matrix
+        rigid = self.costume.rigid_at(strands[self.hair_nodes:],world,self.chest_weight(slot,tick)) if self.costume else []
         for kind, index, arg in self.recipes:
             if kind == 'palette':
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
+            elif kind == 'rigid_link':
+                matrix = rigid[index]
             elif kind == 'attachment':
                 matrix = attachments[index]
-                if arg:
-                    matrix = list(matrix)
-                    matrix[12:15] = transform(world[index], arg)
             elif kind == 'cloth':
                 parent = world[self.cloth.parent]
                 matrix = list(parent)
                 matrix[12:15] = transform(parent, cloth[index])
-            elif kind == 'costume':
+            elif kind in ('costume','costume_bone'):
                 # The native draw writes XYZ only. Normals follow the attachment.
                 bone, point = arg
-                attachment = attachments[bone]
+                attachment = world[bone] if kind == 'costume_bone' else attachments[bone]
                 matrix = list(attachment)
                 matrix[12:15] = transform(attachment, transform(strands[self.hair_nodes+index], point))
             elif kind == 'strand':
@@ -254,7 +258,12 @@ class Playback:
         mesh = mf.read_mesh(model, oid)
         attachment = self.costume and model is self.assets[2] and draw in self.costume.extra_draws
         if 'bone' in draw:
-            rigid = self.recipe(('attachment' if attachment else 'palette', draw['bone'], draw.get('local_offset', ())))
+            if 'link' in draw:
+                rigid = self.recipe(('rigid_link', self.costume.rigid_draws.index(draw), None))
+            elif attachment:
+                rigid = self.recipe(('attachment', oid, ()))
+            else:
+                rigid = self.recipe(('palette', draw['bone'], ()))
             ids = [(rigid,0,0,0)]*len(mesh.positions)
             weights = [(1.,0.,0.,0.)]*len(ids)
         else:
@@ -282,7 +291,8 @@ class Playback:
             stream = self.costume.streams[oid]
             start = next(i for i, address, _, _ in mesh.streams if address == stream.buffer)
             weights = list(weights)
-            bone = draw['bone'] if attachment else 0
+            bone = oid if attachment else draw.get('bone', self.costume.strands[0].bone)
+            recipe = 'costume' if attachment else 'costume_bone'
             if self.costume.compact_skin:
                 span = max(abs(v) for node, point in stream.vertices.values() if node is not None for v in point)
                 corners = translation_corners(span)
@@ -291,14 +301,15 @@ class Playback:
                 if node is None:
                     pos[i] = point
                     continue
-                if not attachment and (weights[i] != (0.,0.,0.,1.) or ops[3] != (0, [])):
+                if not attachment and 'bone' not in draw and any(
+                        op != (bone, []) for op, w in zip(ops, weights[i]) if w):
                     raise ValueError('Unexpected costume vertex palette')
                 pos[i] = (0.,0.,0.)
                 if self.costume.compact_skin:
-                    ids[i] = tuple(self.recipe(('costume',node,(bone,corner))) for corner in corners)
+                    ids[i] = tuple(self.recipe((recipe,node,(bone,corner))) for corner in corners)
                     weights[i] = translation_weights(point, span)
                 else:
-                    ids[i] = (self.recipe(('costume',node,(bone,point))),0,0,0)
+                    ids[i] = (self.recipe((recipe,node,(bone,point))),0,0,0)
                     weights[i] = (1.,0.,0.,0.)
         if self.cloth and model is self.assets[2] and oid == self.cloth.obj:
             weights = list(weights)
@@ -321,7 +332,7 @@ class Playback:
         if skipped:
             raise ValueError('Unsupported costume draw')
         if self.costume:
-            suit_draws.extend(self.costume.extra_draws)
+            suit_draws.extend(self.costume.extra_draws + self.costume.rigid_draws)
         inserts = {}
         for oid,a,b,data,replacements in joint_meshes(cat):
             self.joints[oid] = (a,b,data)
@@ -425,7 +436,11 @@ class Playback:
                 body = self.hair.bake(body, links[:self.hair_nodes])
             if self.costume:
                 suit = self.costume.bake(suit, links[self.hair_nodes:])
+        draws = self.costume.draws_at(tick, weight) if self.costume else []
+        if self.costume and self.costume.rigid_draws:
+            matrices = self.costume.rigid_at(links[self.hair_nodes:],world,weight)
+            draws = [*draws, *(dict(draw, matrix=m) for draw,m in zip(self.costume.rigid_draws,matrices))]
         Path(filename).write_bytes(convert(self.exe, dict(self.char,slot=slot,tick=tick), body,cat,suit,suit_cat,motion,
                                            chest_bindings=self.bindings, chest_weight=weight,
                                            eyelids=self.eyelids, blink=blink,
-                                           attachments=self.costume.extra_draws if self.costume else ()))
+                                           attachments=draws))

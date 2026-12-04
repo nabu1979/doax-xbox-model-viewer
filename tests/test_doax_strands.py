@@ -122,3 +122,18 @@ class StrandSkinTest(unittest.TestCase):
             for _, indices in part.subsets:
                 for v in indices:
                     self.assertEqual(tuple(bones[i] for i in local[v]), ids[v])
+
+    def test_chest_anchor_preserves_physics_root(self):
+        from secondary import Strand
+        strand = Strand(0, .1, .01, .2, .4, (.1, .2, .3), (0., 0., 0.), 1., 0.,
+                        [], [], {}, anchored_draw=True)
+        self.assertEqual(strand.draw_root, (0., 0., 0.))
+        self.assertEqual(strand.root, (.1, .2, .3))
+
+    def test_rounded_sphere_contact_before_angle_quantization(self):
+        from doax_rigid import contact
+        p = (-0.10934853553771973, -0.029517948627471924, -0.07666657865047455)
+        args = (0., .07999999821186066, .007999999448657036, .18299999833106995)
+        value, hit = contact(p, 4, args)
+        self.assertTrue(hit)
+        self.assertEqual(value, (-.113434799015522, -.033610545098781586, -.07983049750328064))
