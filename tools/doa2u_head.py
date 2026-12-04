@@ -253,10 +253,11 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     if not 0 <= tick < clip.count:
         raise ValueError(f"Frame must be in 0..{clip.count-1}")
     prepared = prepare(exe, select)
-    worlds = pose_matrices(prepared, clip.sample(tick), split_wrists=uses_split_wrists(companion), body_objects=body_objects)
+    actor = KasumiHair(model, companion, ultimate=True, body_objects=body_objects) if hair else None
+    wrist_strand = bool(actor and actor.wrist_strand)
+    worlds = pose_matrices(prepared, clip.sample(tick), split_wrists=uses_split_wrists(companion), wrist_strand=wrist_strand)
     positions, normals = {}, {}
     hair_object = None
-    actor = KasumiHair(model, companion, ultimate=True, body_objects=body_objects) if hair else None
     cloth_meshes = Disc2Skirt.for_actor(model, companion, stem) if skirt else {}
     anchors = Disc2ClothAnchors(cloth_meshes, chest, model, companion)
     collapsed_objects = set()
@@ -265,7 +266,7 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
         count = max([actor.world_count if actor else 0] + [cloth.world_count for cloth in cloths])
         for frame in range(tick):
             sample = clip.sample(frame)
-            partial = hair_worlds(prepared, sample, count, body_objects=body_objects)
+            partial = hair_worlds(prepared, sample, count, wrist_strand=wrist_strand)
             if actor:
                 actor.update_anchors(chest, clip, frame)
                 actor.step(partial, emit_vertices=False)

@@ -233,8 +233,8 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             if selected not in body_objects:
                 continue
         anchor_offset, = struct.unpack_from('<I', data, p+68)
-        # With no vertex anchor, both source object selectors use the CAT root.
-        fixed_root = source in (0, 1) and not anchor_offset
+        # The source OBJ is dereferenced only when the anchor byte offset is nonzero.
+        fixed_root = not anchor_offset
         anchor = None
         if anchor_offset and ultimate and parent != 1:
             if source >= struct.unpack_from('<I', model, 24)[0] or anchor_offset % 32:
@@ -273,10 +273,10 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
             publishes_frame = not ultimate and selector == 0xfffd
-            rigid_draw = (selector < 0x1000 or publishes_frame) and fixed_root and not (positions or destinations or sibling)
+            rigid_draw = (selector < 0x1000 or publishes_frame) and fixed_root and not sibling
+            if not ultimate:
+                rigid_draw = rigid_draw and not (positions or destinations)
             if rigid_draw:
-                if ultimate and source != 0:
-                    raise ValueError('Unsupported rigid chain binding')
                 rigid_objects = struct.unpack_from(f'<{count}H', data, resource + 2*publishes_frame)
                 for obj in dict.fromkeys(rigid_objects):
                     if obj >= struct.unpack_from('<I', model, 24)[0]:
@@ -491,6 +491,17 @@ def disc3_rigid_matrices(parent, inverse, strand, links):
         position = xyz(matrix, (0., -strand.length, 0.), True)
 
 
+class StrandSurfaces:
+    """Normal tables from multiple CAT strands writing the same mesh in order."""
+    def __init__(self, tables):
+        self.tables = tables
+        self.rest = {v: point for table in tables for v, point in table.rest.items()}
+        self.destinations = {v for table in tables for v in table.destinations}
+
+    def normals(self, positions):
+        return {v: normal for table in self.tables for v, normal in table.normals(positions).items()}
+
+
 class KasumiHair:
     """One independent history per actor and clip; the first step initializes all chains."""
     def __init__(self, model, cat, *, ultimate, body_objects=()):
@@ -498,6 +509,7 @@ class KasumiHair:
         self.strands = list(read_head_strands(model, cat, ultimate, body_objects))
         if not self.strands:
             raise ValueError('Missing head chain')
+        self.wrist_strand = any(s.parent in (4, 10) for s in self.strands)
         self.head = next((s.head for s in self.strands if s.parent == 1 and not s.separate_draw), self.strands[0].head)
         if any(s.head != self.head for s in self.strands if s.parent == 1 and not s.separate_draw):
             raise ValueError('Inconsistent primary hair target')
@@ -522,7 +534,12 @@ class KasumiHair:
         self.extended = {k: CONTACT_FRAMES[k] for k in contact_bones if k >= 128}
         parents = {parent for parent, _ in self.extended.values()}
         self.world_count = 1 + max({s.parent for s in self.strands} | {k for k in contact_bones if k < 128} | parents)
-        self.surfaces = {oid: surface for s in self.strands for oid,surface in s.surfaces.items()}
+        tables = {}
+        for strand in self.strands:
+            for obj, surface in strand.surfaces.items():
+                tables.setdefault(obj, []).append(surface)
+        self.surfaces = {obj: group[0] if len(group) == 1 else StrandSurfaces(group)
+                         for obj, group in tables.items()}
         self.links = [None]*len(self.strands)
         self.attached = [(s, s.root) for s in self.strands if s.anchor_source is not None]
 
@@ -623,7 +640,7 @@ def sample_hair_pose(model, cat, rig, clip, tick, *, ultimate, all_objects=False
         offsets = upper_offsets(False, rig, 17 if actor.world_count > 2 else 2, select)
     for frame in range(tick+1):
         pose = clip.sample(frame)
-        worlds = hair_worlds(prepared, pose, actor.world_count, body_objects=body_objects) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
+        worlds = hair_worlds(prepared, pose, actor.world_count, wrist_strand=actor.wrist_strand) if ultimate else doa3_hair_worlds(rig, offsets, pose, actor.world_count)
         positions = actor.step(worlds, emit_vertices=frame == tick)
     reflected = {oid: {vertex: (x, y, -z) for vertex, (x,y,z) in rows.items()}
                  for oid, rows in positions.items() if all_objects or oid == actor.head}

@@ -245,7 +245,7 @@ def wrist_blend(first, second, weight):
     return result
 
 
-def pose_matrices(prepared, pose, *, split_wrists=True, body_objects=()):
+def pose_matrices(prepared, pose, *, split_wrists=True, body_objects=(), wrist_strand=False):
     offsets, limbs = prepared
     bones = [identity() for _ in range(32)]
     bones[2], bones[0], bones[1] = torso(pose,offsets)
@@ -260,7 +260,7 @@ def pose_matrices(prepared, pose, *, split_wrists=True, body_objects=()):
     # The CAT uses both wrist frames. Preserve the initial alignment at the
     # hand before the game interpolates the forearm and the secondary frame.
     product, align, interpolate = multiply, swing, blend
-    if any(isinstance(binding, tuple) and binding[0] in (4, 10) for binding in body_objects):
+    if wrist_strand or any(isinstance(binding, tuple) and binding[0] in (4, 10) for binding in body_objects):
         product, align, interpolate = wrist_product, wrist_swing, wrist_blend
     for forearm,hand,inner,wrist in ((4,5,24,28),(10,11,25,29)):
         aligned = product(bones[hand], align(bones[hand], bones[forearm]))
@@ -272,7 +272,7 @@ def pose_matrices(prepared, pose, *, split_wrists=True, body_objects=()):
     return bones
 
 
-def hair_worlds(prepared, pose, world_count, *, body_objects=()):
+def hair_worlds(prepared, pose, world_count, *, body_objects=(), wrist_strand=False):
     if world_count <= 2:
         return torso(pose, prepared[0])[1:]
-    return pose_matrices(prepared, pose, body_objects=body_objects)[:world_count]
+    return pose_matrices(prepared, pose, body_objects=body_objects, wrist_strand=wrist_strand)[:world_count]

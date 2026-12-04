@@ -183,8 +183,8 @@ class Replay:
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
             publishes_frame = not self.ultimate and selector == 0xfffd
-            rigid = ((selector < 0x1000 or publishes_frame) and not (points or copies or sibling)
-                     and data[src+2] in (0, 1))
+            rigid = ((selector < 0x1000 or publishes_frame) and not (anchor or sibling)
+                     and (self.ultimate or not (points or copies)))
             if rigid:
                 if publishes_frame:
                     self.write(0xa49264, 0x1960000)
@@ -462,7 +462,7 @@ def check_costume_motion(iso, character, costume, motion, last=None):
     worst = [0., 0., 0.]
     for tick in range(last+1):
         pose = clip.sample(tick)
-        worlds = (pose_matrices(prepared, pose, body_objects=session.body_strands) if ultimate else
+        worlds = (pose_matrices(prepared, pose, wrist_strand=actor.wrist_strand) if ultimate else
                   doa3_hair_worlds(session.rig, offsets, pose, max(17, actor.world_count)))
         original = native.frame(tick, worlds)
         vertex, state = compare_frame(native, actor, original, actor.step(worlds))

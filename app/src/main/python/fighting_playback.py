@@ -72,6 +72,7 @@ class FightingSkin:
             self.cloth_anchors = Disc2ClothAnchors(self.cloths, session.chest, session.model, session.cat)
             self.prepared = prepare(rig, session.select)
             self.split_wrists = uses_split_wrists(session.cat)
+            self.wrist_strand = bool(self.hair and self.hair.wrist_strand)
             self.offsets = self.prepared[0]
         else:
             self.cloths = Disc3Skirt.for_actor(session.model, session.cat, session.stem)
@@ -265,7 +266,7 @@ class FightingSkin:
         if tick not in self.frames:
             pose = clip.sample(tick)
             worlds = (ultimate_pose(self.prepared, pose, split_wrists=self.split_wrists,
-                                    body_objects=self.session.body_strands) if self.session.ultimate
+                                    wrist_strand=self.wrist_strand) if self.session.ultimate
                       else doa3_pose(self.session.rig, self.offsets, pose, wrists=self.split_wrists))
             points = {}
             if self.hair or self.cloths:
@@ -279,7 +280,7 @@ class FightingSkin:
                                   [cloth.world_count for cloth in self.cloths.values()])
                 for i in range(self.secondary_tick+1, tick):
                     motion = clip.sample(i)
-                    partial = (hair_worlds(self.prepared, motion, world_count, body_objects=self.session.body_strands) if self.session.ultimate
+                    partial = (hair_worlds(self.prepared, motion, world_count, wrist_strand=self.wrist_strand) if self.session.ultimate
                                else doa3_hair_worlds(self.session.rig, self.offsets, motion, world_count))
                     if self.hair:
                         if self.session.ultimate:
