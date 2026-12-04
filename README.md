@@ -15,7 +15,11 @@
 
 DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの全91本が動きます。リサには該当するレコードがありません。ヒトミ・あやね・かすみは長い毛束を含む頭部を2つのスキンに分けて表示します。[人物別の毛束と検証範囲](docs/research/2026-12-04-0845-physics.md#0420配布後のdoax頭部)
 
-開発ブランチでは、着用者と水着の組み合わせ1,335通りで衣装パーツが独立して揺れます。Gerbera系11着は全8人で腰布が脚の動きに反応し、スカート付きCarnation系3着では裾と上半身の飾りが同時に動きます。停止GLBにも選択したフレームの形が入ります。[腰布の検証](docs/research/2026-12-04-0845-physics.md#gerbera系の腰布)・[同時に動く衣装と残件](docs/research/2026-12-04-0845-physics.md#carnation系のスカートと飾り)
+**[0.4.22-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1JGEpd3cVXOuDTZKsvliqDe_piqFUCIJ5/view?usp=drivesdk)**
+
+DOAXでは独立した衣装の揺れが設定された着用者と水着の全1,488通りに対応します。DOA2Uのかすみ8衣装とあやね11の布を収録し、影をオンにしても再生・保存できます。前版と同じ署名のversionCode 28です。[衣装の検証記録](docs/research/2026-12-03-fighting-wardrobes.md#doa2uのかすみあやねの布9モデル)・[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/20ee58b0fcf0a44ef9195214c85a2077bb0c6040)
+
+APKのSHA-256は `198ad13c24d617b8c2a332e150d5eaeeed2d515f0dfe24184c6ba4bdeec18dae` です。
 
 **[0.4.21-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/1gbmaLS_5RcXeDqGmbrEh-Uw9rcS71vLT/view?usp=drivesdk)**
 
