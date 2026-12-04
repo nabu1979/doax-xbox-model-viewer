@@ -9,7 +9,7 @@ from fighting_costumes import catalog_from_iso
 from disc import Disc
 from fighting_hair import KasumiHair, sample_hair
 from doa2u_pose import pose_matrices, prepare, hair_worlds
-from doa2u_skirt import Disc2Skirt
+from doa2u_skirt import Disc2ClothAnchors, Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
 from doa3_object import accessory_records, add_object
@@ -256,7 +256,9 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
     positions, normals = {}, {}
     hair_object = None
     actor = KasumiHair(model, companion, ultimate=True, body_objects=body_objects) if hair else None
-    cloths = Disc2Skirt.for_actor(model, companion, stem).values() if skirt else ()
+    cloth_meshes = Disc2Skirt.for_actor(model, companion, stem) if skirt else {}
+    anchors = Disc2ClothAnchors(cloth_meshes, chest, model, companion)
+    cloths = cloth_meshes.values()
     if actor or cloths:
         count = max([actor.world_count if actor else 0] + [cloth.world_count for cloth in cloths])
         for frame in range(tick):
@@ -265,8 +267,10 @@ def posed_body_glb(model, companion, exe, clip, tick, *, hair, stem="kas00", sel
             if actor:
                 actor.update_anchors(chest, clip, frame)
                 actor.step(partial, emit_vertices=False)
+            anchors.update(clip, frame)
             for cloth in cloths:
                 cloth.step(partial)
+    anchors.update(clip, tick)
     for cloth in cloths:
         cloth.step(worlds)
         model = cloth.bake(model, worlds)

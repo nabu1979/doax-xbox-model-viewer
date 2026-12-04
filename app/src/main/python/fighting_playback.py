@@ -9,7 +9,7 @@ from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
 from doa3_skirt import SkirtContact
 from doa3_cloth import Disc3Skirt
-from doa2u_skirt import Disc2Skirt
+from doa2u_skirt import Disc2ClothAnchors, Disc2Skirt
 from doa3_neck import bend_vertices, joint_records, seam_vertices
 from doa3_object import (accessory_records, cull_skirt_backfaces, hair_layer_draws, lined_skirt_mesh,
                          read_object, rigid_draws, uses_wrist_matrices)
@@ -69,6 +69,7 @@ class FightingSkin:
         rig = session.rig
         if session.ultimate:
             self.cloths = Disc2Skirt.for_actor(session.model, session.cat, session.stem)
+            self.cloth_anchors = Disc2ClothAnchors(self.cloths, session.chest, session.model, session.cat)
             self.prepared = prepare(rig, session.select)
             self.split_wrists = uses_split_wrists(session.cat)
             self.offsets = self.prepared[0]
@@ -284,12 +285,16 @@ class FightingSkin:
                         if self.session.ultimate:
                             self.hair.update_anchors(self.session.chest, clip, i)
                         self.hair.step(partial, emit_vertices=False)
+                    if self.session.ultimate:
+                        self.cloth_anchors.update(clip, i)
                     for cloth in self.cloths.values():
                         cloth.step(partial)
                 if self.hair:
                     if self.session.ultimate:
                         self.hair.update_anchors(self.session.chest, clip, tick)
                     points = self.hair.step(worlds)
+                if self.session.ultimate:
+                    self.cloth_anchors.update(clip, tick)
                 for cloth in self.cloths.values():
                     cloth.step(worlds)
                 self.secondary_slot, self.secondary_tick = slot, tick

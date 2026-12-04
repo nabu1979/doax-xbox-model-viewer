@@ -11,6 +11,8 @@
 
 タッグ単体は相方名で検索できます。「相方と同時開始する単体のみ」を選ぶと、原作で同時に始まる本人と相方のモーション番号を確認できます。連結は人物の行動データで順序と開始フレームが分かるものを選べます。「切替先の先頭まで」と表示する項目は、行動の終わりに次のモーションを選んだ瞬間までを再生します。どちらも表示中のフレームをテクスチャ付きの静止GLBに保存できます。[モーションの対応範囲とAndroidでの確認](docs/research/2026-12-03-fighting-shared-motions.md)
 
+開発ブランチでは、胸の揺れをDOAXの8人、DOA2Uで専用形状を持つ全187モデル、DOA3で専用形状を持つ全46モデルに反映しています。DOA2Uの最後の25モデルと、レイファンの胸に追従する布の固定点は0.4.20配布後の追加です。[衣装別の検証結果](docs/research/2026-12-04-fighting-chest.md)
+
 **[0.4.20-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/1YFFRBLzB8jUZjs5y60Ah7_-PrhESHU5s/view?usp=drivesdk)**
 
 DOA3のレイファン衣装03とティナ衣装03に胸の揺れを追加しました。日本版3.1で専用の形状データがある全46モデルに対応しています。2着の再生・逆シーク・テクスチャ付き停止GLBを原作と照合しました。[検証結果](docs/research/2026-12-04-fighting-chest.md)・[ビルドしたコミット](https://github.com/nabu1979/doax-xbox-model-viewer/commit/2602b121759c4f5e0e33fc5b0af80f6caf54ac90)

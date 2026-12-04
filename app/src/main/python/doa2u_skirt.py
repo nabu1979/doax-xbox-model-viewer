@@ -147,6 +147,42 @@ class ColumnLimit:
         return (x, dy, z), end_height
 
 
+class Disc2ClothAnchors:
+    """Cloth columns that read the torso buffer before this frame's APV write."""
+
+    def __init__(self, cloths, chest, model, cat):
+        self.chest = chest
+        self.columns = []
+        if not chest or chest.obj not in cloths:
+            return
+        cloth = cloths[chest.obj]
+        start, end = struct.unpack_from('<2I', cat, 8)
+        section = memoryview(cat)[start:end]
+        for piece in getattr(cloth, 'pieces', (cloth,)):
+            if not piece.flags & 8:
+                continue
+            table, = struct.unpack_from('<I', section, piece.record_offset + 0x50)
+            offsets = struct.unpack_from(f'<{len(piece.roots)}I', section, table)
+            for column, offset in enumerate(offsets):
+                if offset == 0xffffffff:
+                    continue  # This column uses the CAT root.
+                vertex, remainder = divmod(offset, 32)
+                if remainder:
+                    raise ValueError('Unaligned Disc 2 cloth anchor')
+                forms = chest.shapes.get(vertex)
+                if forms is not None:
+                    rest = struct.unpack_from('<3f', model, piece.stream + offset)
+                    self.columns.append((piece.particle_roots, column, rest, forms))
+
+    def update(self, clip, frame):
+        if not self.columns:
+            return
+        # Reset reads XPR. Later steps see the previous APV, including after a seek.
+        weight = self.chest.weight(clip, frame - 1) if frame else None
+        for roots, column, rest, forms in self.columns:
+            roots[column] = rest if weight is None else self.chest.position(forms, weight)
+
+
 class Disc2Skirt(PelvisCloth):
     ultimate = True
     vertex_header = 32
@@ -298,6 +334,7 @@ class Disc2Skirt(PelvisCloth):
 
     def __init__(self, model, section, pos):
         super().__init__(model, section, pos)
+        self.particle_roots = self.roots.copy()
         offset, = struct.unpack_from('<I', section, pos+0x54)
         self.limit_columns = None
         if offset:
@@ -333,7 +370,7 @@ class Disc2Skirt(PelvisCloth):
             poses[slot] = m
             inverse[slot] = contact_inverse(m)
 
-        root = [bone_transform(worlds[self.parent], p, True, True) for p in self.roots]
+        root = [bone_transform(worlds[self.parent], p, True, True) for p in self.particle_roots]
         bias = [bone_transform(worlds[self.parent], p, False, True) for p in self.bias]
         heights = None
         if self.limit_columns and not self.initial:

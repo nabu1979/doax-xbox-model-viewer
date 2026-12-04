@@ -276,6 +276,31 @@ class KasumiAssemblyTest(unittest.TestCase):
         self.assertEqual(surface.normals({})[9], (0., 0., 0.))
         self.assertEqual(surface.normals({}, ((0.,0.,0.), (0.,0.,0.), (0.,1.,0.)))[9], (0., 0., 1.))
 
+    def test_disc2_cloth_reads_previous_chest_frame_and_resets_to_mesh(self):
+        from types import SimpleNamespace
+        from doa2u_chest import Disc2Chest
+        from doa2u_skirt import Disc2ClothAnchors
+
+        cat = bytearray(128)
+        struct.pack_into('<2I', cat, 8, 16, len(cat))
+        struct.pack_into('<I', cat, 16 + 0x50, 96)
+        struct.pack_into('<3I', cat, 16 + 96, 32, 0xffffffff, 0)
+        model = bytearray(80)
+        rest = (1., 2., 3.)
+        struct.pack_into('<3f', model, 16 + 32, *rest)
+        roots = [(0., 0., 0.)] * 3
+        piece = SimpleNamespace(flags=8, roots=roots.copy(), particle_roots=roots,
+                                stream=16, record_offset=0)
+        chest = Disc2Chest.__new__(Disc2Chest)
+        chest.obj = 2
+        chest.shapes = {1: ((0., 0., 0.), (1., 0., 0.), (-1., 0., 0.))}
+        chest.weight = lambda clip, tick: clip[tick]
+        anchors = Disc2ClothAnchors({2: piece}, chest, model, cat)
+        clip = (.75, -.5)
+        for frame, expected in ((0, rest), (1, (.75, 0., 0.)), (2, (-.5, 0., 0.)), (0, rest)):
+            anchors.update(clip, frame)
+            self.assertEqual(roots, [expected, (0., 0., 0.), (0., 0., 0.)])
+
     def test_disc3_cloth_normal_reads_chest_after_lnk_before_cloth_positions(self):
         from types import SimpleNamespace
         from doa3_chest import Disc3Chest
