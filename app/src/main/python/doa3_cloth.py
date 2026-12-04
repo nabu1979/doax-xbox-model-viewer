@@ -11,8 +11,8 @@ from model_skeleton import f32
 
 class Disc3Binding(SkirtBinding):
     @classmethod
-    def read(cls, section, pos, count):
-        binding = super().read(section, pos, count)
+    def read(cls, section, pos, count, stride=32):
+        binding = super().read(section, pos, count, stride)
         binding.turn_columns = None
         if section[pos+1] == 2 and binding.offset_draw and struct.unpack_from('<I', section, pos+0x54)[0]:
             start, = struct.unpack_from('<I', section, pos+0x40)
@@ -361,10 +361,12 @@ class Disc3Skirt(PelvisCloth):
         x, lateral = f32(math.cos(theta)*radial), f32(math.sin(theta)*radial)
         return (x, lateral, -vertical) if self.radial_axis == 1 else (x, -vertical, lateral)
 
-    def __init__(self, model, section, pos):
+    projections = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
+
+    def __init__(self, model, section, pos, *, object_mask=255, stride=32):
         # CAT axis 2 spreads the cloth in XY and applies its axial bias along Z.
         self.radial_axis = 1 if section[pos+1] == 2 else 2
-        super().__init__(model, section, pos)
+        super().__init__(model, section, pos, object_mask=object_mask, stride=stride)
         self.column_limit = None
         offset, = struct.unpack_from('<I', section, pos+0x54)
         if offset and self.radial_axis == 1:
@@ -374,8 +376,7 @@ class Disc3Skirt(PelvisCloth):
             self.column_limit = Disc3ColumnLimit(section, offset, self.roots, angles)
             self.world_count = max(15, self.world_count)
         self.has_contact_table = bool(struct.unpack_from('<I', section, pos+0x48)[0])
-        project = {2: project_capsule, 3: project_sphere, 4: project_ellipsoid, 7: project_tapered_capsule}
-        self.volumes = [(bone, project[kind], args) for bone, kind, args in self.contacts]
+        self.volumes = [(bone, self.projections[kind], args) for bone, kind, args in self.contacts]
 
     def advance_particle(self, level, i, root, bias, updated):
         # Keep the original x87 stores. Reordering these float conversions can

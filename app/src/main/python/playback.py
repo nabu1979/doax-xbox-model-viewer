@@ -7,6 +7,7 @@ from pathlib import Path
 import model_format as mf
 from blink import eye_scripts
 from chest import ChestTimeline, bindings, eyelid_bindings, posed_positions, vertex_shapes
+from doax_cloth import BeachCloth, CLOTH_OUTFITS
 from exporter import Document, add_materials, convert, draw_palette, emit_mesh, pack, read_character
 from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
@@ -144,6 +145,11 @@ class Playback:
             strands = read_strands(body, cat, HEAD_HAIR_SLOTS[key], 0xfffe, 2, 1)
             self.hair = HeadHair(body, strands, compact=True)
         self.costume = garment_strands(suit, suit_cat, self.char["outfit_id"], key)
+        self.cloth = BeachCloth(suit, suit_cat) if self.char["outfit_id"] in CLOTH_OUTFITS else None
+        if self.cloth:
+            binding = self.bindings[1].get(self.cloth.obj, {})
+            for vertex in self.cloth.vertex_particles:
+                binding.pop(self.cloth.stream + self.cloth.stride*vertex, None)
         self.hair_nodes = sum(len(s.nodes) for s in self.hair.strands) if self.hair else 0
         self.strands = (self.hair.strands if self.hair else []) + (self.costume.strands if self.costume else [])
         if self.costume:
@@ -170,6 +176,8 @@ class Playback:
         if slot != self.clip_slot:
             self.clip = parse_clip(self.assets[-1], slot)
             self.clip_slot = slot
+            if self.cloth:
+                self.cloth.reset()
             self.timeline = ChestTimeline(self.rig, self.prepared, self.clip)
             if self.strands:
                 self.strand_timeline = StrandTimeline(self.strands)
@@ -186,6 +194,9 @@ class Playback:
             self.hair.clear_body(links[:self.hair_nodes], world)
         return links
 
+    def cloth_points(self, tick, world):
+        return self.cloth.at(tick, lambda frame: self.rig.evaluate(self.prepared, self.clip, frame), world)
+
     def evaluate(self, slot, tick):
         self.select_clip(slot)
         world = self.rig.evaluate(self.prepared, self.clip, tick)
@@ -193,6 +204,7 @@ class Playback:
         axes = {}
         strands = self.strand_frames(tick, world) if self.strands else []
         result = []
+        cloth = self.cloth_points(tick, world) if self.cloth else None
         attachments = {0: world[0]}
         if self.costume:
             for bone in {draw['bone'] for draw in self.costume.extra_draws}:
@@ -208,6 +220,10 @@ class Playback:
                 if arg:
                     matrix = list(matrix)
                     matrix[12:15] = transform(world[index], arg)
+            elif kind == 'cloth':
+                parent = world[self.cloth.parent]
+                matrix = list(parent)
+                matrix[12:15] = transform(parent, cloth[index])
             elif kind == 'costume':
                 # The native draw writes XYZ only. Normals follow the attachment.
                 bone, point = arg
@@ -284,6 +300,18 @@ class Playback:
                 else:
                     ids[i] = (self.recipe(('costume',node,(bone,point))),0,0,0)
                     weights[i] = (1.,0.,0.,0.)
+        if self.cloth and model is self.assets[2] and oid == self.cloth.obj:
+            weights = list(weights)
+            for vertex, particle in self.cloth.vertex_particles.items():
+                if 'bone' in draw:
+                    on_parent = draw['bone'] == self.cloth.parent
+                else:
+                    on_parent = all(op == (self.cloth.parent, []) for op,w in zip(ops,weights[vertex]) if w)
+                if not on_parent:
+                    raise ValueError('Unexpected DOAX cloth vertex palette')
+                pos[vertex] = (0.,0.,0.)
+                ids[vertex] = (self.recipe(('cloth', particle, None)),0,0,0)
+                weights[vertex] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights
 
     def preview(self, slot, tick):
@@ -303,7 +331,8 @@ class Playback:
         points = []
         # Filament has a per-skin joint limit. The actor and garment can share
         # rig nodes while each uses a compact skin of its own.
-        palettes = [{}, {}] if self.costume else None
+        garment_skin_needed = self.costume is not None or self.cloth is not None
+        palettes = [{}, {}] if garment_skin_needed else None
         if self.split_head_skin:
             palettes = [*(palettes or [{}]), {}]
         garment_skin = 1
@@ -321,7 +350,7 @@ class Playback:
                 for i, values in shapes:
                     pos[i] = values[0]
                 skin = 0
-                if self.costume and model is suit:
+                if garment_skin_needed and model is suit:
                     # Continue in a new palette at a draw boundary, retaining the
                     # original material order and every vertex of each attachment.
                     required = {index for row in ids for index in row}
@@ -386,8 +415,11 @@ class Playback:
             raise ValueError('Invalid eyelid closure')
         weight = self.chest_weight(slot, tick)
         body, cat, suit, suit_cat, motion = self.assets
-        if self.strands:
+        if self.strands or self.cloth:
             world = self.rig.evaluate(self.prepared, self.clip, tick)
+        if self.cloth:
+            suit = self.cloth.bake_frame(suit, self.cloth_points(tick, world))
+        if self.strands:
             links = self.strand_frames(tick, world)
             if self.hair:
                 body = self.hair.bake(body, links[:self.hair_nodes])

@@ -30,7 +30,7 @@ class SkirtBinding:
     tangent_offsets: bool
 
     @classmethod
-    def read(cls, section, pos, vertex_count):
+    def read(cls, section, pos, vertex_count, stride=32):
         columns, levels = section[pos+5:pos+7]
         if not columns or not levels:
             raise ValueError('Empty cloth particle grid')
@@ -63,7 +63,7 @@ class SkirtBinding:
                     if entry == 0xffffffff:
                         break
                     dest += 4
-                    vertex, more = divmod(entry, 32)
+                    vertex, more = divmod(entry, stride)
                     if vertex >= vertex_count or more > 1:
                         raise ValueError('Unexpected cloth vertex list')
                     if vertex in targets:
@@ -243,9 +243,10 @@ class PelvisCloth:
             raise ValueError('Expected one pelvis-attached skirt')
         return cls(model, section, records[0])
 
-    def __init__(self, model, section, pos):
+    def __init__(self, model, section, pos, *, object_mask=255, stride=32):
         self.parent = section[pos+2]
         self.obj, columns, levels = section[pos+4:pos+7]
+        self.obj &= object_mask
         self.open_strip = section[pos] == 1
         if self.open_strip:
             pivot = section[pos+7]
@@ -290,7 +291,7 @@ class PelvisCloth:
         header, = struct.unpack_from('<I', model, 40+4*self.obj)
         count, self.stream = struct.unpack_from('<II', model, header+self.vertex_header)
         self.record_offset = pos
-        self.binding = self.binding_type.read(section, pos, count)
+        self.binding = self.binding_type.read(section, pos, count, stride)
         self.particle_normals = (bool(section[pos+3]) and not (self.flags & 0x180) if self.ultimate
                                  else section[pos+1] == 2)
         if normals and self.particle_normals:
