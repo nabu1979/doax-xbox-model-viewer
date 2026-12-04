@@ -28,6 +28,19 @@ def capsule_profile(height, low, high, bottom, top):
 
 def project_contact(kind, args, point, *, ultimate):
     """Project a hair endpoint in bone space. Return the native contact flag too."""
+    if kind == 6 and not ultimate:
+        # DOA3 0x3cce0 confines the endpoint inside the specified capsule.
+        axis = int(args[0])
+        side, up = ((2,1), (0,2), (0,1))[axis]
+        delta = list(point)
+        delta[side] = f32(point[side]-args[1])
+        delta[up] = point[up]-args[2]
+        delta[axis] = f32(point[axis]-max(args[4], min(args[5], point[axis])))
+        size = f32(math.hypot(*delta))
+        if size <= args[3]:
+            return point, False
+        factor = (args[3]-size)/size
+        return tuple(f32(a+b*factor) for a,b in zip(point, delta)), True
     if ultimate and kind == 8:
         # The Disc 2 dispatch table maps this entry to a no-contact return.
         return point, False
@@ -194,7 +207,7 @@ def garment_binding(selector, obj, parent):
     """An in-place vertex update is identified by its parent bone and mesh."""
     if selector == 0xfffe:
         return parent, obj
-    return obj if selector == 0xffff else selector
+    return obj if selector in (0xfffd, 0xffff) else selector
 
 
 def read_head_strands(model, cat, ultimate, body_objects=()):
@@ -203,7 +216,7 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
         raise ValueError('Invalid secondary section')
     data = memoryview(cat)[start:end]
     bones = (*range(17), *CONTACT_FRAMES) if ultimate else (*range(17), 19, 20)
-    shapes_supported = range(6)
+    shapes_supported = range(6 if ultimate else 7)
     for offset in range(0, len(data), 8):
         kind, p = struct.unpack_from('<2I', data, offset)
         if kind == 255:
@@ -233,7 +246,12 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
             if anchor_offset//32 >= vertices or stream+32*vertices > len(model):
                 raise ValueError('Invalid strand anchor vertex')
             anchor = struct.unpack_from('<3f', model, stream+anchor_offset)
-        if not 1 <= count <= 16 or not 0 <= parent < 17 or mode not in (1, 3) or (not fixed_root and anchor is None):
+        # DOA3's mode 0 submits the mesh at its authored rotation. These zero-angle
+        # single-link ornaments use the translated parent matrix on every frame.
+        fixed_draw = (not ultimate and mode == 0 and count == 1 and fixed_root
+                      and struct.unpack_from('<f', data, p+4)[0] == 0.
+                      and struct.unpack_from('<3f', data, p+36) == (0., 0., 0.))
+        if not 1 <= count <= 16 or not 0 <= parent < 17 or (mode not in (1, 3) and not fixed_draw) or (not fixed_root and anchor is None):
             raise ValueError('Unsupported strand binding')
         contact, = struct.unpack_from('<I', data, p+72)
         shapes = []
@@ -254,11 +272,12 @@ def read_head_strands(model, cat, ultimate, body_objects=()):
                 continue
             resource, positions, destinations = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, resource)
-            rigid_draw = selector < 0x1000 and fixed_root and not (positions or destinations or sibling)
+            publishes_frame = not ultimate and selector == 0xfffd
+            rigid_draw = (selector < 0x1000 or publishes_frame) and fixed_root and not (positions or destinations or sibling)
             if rigid_draw:
                 if ultimate and source != 0:
                     raise ValueError('Unsupported rigid chain binding')
-                rigid_objects = struct.unpack_from(f'<{count}H', data, resource)
+                rigid_objects = struct.unpack_from(f'<{count}H', data, resource + 2*publishes_frame)
                 for obj in dict.fromkeys(rigid_objects):
                     if obj >= struct.unpack_from('<I', model, 24)[0]:
                         raise ValueError('Invalid rigid chain object')
@@ -362,6 +381,8 @@ def constrain(strand, anchor, direction, worlds, inverses, ultimate):
 
 
 def next_links(strand, last, worlds, inverses, ultimate):
+    if strand.mode == 0 and last and not ultimate:
+        return last
     anchor = bone_transform(worlds[strand.parent], strand.root, True, ultimate)
     bias = bone_transform(worlds[strand.parent], strand.bias, False, ultimate)
     gravity = strand.gravity*.5
@@ -456,6 +477,11 @@ def disc2_contact_frame(parent, angles):
 
 def disc3_rigid_matrices(parent, inverse, strand, links):
     position = xyz(parent, strand.root, True)
+    if strand.mode == 0:
+        matrix = parent.copy()
+        matrix[12:15] = position
+        yield matrix
+        return
     for _, direction, _, _ in links:
         x, y, z = disc3_strand_axes(bone_transform(inverse, direction, False, False))
         local = (*x, 0., *y, 0., *z, 0., 0., 0., 0., 1.)

@@ -102,7 +102,7 @@ class Replay:
                 if bone != 1:
                     target, = struct.unpack_from('<I', data, src+0x4c)
                     selector, obj = struct.unpack_from('<2H', data, target)
-                    key = (bone, obj) if selector == 0xfffe else obj if selector == 0xffff else selector
+                    key = (bone, obj) if selector == 0xfffe else obj if selector in (0xfffd, 0xffff) else selector
                     if key not in body_objects:
                         continue
                 self.pose_bones.add(bone)
@@ -182,10 +182,14 @@ class Replay:
                 continue
             target, points, copies = struct.unpack_from('<3I', data, block)
             selector, oid = struct.unpack_from('<2H', data, target)
-            rigid = (selector < 0x1000 and not (points or copies or sibling)
+            publishes_frame = not self.ultimate and selector == 0xfffd
+            rigid = ((selector < 0x1000 or publishes_frame) and not (points or copies or sibling)
                      and data[src+2] in (0, 1))
             if rigid:
-                for oid, in struct.iter_unpack('<H', data[target:target+2*data[src]]):
+                if publishes_frame:
+                    self.write(0xa49264, 0x1960000)
+                start = target + 2*publishes_frame
+                for oid, in struct.iter_unpack('<H', data[start:start+2*data[src]]):
                     assert oid < struct.unpack_from('<I', model, 24)[0]
                     self.rigid_objects.add(oid)
                     if oid not in self.buffers:
