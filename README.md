@@ -17,11 +17,11 @@ DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの
 
 開発ブランチでは、着用者と水着の組み合わせ908通りで衣装パーツが独立して揺れます。Procyon・Tulip系のひも、Merrow・Little Bear系の腰飾り、着用者で取り付け先が変わるShandyを含みます。[水着IDと原作との照合結果](docs/research/2026-12-04-0845-physics.md#5本のチェーンで動く腰飾り)
 
-**[0.4.20-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/1YFFRBLzB8jUZjs5y60Ah7_-PrhESHU5s/view?usp=drivesdk)**
+**[0.4.21-preview APKをダウンロード（arm64・29.6 MB）](https://drive.google.com/file/d/1gbmaLS_5RcXeDqGmbrEh-Uw9rcS71vLT/view?usp=drivesdk)**
 
-DOA3のレイファン衣装03とティナ衣装03に胸の揺れを追加しました。日本版3.1で専用の形状データがある全46モデルに対応しています。2着の再生・逆シーク・テクスチャ付き停止GLBを原作と照合しました。[検証結果](docs/research/2026-12-04-fighting-chest.md)・[ビルドしたコミット](https://github.com/nabu1979/doax-xbox-model-viewer/commit/2602b121759c4f5e0e33fc5b0af80f6caf54ac90)
+DOAXは通常頭部の髪・リボン91本と、着用者×水着908通りの独立した衣装の揺れを収録しています。DOA2Uでは胸の揺れを専用形状のある187モデルすべてに反映しました。前版と同じ署名のversionCode 27です。[衣装の検証記録](docs/research/2026-12-04-0845-physics.md)・[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/6f7969db194e41b2c9ef7bf9fc0859e7b3a36add)
 
-APKのSHA-256は `285855eed4be124c8a1f40ad2806d35cb0df8c9929f2931317d9024c09b308a1` です。
+APKのSHA-256は `69525ec83444c961192e1d1732751232d94356f1b99bdd7f7c03f6751930a9b0` です。
 
 **[0.4.19-preview APKをダウンロード（arm64・29.8 MB）](https://drive.google.com/file/d/1gD7x4AGCBiv02diwvfqCEBTJ8Mvb1fSt/view?usp=drivesdk)**
 
