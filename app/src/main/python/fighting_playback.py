@@ -17,6 +17,7 @@ from doa3_object import (accessory_records, cull_skirt_backfaces, hair_layer_dra
 from exporter import Document, add_materials, emit_mesh, pack
 from fighting_hair import KasumiHair, doa3_hair_worlds
 from joints import blended, frames, inverse_affine, xyz
+from model_cache import prepared_model, tuple_key
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
 from model_skeleton import identity, multiply
 from playback import gl_matrix, mirror
@@ -213,7 +214,7 @@ class FightingSkin:
                 ids[v] = (joint, 0, 0, 0)
             yield obj, mesh, pos, norm, ids, [UNIT]*len(pos), set()
 
-    def preview(self, slot, tick):
+    def prepare_model(self):
         doc = Document()
         palettes = []
         materials = {}
@@ -230,7 +231,8 @@ class FightingSkin:
                                                    for v in vertices], 'VEC4', 5123, 34962),
                              WEIGHTS_0=doc.accessor([weights[v] for v in vertices], 'VEC4', target=34962))
                 emit_mesh(doc, self.session.stem, obj, Mesh((), (), (), (), draws), attrs, materials, skin=len(palettes))
-                for prim, (material, indices) in zip(doc.json['meshes'][-1]['primitives'], draws, strict=True):
+                primitives = doc.json['meshes'][-1]['primitives']
+                for index, (prim, (material, indices)) in enumerate(zip(primitives, draws, strict=True)):
                     if isinstance(material, ClothFace):
                         original = material.vertices
                         if any(weights[v] != UNIT for v in original) or len(indices) != 3:
@@ -238,11 +240,10 @@ class FightingSkin:
                         # Save source corner order for the Android shader. emit_mesh reverses winding.
                         corners = [(vertices[v], ids[v][0], norm[v]) for v in original]
                         prim['extras'] = {'clothLighting': corners}
-                        patches.append((prim, len(vertices), corners))
+                        patches.append((len(doc.json['meshes']) - 1, index, len(vertices), corners))
                 if chest and obj == chest.obj:
                     surface = doc.json['meshes'][-1]
-                    weight = chest.weight(self.session.clips[slot], tick)
-                    surface['weights'] = [max(weight, 0.), max(-weight, 0.)]
+                    surface['weights'] = [0., 0.]
                     targets = []
                     for side in (1, 2):
                         deltas = []
@@ -253,20 +254,36 @@ class FightingSkin:
                         targets.append(dict(POSITION=doc.accessor(deltas, 'VEC3', target=34962, bounds=True)))
                     for primitive in surface['primitives']:
                         primitive['targets'] = targets
-                palettes.append(palette)
+                palettes.append(list(palette))
         add_materials(doc, self.session.stem, self.session.model, materials)
         cull_skirt_backfaces(doc, self.session.stem, materials, ultimate=self.session.ultimate)
+        return doc, dict(palettes=palettes, patches=patches, bones=list(self.bones), axes=list(self.joint_axes.items()))
+
+    def preview(self, slot, tick, cache_dir=None, revision=''):
+        session = self.session
+        model_id = (session.edition, session.fighter, session.select, session.stem, session.outfit)
+        doc, state, cached = prepared_model(cache_dir, revision, model_id,
+                                            (session.rig.data, session.model, session.cat), self.prepare_model)
+        if cached:
+            self.bones = {tuple_key(key): i for i, key in enumerate(state['bones'])}
+            self.joint_axes = {tuple(key): values for key, values in state['axes']}
         matrix_nodes = []
         nodes = doc.json['nodes']
         packet = self.frame(slot,tick)
-        for primitive, count, corners in patches:
+        if session.chest:
+            weight = session.chest.weight(session.clips[slot], tick)
+            for surface in doc.json['meshes']:
+                if 'weights' in surface:
+                    surface['weights'] = [max(weight, 0.), max(-weight, 0.)]
+        for mesh, index, count, corners in state['patches']:
+            primitive = doc.json['meshes'][mesh]['primitives'][index]
             samples = [(v, xyz(struct.unpack_from('<16f', packet, joint*64), n)) for v, joint, n in corners]
             add_colors(doc, primitive, count, samples)
         for j in range(len(self.bones)):
             matrix_nodes.append(len(nodes))
             nodes.append(dict(name=f'joint_{j}', matrix=struct.unpack_from('<16f', packet, j*64)))
         nodes[0]['children'].extend(matrix_nodes)
-        for palette in palettes:
+        for palette in state['palettes']:
             doc.json['skins'].append(dict(joints=[matrix_nodes[j] for j in palette], skeleton=0,
                                          inverseBindMatrices=doc.accessor([identity()]*len(palette), 'MAT4')))
         return pack(doc)

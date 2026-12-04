@@ -640,10 +640,10 @@ class FightingPose:
                                tagMotionBase=self.clips.TAG_BASE, tagSlots=self.clips.TAG_SLOTS, tagPartners=self.tag_partners, pairedTags=self.paired_tags,
                                slot=0, tick=0, joints=len(self.skin.bones) if self.skin else 0, outfit=self.outfit, outfits=self.outfits, hairGroups=self.hair_groups))
 
-    def live_preview(self, slot, tick):
+    def live_preview(self, slot, tick, cache_dir=None, revision=''):
         from fighting_playback import FightingSkin
         self.skin = FightingSkin(self)
-        return self.skin.preview(slot, tick)
+        return self.skin.preview(slot, tick, cache_dir, revision)
 
     def frame(self, slot, tick):
         return self.skin.frame(slot, tick)

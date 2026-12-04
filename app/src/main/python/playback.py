@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import model_format as mf
+from model_cache import prepared_model, tuple_key
 from blink import eye_scripts
 from chest import ChestTimeline, bindings, eyelid_bindings, posed_positions, vertex_shapes
 from doax_cloth import BeachCloth, CLOTH_OUTFITS
@@ -325,7 +326,7 @@ class Playback:
                 weights[vertex] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights
 
-    def preview(self, slot, tick):
+    def prepare_model(self):
         body, cat, suit, suit_cat, _ = self.assets
         body_draws, _ = mf.companion_draws(cat)
         suit_draws, skipped = mf.companion_draws(suit_cat)
@@ -347,7 +348,6 @@ class Playback:
         if self.split_head_skin:
             palettes = [*(palettes or [{}]), {}]
         garment_skin = 1
-        chest_weight = self.chest_weight(slot, tick)
         for label,model,draws,extra,bound in ((self.char['stem'],body,body_draws,inserts,self.bindings[0]),
                                         (self.char['title'],suit,suit_draws,{},self.bindings[1])):
             materials = {}
@@ -357,7 +357,6 @@ class Playback:
                 is_eye = model is body and oid in self.eyelids
                 binding = self.eyelids[oid] if is_eye else bound.get(oid)
                 shapes = list(vertex_shapes(mesh, binding)) if binding else []
-                amount = 0. if is_eye else chest_weight
                 for i, values in shapes:
                     pos[i] = values[0]
                 skin = 0
@@ -393,16 +392,30 @@ class Playback:
                             delta[i] = mirror(tuple(b-a for a,b in zip(values[0], values[side])))
                         targets.append(dict(POSITION=doc.accessor(delta, 'VEC3', target=34962, bounds=True)))
                     for surface in doc.json['meshes'][first:]:
-                        surface['weights'] = [0.] if is_eye else [max(amount, 0.), max(-amount, 0.)]
+                        surface['weights'] = [0.] if is_eye else [0., 0.]
                         for primitive in surface['primitives']:
                             primitive['targets'] = targets
-                points.extend(zip(posed_positions(pos, shapes, amount), ids, weights))
+                points.append((pos, shapes if not is_eye else (), ids, weights))
             add_materials(doc,label,model,materials)
+        skins = [list(p) for p in palettes] if palettes is not None else [list(range(len(self.recipes)))]
+        return doc, dict(points=points, skins=skins, recipes=list(self.recipes), joints=list(self.joints.items()))
+
+    def preview(self, slot, tick, cache_dir=None, revision=''):
+        model_id = ('DOAX', self.char['stem'], self.char['outfit_id'], self.char['title'])
+        doc, state, cached = prepared_model(cache_dir, revision, model_id, (self.exe, *self.assets[:4]), self.prepare_model)
+        if cached:
+            self.recipes = {tuple_key(key): i for i, key in enumerate(state['recipes'])}
+            self.joints = dict(state['joints'])
+        amount = self.chest_weight(slot, tick)
         matrices = self.evaluate(slot,tick)
         positions = []
-        for p,indices,weights in points:
-            terms = [(xyz(matrices[i],p,True),w) for i,w in zip(indices,weights) if w]
-            positions.append(mirror([sum(v[k]*w for v,w in terms) for k in range(3)]))
+        for group, shapes, ids, weights in state['points']:
+            for p, indices, row in zip(posed_positions(group, shapes, amount), ids, weights):
+                terms = [(xyz(matrices[i],p,True),w) for i,w in zip(indices,row) if w]
+                positions.append(mirror([sum(v[k]*w for v,w in terms) for k in range(3)]))
+        for surface in doc.json['meshes']:
+            if len(surface.get('weights', ())) == 2:
+                surface['weights'] = [max(amount, 0.), max(-amount, 0.)]
         ranges = [(min(v),max(v)) for v in zip(*positions)]
         self.fit = [sum(r)/2 for r in ranges]+[2/max(b-a for a,b in ranges)]
         nodes = doc.json['nodes']
@@ -412,9 +425,8 @@ class Playback:
             nodes.append(dict(name=f'joint_{i}',matrix=gl_matrix(matrix)))
         nodes[0]['children'].extend(bones)
         identity = [int(i%5==0) for i in range(16)]
-        skins = palettes if palettes is not None else [range(len(bones))]
         doc.json['skins'] = []
-        for skin in skins:
+        for skin in state['skins']:
             if len(skin) > 256:
                 raise ValueError('Joint count exceeds the Filament skin limit')
             doc.json['skins'].append(dict(joints=[bones[i] for i in skin], skeleton=0,

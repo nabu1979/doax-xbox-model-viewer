@@ -32,6 +32,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class ViewerActivity : Activity(), Choreographer.FrameCallback {
+    private val modelCacheRevision by lazy { packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString() }
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var viewer: ModelViewer
     private lateinit var viewport: FrameLayout
@@ -842,7 +843,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 val slot = if (savedSlot >= 0) savedSlot else initial.getInt("slot")
                 val tick = if (savedSlot >= 0) savedTick else initial.getInt("tick")
                 val previewMethod = if (initial.has("edition")) "live_preview" else "preview"
-                val bytes = session.callAttr(previewMethod, slot, tick).toJava(ByteArray::class.java)
+                val bytes = session.callAttr(previewMethod, slot, tick, File(cacheDir, "model-previews").absolutePath,
+                    modelCacheRevision).toJava(ByteArray::class.java)
                 Loaded(session, JSONObject(session.callAttr("info").toString()),
                     PreviewStyles.prepare(bytes), slot, tick)
             }
