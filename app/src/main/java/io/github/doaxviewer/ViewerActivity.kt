@@ -253,7 +253,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         viewport = FrameLayout(this).apply { addView(surface, FrameLayout.LayoutParams(-1, -1)) }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(if (sideDock) 2 else MenuHandle.FACE_DP + 2), dp(16), dp(3))
+            setPadding(dp(16), dp(if (sideDock) 2 else 10), dp(16), dp(3))
         }
         panel = controls
         picker = Button(this).apply {
@@ -350,7 +350,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         layout.addView(handle, handleBounds)
         fun placeHandle() {
             if (sideDock) handle.translationX = if (handle.expanded) -dock.width.toFloat() else 0f
-            else handle.translationY = if (handle.expanded) (dp(MenuHandle.FACE_DP) - dock.height).toFloat() else 0f
+            else handle.translationY = if (handle.expanded) -dock.height.toFloat() else 0f
         }
         fun setMenuVisible(visible: Boolean) {
             dock.visibility = if (visible) View.VISIBLE else View.INVISIBLE

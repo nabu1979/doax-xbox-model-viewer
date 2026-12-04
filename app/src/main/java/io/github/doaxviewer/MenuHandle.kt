@@ -9,7 +9,7 @@ import android.widget.ImageButton
 /** A short visible tab inside a larger touch target along the panel edge. */
 internal class MenuHandle(context: Context, private val sideDock: Boolean) : ImageButton(context) {
     companion object {
-        const val FACE_DP = 26
+        private const val FACE_DP = 20
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -45,23 +45,20 @@ internal class MenuHandle(context: Context, private val sideDock: Boolean) : Ima
         canvas.translate(0f, h - dp(FACE_DP))
         canvas.scale(w / 84f, dp(FACE_DP) / FACE_DP.toFloat())
         paint.style = Paint.Style.FILL
-        paint.color = if (isPressed || isFocused) 0xf15c5d64.toInt() else 0xe637383f.toInt()
-        canvas.drawRoundRect(.5f, .5f, 83.5f, 25.5f, 8f, 8f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1f
-        paint.color = if (isFocused) 0xffe2e3e7.toInt() else 0x708b8c94
-        canvas.drawRoundRect(.5f, .5f, 83.5f, 25.5f, 8f, 8f, paint)
-        val tip = if (expanded) 16f else 10f
-        val ends = 26f - tip
+        paint.color = if (isPressed || isFocused) 0xdc53545b.toInt() else 0xa6414249.toInt()
+        // The straight lower edge meets the panel. Keep only the two outer corners rounded.
+        canvas.clipRect(6f, 0f, 78f, 20f)
+        canvas.drawRoundRect(6f, 0f, 78f, 29f, 9f, 9f, paint)
+        val tip = if (expanded) 13f else 7f
+        val ends = 20f - tip
         chevron.rewind()
         chevron.moveTo(36f, ends)
         chevron.lineTo(42f, tip)
         chevron.lineTo(48f, ends)
+        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
-        paint.color = 0xfff2f2f4.toInt()
+        paint.color = 0xfffafafa.toInt()
         canvas.drawPath(chevron, paint)
-        paint.color = 0xffacadb4.toInt()
-        canvas.drawLine(63f, 13f, 75f, 13f, paint)
         canvas.restoreToCount(save)
     }
 }
