@@ -325,8 +325,8 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         save = Button(this).apply { text = "GLB"; contentDescription = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
         val display = Button(this).apply { text = "表示"; setOnClickListener { openDisplay() } }
         for (button in listOf(display, resetView, capture, save)) {
-            if (button is Button) styleButton(button, primary = button === save)
-            val weight = when (button) { save -> 1.5f; resetView -> .7f; else -> 1f }
+            if (button is Button) styleButton(button)
+            val weight = if (button === resetView) .7f else 1f
             buttons.addView(button, LinearLayout.LayoutParams(0, -2, weight).apply {
                 if (button !== display) leftMargin = dp(3)
             })
