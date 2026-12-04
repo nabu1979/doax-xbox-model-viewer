@@ -322,7 +322,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
             text = "スクショ"; contentDescription = "スクリーンショットを保存"; isEnabled = false
             setOnClickListener { captureImage() }
         }
-        save = Button(this).apply { text = "GLB保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
+        save = Button(this).apply { text = "GLB"; contentDescription = "GLBを保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
         val display = Button(this).apply { text = "表示"; setOnClickListener { openDisplay() } }
         for (button in listOf(display, resetView, capture, save)) {
             if (button is Button) styleButton(button, primary = button === save)
