@@ -193,19 +193,24 @@ class Playback:
         axes = {}
         strands = self.strand_frames(tick, world) if self.strands else []
         result = []
-        attachment = world[0]
-        if self.costume and self.costume.extra_draws and tick == 0:
-            attachment = [v*SEED_SCALE if i < 12 else v for i,v in enumerate(attachment)]
+        attachments = {0: world[0]}
+        if self.costume:
+            for bone in {draw['bone'] for draw in self.costume.extra_draws}:
+                matrix = world[bone]
+                if tick == 0:
+                    matrix = [v*SEED_SCALE if i < 12 else v for i,v in enumerate(matrix)]
+                attachments[bone] = matrix
         for kind, index, arg in self.recipes:
             if kind == 'palette':
                 matrix, = mf.palette_matrices([(index, arg)], offsets, world)
             elif kind == 'attachment':
-                matrix = attachment
+                matrix = attachments[index]
             elif kind == 'costume':
-                # Each driven vertex is rigidly weighted to palette bone 0. The
-                # native draw writes XYZ only, so its normal still follows bone 0.
+                # The native draw writes XYZ only. Normals follow the attachment.
+                bone, point = arg
+                attachment = attachments[bone]
                 matrix = list(attachment)
-                matrix[12:15] = transform(attachment, transform(strands[self.hair_nodes+index], arg))
+                matrix[12:15] = transform(attachment, transform(strands[self.hair_nodes+index], point))
             elif kind == 'strand':
                 matrix = self.hair.skin_matrix(world[1], strands[index], arg)
             else:
@@ -266,7 +271,7 @@ class Playback:
                 if not attachment and (weights[i] != (0.,0.,0.,1.) or ops[3] != (0, [])):
                     raise ValueError('Unexpected costume vertex palette')
                 pos[i] = (0.,0.,0.)
-                ids[i] = (self.recipe(('costume',node,point)),0,0,0)
+                ids[i] = (self.recipe(('costume',node,(draw['bone'] if attachment else 0, point))),0,0,0)
                 weights[i] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights
 

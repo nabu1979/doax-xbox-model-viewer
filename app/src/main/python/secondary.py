@@ -348,13 +348,13 @@ class GarmentStream:
 SEED_SCALE = sine_cosine(0.)[1] ** 2
 
 
-def tie_attachments(data, objects):
-    """Return each rigid draw and its four chain slots in original submission order."""
-    count = 5*len(objects)
+def tie_attachments(data, objects, parent=0, chains_per_object=4):
+    """Return each rigid draw and its chain slots in original submission order."""
+    count = (1+chains_per_object)*len(objects)
     records = list(struct.iter_unpack('<2I', data[:8*count]))
     attachments = [p for kind, p in records if kind == 0]
     chains = [slot for slot, (kind, _) in enumerate(records) if kind == 1]
-    if (len(attachments) != len(objects) or len(chains) != 4*len(objects)
+    if (len(attachments) != len(objects) or len(chains) != chains_per_object*len(objects)
             or data[8*count] != 0xff):
         raise ValueError('Unexpected costume attachment directory')
     chains_by_object = {oid: [] for oid in objects}
@@ -365,12 +365,12 @@ def tie_attachments(data, objects):
             raise ValueError('Unexpected costume strand target')
         chains_by_object[oid].append(slot)
     if {data[p+5] for p in attachments} != set(objects) or any(
-            len(slots) != 4 for slots in chains_by_object.values()):
+            len(slots) != chains_per_object for slots in chains_by_object.values()):
         raise ValueError('Unexpected costume attachment objects')
     for p in attachments:
         oid = data[p+5]
         identity_attachment = (
-            bytes(data[p:p+12]) == bytes((0,0,0,0,0xfd,oid,0,0,0,0,0,0))
+            bytes(data[p:p+12]) == bytes((0,parent,0,0,0xfd,oid,0,0,0,0,0,0))
             and struct.unpack_from('<3f', data, p+36) == (1.,1.,1.)
             and struct.unpack_from('<3f', data, p+52) == (0.,0.,0.))
         if not identity_attachment:
@@ -379,7 +379,7 @@ def tie_attachments(data, objects):
 
 
 class GarmentStrands:
-    def __init__(self, model, cat, outfit, single=False):
+    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4):
         self.strands = []
         self.streams = {}
         self.extra_draws = []
@@ -388,10 +388,11 @@ class GarmentStrands:
             return
         _, _, section, end, _ = companion_header(cat)
         data = memoryview(cat)[section:end]
-        objects = (2,) if single else (2, 3)
-        for oid, slots in tie_attachments(data, objects):
-            self.extra_draws.append(dict(object=oid, bone=0))
-            self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, 0))
+        if objects is None:
+            objects = (2,) if single else (2, 3)
+        for oid, slots in tie_attachments(data, objects, parent, chains_per_object):
+            self.extra_draws.append(dict(object=oid, bone=parent))
+            self.add_stream(model, oid, read_strands(model, cat, slots, 0xfff8, oid, parent))
 
     def add_stream(self, model, oid, strands):
         obj, = struct.unpack_from('<I', model, 40+4*oid)
@@ -446,9 +447,33 @@ SINGLE_TIES = {
 }
 
 
-def garment_strands(model, cat, outfit, wearer):
+def tie_objects(outfit, wearer):
     if outfit in SINGLE_TIES.get(wearer, ()):
-        return GarmentStrands(model, cat, outfit, single=True)
-    if outfit in (18, 19, 20) or outfit in paired_ties(wearer):
+        return (2,)
+    if outfit in paired_ties(wearer):
+        return (2, 3)
+    if outfit in (21, 22, 23):
+        return (3, 4)
+    if outfit == 85 and wearer == "leifang":
+        return (0,)
+    if outfit in (84, 85, 86, 87) or (outfit == 266 and wearer == "lisa"):
+        return (3,)
+    if outfit in (305, 306, 307, 323, 324, 325):
+        return (4,)
+    return ()
+
+
+# Both hip draws are bound to bone 2 and have matching chain counts.
+HIP_TIE_CHAINS = {**dict.fromkeys(range(13, 17), 4), **dict.fromkeys(range(40, 44), 3)}
+
+
+def garment_strands(model, cat, outfit, wearer):
+    if outfit in (18, 19, 20):
         return GarmentStrands(model, cat, outfit)
+    if outfit in HIP_TIE_CHAINS:
+        return GarmentStrands(model, cat, outfit, objects=(2, 3), parent=2,
+                              chains_per_object=HIP_TIE_CHAINS[outfit])
+    objects = tie_objects(outfit, wearer)
+    if objects:
+        return GarmentStrands(model, cat, outfit, objects=objects)
     return None
