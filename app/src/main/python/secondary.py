@@ -227,6 +227,17 @@ class StrandTimeline:
         return matrices
 
 
+def translation_corners(span):
+    # Every source point inside [-span, span]³ fits in this tetrahedron.
+    return ((-span, -span, -span), (5*span, -span, -span),
+            (-span, 5*span, -span), (-span, -span, 5*span))
+
+
+def translation_weights(point, span):
+    weights = tuple((v+span)/(6*span) for v in point)
+    return (1.-sum(weights), *weights)
+
+
 class HeadHair:
     """The native FFFE draw updates positions only; keep the head transform for normals."""
     object_id = 2
@@ -241,15 +252,13 @@ class HeadHair:
         span = max(abs(v) for rows in nodes for p in rows.values() for v in p)
         # Four translations interpolate each link's affine displacement while retaining
         # the game's undeformed normals. All authored source points lie in this tetrahedron.
-        self.corners = [(-span, -span, -span), (5*span, -span, -span),
-                        (-span, 5*span, -span), (-span, -span, 5*span)]
+        self.corners = translation_corners(span)
         self.vertices = {}
         for node, rows in enumerate(nodes):
             for vertex, point in rows.items():
                 # The head draw submits CAT chains in order to one position buffer.
                 # A later chain owns a shared vertex at reset and on every update.
-                weights = tuple((v+span)/(6*span) for v in point)
-                self.vertices[vertex] = node, point, (1.-sum(weights), *weights)
+                self.vertices[vertex] = node, point, translation_weights(point, span)
 
     def skin_matrix(self, head, link, corner):
         offset = sub(transform(link, corner), corner)
@@ -379,7 +388,8 @@ def tie_attachments(data, objects, parent=0, chains_per_object=4):
 
 
 class GarmentStrands:
-    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4):
+    def __init__(self, model, cat, outfit, single=False, *, objects=None, parent=0, chains_per_object=4, compact_skin=False):
+        self.compact_skin = compact_skin
         self.strands = []
         self.streams = {}
         self.extra_draws = []
@@ -467,9 +477,21 @@ def tie_objects(outfit, wearer):
 HIP_TIE_CHAINS = {**dict.fromkeys(range(13, 17), 4), **dict.fromkeys(range(40, 44), 3)}
 
 
+# Each rigid draw carries five chains on the pelvis. The full-width links use
+# four affine translations per link to fit the Filament palette.
+WIDE_HIP_TIES = {
+    **dict.fromkeys((*range(116, 121), *range(194, 199)), (2, 3)),
+    **dict.fromkeys((174, 175), (2,)),
+    **dict.fromkeys(range(223, 228), (3,)),
+}
+
+
 def garment_strands(model, cat, outfit, wearer):
     if outfit in (18, 19, 20):
         return GarmentStrands(model, cat, outfit)
+    if outfit in WIDE_HIP_TIES:
+        return GarmentStrands(model, cat, outfit, objects=WIDE_HIP_TIES[outfit], parent=2,
+                              chains_per_object=5, compact_skin=True)
     if outfit in HIP_TIE_CHAINS:
         return GarmentStrands(model, cat, outfit, objects=(2, 3), parent=2,
                               chains_per_object=HIP_TIE_CHAINS[outfit])

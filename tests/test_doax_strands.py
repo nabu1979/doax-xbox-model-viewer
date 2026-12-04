@@ -17,6 +17,17 @@ class StrandSkinTest(unittest.TestCase):
         self.assertEqual(tie_objects(266, 'lisa'), (3,))
         self.assertEqual(tie_objects(266, 'tina'), ())
 
+    def test_translation_weights_recover_authored_points_including_extremes(self):
+        from secondary import translation_corners, translation_weights
+
+        corners = translation_corners(2.)
+        for point in ((-2., -2., -2.), (2., 2., 2.), (1., -1.5, 0.25)):
+            weights = translation_weights(point, 2.)
+            self.assertGreaterEqual(min(weights), 0.)
+            self.assertAlmostEqual(sum(weights), 1.)
+            for axis in range(3):
+                self.assertAlmostEqual(sum(w*p[axis] for w,p in zip(weights,corners)), point[axis])
+
     def test_local_box_keeps_boundary_points_and_clamps_each_axis(self):
         bounds = (-1., 2., 3., 5., -4., -2.)
         boundary = (2., 4., -4.)

@@ -12,7 +12,7 @@ from joints import END, blended, frames, inverse_affine, xyz
 from model_animation import parse_clip
 from model_skeleton import multiply
 from rig import Rig
-from secondary import HeadHair, HelenaHair, read_strands, SEED_SCALE, StrandTimeline, garment_strands, transform
+from secondary import HeadHair, HelenaHair, read_strands, SEED_SCALE, StrandTimeline, garment_strands, transform, translation_corners, translation_weights
 
 
 def mirror(v):
@@ -263,6 +263,10 @@ class Playback:
             stream = self.costume.streams[oid]
             start = next(i for i, address, _, _ in mesh.streams if address == stream.buffer)
             weights = list(weights)
+            bone = draw['bone'] if attachment else 0
+            if self.costume.compact_skin:
+                span = max(abs(v) for node, point in stream.vertices.values() if node is not None for v in point)
+                corners = translation_corners(span)
             for vertex, (node, point) in stream.vertices.items():
                 i = start+vertex
                 if node is None:
@@ -271,8 +275,12 @@ class Playback:
                 if not attachment and (weights[i] != (0.,0.,0.,1.) or ops[3] != (0, [])):
                     raise ValueError('Unexpected costume vertex palette')
                 pos[i] = (0.,0.,0.)
-                ids[i] = (self.recipe(('costume',node,(draw['bone'] if attachment else 0, point))),0,0,0)
-                weights[i] = (1.,0.,0.,0.)
+                if self.costume.compact_skin:
+                    ids[i] = tuple(self.recipe(('costume',node,(bone,corner))) for corner in corners)
+                    weights[i] = translation_weights(point, span)
+                else:
+                    ids[i] = (self.recipe(('costume',node,(bone,point))),0,0,0)
+                    weights[i] = (1.,0.,0.,0.)
         return mesh, pos, normals, ids, weights
 
     def preview(self, slot, tick):
