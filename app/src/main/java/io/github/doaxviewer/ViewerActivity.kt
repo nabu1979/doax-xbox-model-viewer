@@ -59,7 +59,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private var rotating = false
     private var pendingImage: File? = null
     private var capturing = false
-    private lateinit var resetView: Button
+    private lateinit var resetView: ImageButton
     private lateinit var capture: Button
     private var requestedTitle: String? = null
     private lateinit var save: Button
@@ -309,8 +309,13 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         controls.addView(this.controls)
         val buttons = LinearLayout(this)
-        resetView = Button(this).apply {
-            text = "⟲"; contentDescription = "視点リセット"; isEnabled = false
+        resetView = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_view_reset)
+            fill(0xff32393c.toInt())
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            minimumHeight = dp(CONTROL_HEIGHT_DP)
+            contentDescription = "視点リセット"
+            isEnabled = false
             setOnClickListener { resetCamera() }
         }
         capture = Button(this).apply {
@@ -320,7 +325,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         save = Button(this).apply { text = "GLB保存"; isEnabled = false; setOnClickListener { chooseDestination() } }
         val display = Button(this).apply { text = "表示"; setOnClickListener { openDisplay() } }
         for (button in listOf(display, resetView, capture, save)) {
-            styleButton(button, primary = button === save)
+            if (button is Button) styleButton(button, primary = button === save)
             val weight = when (button) { save -> 1.5f; resetView -> .7f; else -> 1f }
             buttons.addView(button, LinearLayout.LayoutParams(0, -2, weight).apply {
                 if (button !== display) leftMargin = dp(3)

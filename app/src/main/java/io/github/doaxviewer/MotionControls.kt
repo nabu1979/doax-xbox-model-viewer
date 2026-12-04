@@ -40,7 +40,7 @@ class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -
                 textOff = label
                 textSize = 12f
                 styleButton(this)
-                setPadding(dp(3), 0, dp(3), 0)
+                setPadding(dp(6), 0, dp(6), 0)
                 isChecked = prefs.getBoolean(key, key == "loop")
                 fun tint() {
                     fill(if (isChecked) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
