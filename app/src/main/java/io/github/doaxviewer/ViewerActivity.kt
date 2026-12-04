@@ -3,10 +3,12 @@ package io.github.doaxviewer
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Canvas
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
 import android.view.Choreographer
 import android.view.TextureView
 import android.view.View
@@ -207,7 +209,10 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val layout = FrameLayout(this)
         surface = TextureView(this).apply { contentDescription = "3Dモデル" }
         viewport = FrameLayout(this).apply { addView(surface, FrameLayout.LayoutParams(-1, -1)) }
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(2),dp(16),dp(3)) }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(if (sideDock) 2 else MenuHandle.FACE_DP + 2), dp(16), dp(3))
+        }
         panel = controls
         picker = Spinner(this).apply {
             minimumHeight = dp(CONTROL_HEIGHT_DP)
@@ -303,20 +308,22 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         val dockBounds = if (sideDock) FrameLayout.LayoutParams(dp(276),-1,android.view.Gravity.RIGHT)
             else FrameLayout.LayoutParams(-1,-2,android.view.Gravity.BOTTOM)
         layout.addView(dock, dockBounds)
-        val menuToggle = Button(this).apply {
-            styleButton(this)
-            fun setMenuVisible(visible: Boolean) {
-                dock.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-                text = if (visible) "非表示" else "表示"
-                contentDescription = if (visible) "メニューを非表示" else "メニューを表示"
-            }
-            setMenuVisible(state?.getBoolean("menuVisible", true) ?: true)
-            setOnClickListener { setMenuVisible(dock.visibility != View.VISIBLE) }
+        val handle = MenuHandle(this, sideDock)
+        val handleBounds = if (sideDock) FrameLayout.LayoutParams(dp(48), dp(84), Gravity.RIGHT or Gravity.CENTER_VERTICAL)
+            else FrameLayout.LayoutParams(dp(84), dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        layout.addView(handle, handleBounds)
+        fun placeHandle() {
+            if (sideDock) handle.translationX = if (handle.expanded) -dock.width.toFloat() else 0f
+            else handle.translationY = if (handle.expanded) (dp(MenuHandle.FACE_DP) - dock.height).toFloat() else 0f
         }
-        layout.addView(menuToggle, FrameLayout.LayoutParams(-2, dp(48), android.view.Gravity.TOP or android.view.Gravity.LEFT).apply {
-            leftMargin = dp(8)
-            topMargin = dp(4)
-        })
+        fun setMenuVisible(visible: Boolean) {
+            dock.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+            handle.expanded = visible
+            placeHandle()
+        }
+        dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeHandle() }
+        setMenuVisible(state?.getBoolean("menuVisible", true) ?: true)
+        handle.setOnClickListener { setMenuVisible(!handle.expanded) }
         setContentView(layout)
         val helper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
         // Release our camera before ModelViewer's detach listener destroys the engine.
@@ -400,7 +407,13 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     }
 
     private fun applyBackground() {
-        panel.setBackgroundColor(backdrop.panel)
+        panel.background = GradientDrawable().apply {
+            setColor(backdrop.panel)
+            if (!sideDock) {
+                val r = dp(12).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+        }
         (panel.parent as? ScrollView)?.setBackgroundColor(backdrop.panel)
         window.navigationBarColor = backdrop.panel
         window.statusBarColor = backdrop.color
