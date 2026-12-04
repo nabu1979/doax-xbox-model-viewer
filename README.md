@@ -19,6 +19,12 @@ DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの
 
 開発ブランチでは、DOA2Uのかすみがモーションの再生中・停止中に瞬きし、静止GLBにも保存時の目の形が残ります。髪型違いを含む全77モデルが対象です。[対応範囲と原作との照合](docs/research/2026-12-02-face-and-chest.md#doa2uのかすみの自発瞬きと静止glb)
 
+**[0.4.24-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1PUojzSCYCdQ-2MXT9cUxfmJR5QfFZMY0/view?usp=drivesdk)**
+
+下部メニューに「タイトル / データ」と衣装・髪型の選択をまとめ、上端の半透明タブで開閉できるようにしました。「GLB」と「スクショ」は同じサイズ・配色です。DOA2Uのかすみの瞬きに対応し、モーション一覧から連結を除外しました。前版と同じ署名のversionCode 30です。[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/73c0fd8ffe87212c564565e8984ca36cf1b2d26f)
+
+APKのSHA-256は `dbddf9c60cf9869d0f035f249b94977442b86824ae60db68082b1d49cb1f2a07` です。
+
 **[0.4.23-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1BGsECA3F0RtGQ8TBi1GwL8S1PI7eP0Cf/view?usp=drivesdk)**
 
 3作品のモデルキャッシュと番号順の衣装・モーション選択を収録しました。DOA2UとDOA3は初期表示でモーション000の先頭に立ちます。両作のスカートの表地・裏地を修正し、DOA2Uのヒトミ03にも対応しました。前版と同じ署名のversionCode 29です。[衣装別の確認結果](docs/research/2026-12-04-doa3-skirt-lining.md)・[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/23ead3bc8ce45d6fe0e50e9c10814e18c055fd97)
