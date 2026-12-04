@@ -17,6 +17,12 @@
 
 DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの全91本が動きます。リサには該当するレコードがありません。ヒトミ・あやね・かすみは長い毛束を含む頭部を2つのスキンに分けて表示します。[人物別の毛束と検証範囲](docs/research/2026-12-04-0845-physics.md#0420配布後のdoax頭部)
 
+**[0.4.23-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1BGsECA3F0RtGQ8TBi1GwL8S1PI7eP0Cf/view?usp=drivesdk)**
+
+3作品のモデルキャッシュと番号順の衣装・モーション選択を収録しました。DOA2UとDOA3は初期表示でモーション000の先頭に立ちます。両作のスカートの表地・裏地を修正し、DOA2Uのヒトミ03にも対応しました。前版と同じ署名のversionCode 29です。[衣装別の確認結果](docs/research/2026-12-04-doa3-skirt-lining.md)・[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/23ead3bc8ce45d6fe0e50e9c10814e18c055fd97)
+
+APKのSHA-256は `67527117cd9200af3dbad3fe190fc1232a3e27e5c778e3be051706683e90b956` です。
+
 **[0.4.22-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1JGEpd3cVXOuDTZKsvliqDe_piqFUCIJ5/view?usp=drivesdk)**
 
 DOAXでは独立した衣装の揺れが設定された着用者と水着の全1,488通りに対応します。DOA2Uのかすみ8衣装とあやね11の布を収録し、影をオンにしても再生・保存できます。前版と同じ署名のversionCode 28です。[衣装の検証記録](docs/research/2026-12-03-fighting-wardrobes.md#doa2uのかすみあやねの布9モデル)・[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/20ee58b0fcf0a44ef9195214c85a2077bb0c6040)
