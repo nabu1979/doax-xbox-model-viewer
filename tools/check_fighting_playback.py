@@ -47,12 +47,30 @@ def triangles(glb, matrices=None, chest_weight=0.):
             normal = np.einsum('vi,vij->vj',n,m[:,:3,:3])
             lengths = np.linalg.norm(normal, axis=1)[:,None]
             idx = values(glb,prim['indices']).ravel()
+            material = glb.doc['materials'][prim['material']]
+            lit_corners = ('KHR_materials_unlit' in material.get('extensions', {})
+                           and '_corner_' in material.get('name', ''))
+            if lit_corners:
+                assert len(idx) == 3 and material.get('alphaMode') == 'OPAQUE'
+                # Independent evaluation of the studio diffuse term in glTF coordinates.
+                light = np.array([.45, .85, -.65]) / np.linalg.norm([.45, .85, -.65])
+                brightness = .25 + .75 * np.clip(normal[idx] @ light, 0., 1.)
+                if matrices is None:
+                    stored = values(glb, attr['COLOR_0'])[idx]
+                    assert np.max(np.abs(stored - brightness[:, None])) < 1e-5
+                else:
+                    corners = prim['extras']['clothLighting']
+                    assert {v for v, _, _ in corners} == set(idx)
+                    assert all(weights[v, 0] == 1 and ids[v, 0] == j
+                               and np.array_equal(np.asarray(original, dtype='<f4'), n[v])
+                               for v, j, original in corners)
             if matrices is None and (lengths == 0.).any():
                 assert prim.get('targets'), 'An unexplained zero normal was stored in the frozen mesh'
                 faces = idx.reshape(-1, 3)
                 collapsed = faces[(lengths[faces, 0] == 0.).any(axis=1)]
                 points = pos[collapsed]
-                assert not np.cross(points[:,1]-points[:,0], points[:,2]-points[:,0]).any()
+                if not lit_corners:
+                    assert not np.cross(points[:,1]-points[:,0], points[:,2]-points[:,0]).any()
             np.divide(normal, lengths, out=normal, where=lengths != 0.)
             yield node['name'], prim['material'], pos[idx], normal[idx], uv[idx]
 

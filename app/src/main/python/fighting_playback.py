@@ -4,6 +4,7 @@ import struct
 
 from itertools import chain
 
+from doa2u_cloth_lighting import ClothFace, split_faces, add_colors
 from doa2u_head import draw_bone, primary_body_draws, uses_split_wrists
 from doa2u_pose import hair_worlds, prepare, pose_matrices as ultimate_pose
 from doa3_motion import pose_matrices as doa3_pose
@@ -217,7 +218,10 @@ class FightingSkin:
         palettes = []
         materials = {}
         chest = self.session.chest
+        patches = []
         for obj, mesh, pos, norm, ids, weights, secondary_positions in self.geometry():
+            if self.session.ultimate and obj in self.cloths:
+                mesh = split_faces(mesh, self.session.stem, obj)
             for palette, vertices, draws in batches(mesh.subsets, ids, weights):
                 attrs = dict(POSITION=doc.accessor([pos[v] for v in vertices], 'VEC3', target=34962, bounds=True),
                              NORMAL=doc.accessor([norm[v] for v in vertices], 'VEC3', target=34962),
@@ -226,6 +230,15 @@ class FightingSkin:
                                                    for v in vertices], 'VEC4', 5123, 34962),
                              WEIGHTS_0=doc.accessor([weights[v] for v in vertices], 'VEC4', target=34962))
                 emit_mesh(doc, self.session.stem, obj, Mesh((), (), (), (), draws), attrs, materials, skin=len(palettes))
+                for prim, (material, indices) in zip(doc.json['meshes'][-1]['primitives'], draws, strict=True):
+                    if isinstance(material, ClothFace):
+                        original = material.vertices
+                        if any(weights[v] != UNIT for v in original) or len(indices) != 3:
+                            raise ValueError('Expected one single-influence cloth triangle')
+                        # Save source corner order for the Android shader. emit_mesh reverses winding.
+                        corners = [(vertices[v], ids[v][0], norm[v]) for v in original]
+                        prim['extras'] = {'clothLighting': corners}
+                        patches.append((prim, len(vertices), corners))
                 if chest and obj == chest.obj:
                     surface = doc.json['meshes'][-1]
                     weight = chest.weight(self.session.clips[slot], tick)
@@ -247,6 +260,9 @@ class FightingSkin:
         matrix_nodes = []
         nodes = doc.json['nodes']
         packet = self.frame(slot,tick)
+        for primitive, count, corners in patches:
+            samples = [(v, xyz(struct.unpack_from('<16f', packet, joint*64), n)) for v, joint, n in corners]
+            add_colors(doc, primitive, count, samples)
         for j in range(len(self.bones)):
             matrix_nodes.append(len(nodes))
             nodes.append(dict(name=f'joint_{j}', matrix=struct.unpack_from('<16f', packet, j*64)))

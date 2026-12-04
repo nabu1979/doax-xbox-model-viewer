@@ -33,6 +33,17 @@ def two_strip_model(parity=False):
 
 
 class FightingModelsTest(unittest.TestCase):
+    def test_zero_normal_on_unregistered_visible_face_is_rejected(self):
+        from doa3_object import add_object
+        from exporter import Document
+        from model_format import Mesh
+
+        mesh = Mesh(((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), ((0., 0., 1.),)*3,
+                    ((0., 0.), (1., 0.), (0., 1.)), (), ((0, (0, 1, 2)),))
+        with self.assertRaisesRegex(ValueError, 'nondegenerate triangle'):
+            add_object(Document(), 'other', 0, {}, mesh, normal_overrides={1: (0., 0., 0.)},
+                       preserve_collapsed=True)
+
     def test_ultimate_costume_rows_only_offer_present_and_distinct_models(self):
         from viewer_session import disc2_hairstyles
         variants = [dict(row=0, costume=i) for i in (12,12,52,72)]

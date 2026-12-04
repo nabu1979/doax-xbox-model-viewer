@@ -5,6 +5,7 @@ import struct
 import pkgutil
 from pathlib import Path
 
+from doa2u_cloth_lighting import ClothFace
 from chest import posed_positions, vertex_shapes
 from disc import Disc
 from joints import bend
@@ -146,6 +147,8 @@ def add_materials(doc, label, model, mats):
     # Keep image order identical to the existing one-stage exports.
     textured = []
     for key, index in mats.items():
+        if isinstance(key, ClothFace):
+            continue
         if isinstance(key, mf.ReflectionTexture):
             # Both retail stages use camera-space lookup coordinates. The
             # portable base color is the opaque first map's linear-light mean.
@@ -211,6 +214,17 @@ def add_materials(doc, label, model, mats):
         j['materials'][mats[key]] = dict(name=name,doubleSided=True,
             alphaMode='BLEND' if min(rgba[3::4])<255 else 'OPAQUE',
             pbrMetallicRoughness=dict(baseColorTexture=dict(index=index),metallicFactor=0,roughnessFactor=1))
+
+    for key, index in mats.items():
+        if isinstance(key, ClothFace):
+            base = j['materials'][mats[key.texture]]
+            if base['alphaMode'] != 'OPAQUE':
+                raise ValueError('Expected opaque Disc 2 cloth')
+            j['materials'][index] = dict(base, name=base['name'] + '_corner_' + str(key.vertices[0]),
+                                         extensions={'KHR_materials_unlit': {}})
+            used = j.setdefault('extensionsUsed', [])
+            if 'KHR_materials_unlit' not in used:
+                used.append('KHR_materials_unlit')
 
 
 def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindings=(None, None), chest_weight=0.,

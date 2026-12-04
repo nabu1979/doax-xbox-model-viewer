@@ -12,6 +12,7 @@ from doa2u_pose import pose_matrices, prepare, hair_worlds
 from doa2u_skirt import Disc2ClothAnchors, Disc2Skirt
 from doa3_motion import read_clip
 from doa3_neck import bend_joint, joint_records
+from doa2u_cloth_lighting import split_faces
 from doa3_object import accessory_records, add_object
 from exporter import Document, add_materials, apply, pack
 from model_format import Mesh, palette_matrices, palette_operations, read_mesh
@@ -210,11 +211,15 @@ def full_body_glb(model, companion, exe, worlds, *, hair_positions=None, hair_no
         mesh = read_mesh(model, obj, ultimate=True)
         if op == 1:
             has_hair = selector == 1 if hair_object is None else obj == hair_object
-            node = add_object(doc, stem, obj, materials, reflected(mesh),
+            rendered = reflected(mesh)
+            if obj in collapsed_objects:
+                rendered = split_faces(rendered, stem, obj)
+            matrix = gl_matrix(worlds[draw_bone(exe, selector)])
+            node = add_object(doc, stem, obj, materials, rendered,
                               position_overrides=(layer_positions or {}).get(obj, hair_positions if has_hair else None),
                               normal_overrides=(layer_normals or {}).get(obj, hair_normals if has_hair else None),
-                              preserve_collapsed=obj in collapsed_objects)
-            node['matrix'] = gl_matrix(worlds[draw_bone(exe, selector)])
+                              preserve_collapsed=obj in collapsed_objects, cloth_world=matrix if obj in collapsed_objects else None)
+            node['matrix'] = matrix
         else:
             at = exe.pos(0x64c8b0+16*selector)
             ops = palette_operations(exe.data[at:at+16])

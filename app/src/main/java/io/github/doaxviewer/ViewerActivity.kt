@@ -158,6 +158,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private lateinit var controls: MotionControls
     private var playback: PyObject? = null
     private var motionEngine: MotionEngine? = null
+    private var clothLighting: ClothLighting? = null
     private var skinPlayer: FilamentSkinPlayer? = null
     private var waitingSince = 0L
     private var prepareNotice = false
@@ -414,6 +415,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
     private fun applyFinish() {
         val asset = viewer.asset ?: return
         asset.instance.applyMaterialVariant(if (finish == Finish.TEXTURE) 0 else 1)
+        clothLighting?.bind(finish != Finish.TEXTURE)
         val rm = viewer.engine.renderableManager
         for (entity in asset.renderableEntities) {
             val instance = rm.getInstance(entity)
@@ -761,6 +763,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                 waitingSince = 0L
             }
             checkNotNull(skinPlayer).apply(packet)
+            clothLighting?.apply(packet)
             val weight = packet.last()
             applyChestWeight(weight)
             contact?.let { it.update(packet, weight, engine.bounds); floor.place(it, modelTransform, baseTransform[5]) }
@@ -823,7 +826,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         contact = null
         updateFloorVisibility()
         materialDepthWrites.clear()
-        viewer.destroyModel()
+        discardModel()
         status.text = if (poseSession == null) "ISOを読み込み中…" else "停止姿勢を作成中…"
         worker.execute {
             val outcome = runCatching {
@@ -853,6 +856,9 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     val asset = checkNotNull(viewer.asset) { "Filamentでモデルを開けません。" }
                     val jointCount = loaded.info.getInt("joints")
                     skinPlayer = FilamentSkinPlayer(asset, viewer.engine.renderableManager, loaded.preview.skins, jointCount)
+                    clothLighting = loaded.preview.cloth.takeIf { it.isNotEmpty() }?.let {
+                        ClothLighting(this, viewer.engine, asset, it)
+                    }
                     fighterEdition = loaded.info.optString("edition")
                     if (!keepView) {
                         val bounds = loaded.preview.contact
@@ -953,7 +959,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
                     status.text = notice ?: if (retained) ""
                         else "この保存先の許可は一時的です。次回の自動読込には端末内のISOを選んでください。"
                 }.onFailure { error ->
-                    viewer.destroyModel()
+                    discardModel()
                     contact = null
                     updateFloorVisibility()
                     playback = null
@@ -1054,6 +1060,12 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         }
         Choreographer.getInstance().postFrameCallback(this)
     }
+    private fun discardModel() {
+        viewer.destroyModel()
+        clothLighting?.close()
+        clothLighting = null
+    }
+
     override fun onDestroy() {
         ++generation
         motionEngine?.close()
@@ -1062,6 +1074,7 @@ class ViewerActivity : Activity(), Choreographer.FrameCallback {
         if (surface.isAttachedToWindow) {
             floor.close()
             viewer.view.colorGrading = null
+            discardModel()
             viewer.engine.destroyColorGrading(grading)
         }
         super.onDestroy()

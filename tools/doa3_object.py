@@ -5,6 +5,7 @@ from dataclasses import replace
 import math
 import struct
 
+from doa2u_cloth_lighting import ClothFace, add_colors
 from fighting_costumes import catalog_from_iso
 from exporter import Document, add_materials, emit_mesh, pack
 from model_format import DiffuseMaterial, Mesh, ReflectionTexture
@@ -250,14 +251,14 @@ def read_object(model, ordinal, *, base_color_only=False):
     return Mesh(tuple(positions),tuple(normals),tuple(uvs),(),tuple(subsets))
 
 
-def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, normal_overrides=None, preserve_collapsed=False):
+def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, normal_overrides=None, preserve_collapsed=False, cloth_world=None):
     positions = mesh.positions
     if position_overrides:
         positions = list(positions)
-        for index, xyz in position_overrides.items():
+        for index, point in position_overrides.items():
             if not 0 <= index < len(positions):
                 raise ValueError('Invalid secondary vertex index')
-            positions[index] = xyz
+            positions[index] = point
     normals = mesh.normals
     if normal_overrides:
         normals = list(normals)
@@ -265,7 +266,11 @@ def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, 
             normals[index] = value
     collapsed = {v for v, n in (normal_overrides or {}).items() if preserve_collapsed and n == (0., 0., 0.)}
     if collapsed:
-        for _, indices in mesh.subsets:
+        for material, indices in mesh.subsets:
+            if isinstance(material, ClothFace):
+                if cloth_world is None or tuple(indices) != material.vertices:
+                    raise ValueError('Missing transform or unexpected corners for cloth lighting')
+                continue
             for a, b, c in zip(indices[::3], indices[1::3], indices[2::3]):
                 if collapsed.isdisjoint((a, b, c)):
                     continue
@@ -274,13 +279,18 @@ def add_object(doc, stem, ordinal, materials, mesh, *, position_overrides=None, 
                 if any(u[i]*v[j] != u[j]*v[i] for i,j in ((1,2), (2,0), (0,1))):
                     raise ValueError('Zero cloth normal on a nondegenerate triangle')
         # glTF requires a unit base NORMAL. A fixed morph records the native zero
-        # at fully collapsed triangles without an animation or a nonunit accessor.
+        # on collapsed triangles and the separately vertex-lit Disc 2 faces.
         for v in collapsed:
             normals[v] = (0., 1., 0.)
     attrs = dict(POSITION=doc.accessor(positions, 'VEC3', target=34962, bounds=True),
                  NORMAL=doc.accessor(normals, 'VEC3', target=34962),
                  TEXCOORD_0=doc.accessor(mesh.uvs, 'VEC2', target=34962))
     emit_mesh(doc, stem, ordinal, mesh, attrs, materials)
+    if cloth_world is not None:
+        for prim, (material, indices) in zip(doc.json['meshes'][-1]['primitives'], mesh.subsets, strict=True):
+            if isinstance(material, ClothFace):
+                samples = [(v, (0., 0., 0.) if v in collapsed else xyz(cloth_world, normals[v])) for v in indices]
+                add_colors(doc, prim, len(normals), samples)
     if collapsed:
         delta = [(0., -1., 0.) if v in collapsed else (0., 0., 0.) for v in range(len(normals))]
         target = doc.accessor(delta, 'VEC3', target=34962)
