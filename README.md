@@ -21,7 +21,7 @@ DOAXの通常頭部に揺れのレコードがある7人は、髪とリボンの
 
 DOA2Uのかすみがモーションの再生中・停止中に瞬きし、静止GLBにも保存時の目の形が残ります。髪型違いを含む全77モデルが対象です。[対応範囲と原作との照合](docs/research/2026-12-02-face-and-chest.md#doa2uのかすみの自発瞬きと静止glb)
 
-**[0.4.24-preview APKをダウンロード（arm64・29.7 MB）](https://drive.google.com/file/d/1PUojzSCYCdQ-2MXT9cUxfmJR5QfFZMY0/view?usp=drivesdk)**
+**0.4.24-preview （arm64・29.7 MB）**
 
 下部メニューに「タイトル / データ」と衣装・髪型の選択をまとめ、上端の半透明タブで開閉できるようにしました。「GLB」と「スクショ」は同じサイズ・配色です。DOA2Uのかすみの瞬きに対応し、モーション一覧から連結を除外しました。前版と同じ署名のversionCode 30です。[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/73c0fd8ffe87212c564565e8984ca36cf1b2d26f)
 

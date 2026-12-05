@@ -12,7 +12,7 @@
 | Linear＋環境光を増やした試験 | 65,000・65,000 | 255, 227, 190 |
 | 採用設定と背景・床の調整後 | 100,000・30,000 | 248, 193, 162 |
 
-[ヒトミの修正前後を同じ姿勢で比較する画像](https://drive.google.com/file/d/1YL1VS6ijkcbZ5Tv56DO3QODm6IptBdEx/view)
+ヒトミの修正前後を同じ姿勢で比較する画像
 
 採用設定はLinearのトーンマッパーとFilamentのSDR出力変換。照明の強さとカメラ露出を保ち、背景色はsRGBから線形に変換してクリア色に渡す。床には陰影を読める明度差を付けた。修正版のグレー背景の中央値は指定どおりRGB (130, 135, 139)、床は (88, 93, 97)。ワイヤーの線は白のunlitマテリアルを使い、暗色・グレー・明色の3背景で確認した。エッジではアンチエイリアスにより背景色が混ざる。[Androidの描画設定](../../app/src/main/java/io/github/doaxviewer/ViewerActivity.kt)・[床マテリアル](../../app/src/main/materials/stage.mat)
 
