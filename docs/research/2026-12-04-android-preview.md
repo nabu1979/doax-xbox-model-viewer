@@ -59,4 +59,4 @@ DOAXの保存GLBはホストから出力した同じ姿勢と位置・法線・U
 
 Android 11（API 30）のarm64命令変換対応エミュレーターで、配布ファイルをインストールし、端末内にあるAPKのSHA-256、パッケージのABI（arm64-v8a）、バージョン23を再確認した。ViewerActivityの起動と前面表示を確認した。Pixel 10a実機でのこの版の起動は未確認。
 
-Driveの保存先からAPKを取得できること、および保存先のバイト数とSHA-256がビルド時と一致することを確認した。[Pixel 10a向けAPKをダウンロード](https://drive.google.com/file/d/1yVQjwSiVIxoJkJUL4Pq5F5s5PqFVyTvO/view)
+Driveの保存先からAPKを取得できること、および保存先のバイト数とSHA-256がビルド時と一致することを確認した。Pixel 10a向け
