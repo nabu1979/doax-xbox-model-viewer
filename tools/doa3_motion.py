@@ -488,8 +488,13 @@ def pose_matrices(exe, offsets, pose, *, wrists=False):
     # the pelvis sits at the root channels (ch0, ch1, ch2); only the height
     # ch1 separates the two frames. Restore the horizontal root travel
     # (ch0, ch2) on each target below so the solver sees every target in
-    # the pelvis frame. The pelvis position still carries the travel.
+    # the pelvis frame.
+    # Playback is in place, as in DOAX and DOA2U: the root's horizontal
+    # channels are zeroed, so the pelvis stays at (0, ch1, 0) -- horizontal
+    # position fixed, height still following ch1 -- and the targets are
+    # already in that frame, so the restoration below adds zero.
     pose = list(pose)
+    pose[0] = pose[2] = 0.0
     bones = [identity() for _ in range(17)]
     bones[2] = joint(identity(), pose[:3], pose[3:6])
     bones[0] = joint(bones[2], offsets[0], pose[6:9])
