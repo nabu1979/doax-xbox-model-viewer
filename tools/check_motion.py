@@ -13,19 +13,69 @@ def rows(glb, index, fmt):
     return list(struct.iter_unpack('<'+fmt, glb.view(glb.doc['accessors'][index]['bufferView'])))
 
 
-def compare_pose(live, matrices, baked):
+def logical_meshes(live):
+    """Recover original draw order and global joint IDs across Filament palettes."""
+    nodes = live.doc['nodes']
+    palettes = [[int(nodes[j]['name'].removeprefix('joint_')) for j in s['joints']] for s in live.doc['skins']]
+    assert all(0 < len(p) <= 256 for p in palettes)
+    skin = {n['mesh']: palettes[n['skin']] for n in nodes if 'mesh' in n}
+    groups = {}
+    for i, part in enumerate(live.doc['meshes']):
+        source = part.get('extras', {}).get('sourceMesh', i)
+        assert source == i or source in groups
+        groups.setdefault(source, []).append((part, skin[i]))
+    for group in groups.values():
+        first = group[0][0]
+        base = first['primitives'][0]
+        attrs = base['attributes']
+        count = live.doc['accessors'][attrs['POSITION']]['count']
+        ids = [None] * count
+        primitives = []
+        for part, palette in group:
+            drawers = part['primitives']
+            local = rows(live, drawers[0]['attributes']['JOINTS_0'], '4H')
+            assert len(local) == count and part.get('weights') == first.get('weights')
+            used = set()
+            for draw in drawers:
+                assert draw['attributes'] == drawers[0]['attributes']
+                assert all(draw['attributes'][k] == v for k,v in attrs.items() if k != 'JOINTS_0')
+                assert draw.get('targets') == base.get('targets')
+                if len(group) > 1:
+                    used.update(v for v, in rows(live, draw['indices'], 'H'))
+            for v in (used if len(group) > 1 else range(count)):
+                global_ids = tuple(palette[j] for j in local[v])
+                assert ids[v] is None or ids[v] == global_ids
+                ids[v] = global_ids
+            primitives.extend(drawers)
+        assert all(row is not None for row in ids)
+        yield first, primitives, ids
+
+
+def compare_pose(live, matrices, baked, chest_weight=None, blink=0.):
     errors = {'POSITION': 0., 'NORMAL': 0.}
-    for source, static in zip(live.doc['meshes'], baked.doc['meshes'], strict=True):
-        for a,b in zip(source['primitives'], static['primitives'], strict=True):
+    for (source, primitives, ids), static in zip(logical_meshes(live), baked.doc['meshes'], strict=True):
+        for a,b in zip(primitives, static['primitives'], strict=True):
             assert a['material'] == b['material']
             assert rows(live,a['indices'],'H') == rows(baked,b['indices'],'H')
         attrs = source['primitives'][0]['attributes']
         expected = static['primitives'][0]['attributes']
         assert rows(live,attrs['TEXCOORD_0'],'2f') == rows(baked,expected['TEXCOORD_0'],'2f')
-        ids = rows(live,attrs['JOINTS_0'],'4H')
         weights = rows(live,attrs['WEIGHTS_0'],'4f')
         for name in errors:
-            for v,bones,w,target in zip(rows(live,attrs[name],'3f'), ids, weights,
+            vertices = rows(live,attrs[name],'3f')
+            targets = source['primitives'][0].get('targets')
+            if name == 'POSITION' and targets:
+                if len(targets) == 1:
+                    amounts = [blink]
+                elif chest_weight is None:
+                    amounts = source['weights']
+                else:
+                    amounts = [max(0., chest_weight), max(0., -chest_weight)]
+                for target, amount in zip(targets, amounts, strict=True):
+                    delta = rows(live,target['POSITION'],'3f')
+                    vertices = [tuple(x + amount*d for x,d in zip(v,row))
+                                for v,row in zip(vertices,delta,strict=True)]
+            for v,bones,w,target in zip(vertices, ids, weights,
                                          rows(baked,expected[name],'3f'), strict=True):
                 out = [0.,0.,0.]
                 for bone, weight in zip(bones,w):
@@ -39,6 +89,7 @@ def compare_pose(live, matrices, baked):
                     out = [x/length for x in out]
                 errors[name] = max(errors[name], *(abs(x-y) for x,y in zip(out,target)))
     assert live.doc['materials'] == baked.doc['materials']
+    assert len(live.doc['images']) == len(baked.doc['images'])
     for i in range(len(live.doc['images'])):
         assert live.bitmap(i) == baked.bitmap(i)
     assert max(errors.values()) < 1e-5, errors
@@ -63,9 +114,11 @@ def main():
             poses = [standing, (other,0), (other,session.catalog[other]//2)]
             path = Path(tmp)/'sample.glb'
             for slot,tick in poses:
-                matrices = list(struct.iter_unpack('<16f', session.matrices(slot,tick)))
+                frame = session.frame(slot,tick)
+                matrices = list(struct.iter_unpack('<16f',frame[:-4]))
+                signed, = struct.unpack_from('<f',frame,len(frame)-4)
                 session.save(slot,tick,path)
-                errors = compare_pose(live,matrices,Glb(path.read_bytes()))
+                errors = compare_pose(live,matrices,Glb(path.read_bytes()),signed)
                 print(key,slot,tick,errors,flush=True)
 
 

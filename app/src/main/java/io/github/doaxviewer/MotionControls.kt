@@ -5,17 +5,14 @@ import android.view.View
 import android.widget.*
 import org.json.JSONObject
 
-data class Motion(val slot: Int, val frames: Int) {
-    override fun toString() = "モーション %03d".format(slot)
-}
-
-class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (Int) -> Unit,
-                     val toggle: () -> Unit) : LinearLayout(context) {
-    private val picker = Spinner(context)
+class MotionControls(context: Context, openPicker: () -> Unit, val seek: (Int) -> Unit,
+                     val toggle: () -> Unit, optionChanged: () -> Unit) : LinearLayout(context) {
+    private val picker = Button(context)
     private val play = ImageButton(context)
     private val bar = SeekBar(context)
     private val counter = TextView(context)
-    private var motions = emptyList<Motion>()
+    var motions = emptyList<Motion>()
+        private set
     var motion: Motion? = null
         private set
 
@@ -25,7 +22,8 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
             isBaselineAligned = false
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        picker.minimumHeight = dp(CONTROL_HEIGHT_DP)
+        styleButton(picker)
+        picker.setOnClickListener { openPicker() }
         picker.contentDescription = "モーション選択"
         top.addView(picker, LayoutParams(0, -2, 1f))
         playing(false)
@@ -35,18 +33,27 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
         addView(top)
         val bottom = LinearLayout(context)
         bottom.gravity = android.view.Gravity.CENTER_VERTICAL
+        val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        for ((key, label) in listOf("loop" to "ループ", "continuous" to "連続", "slow" to "0.5x")) {
+            val chip = ToggleButton(context).apply {
+                textOn = label
+                textOff = label
+                textSize = 12f
+                styleChoice(this)
+                setPadding(dp(6), 0, dp(6), 0)
+                isChecked = prefs.getBoolean(key, key == "loop")
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                    optionChanged()
+                }
+            }
+            bottom.addView(chip, LayoutParams(-2, dp(CONTROL_HEIGHT_DP)).apply { rightMargin = dp(2) })
+        }
         bar.minimumHeight = dp(24)
         bar.contentDescription = "フレーム"
         bottom.addView(bar, LayoutParams(0, -2, 1f))
         bottom.addView(counter)
         addView(bottom)
-        picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val next = motions.getOrNull(position) ?: return
-                if (motion != next) { activate(next); select(next) }
-            }
-        }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(v: SeekBar) {}
             override fun onStopTrackingTouch(v: SeekBar) {}
@@ -59,24 +66,35 @@ class MotionControls(context: Context, val select: (Motion) -> Unit, val seek: (
 
     fun bind(info: JSONObject, slot: Int, tick: Int) {
         val clips = info.getJSONArray("clips")
+        val commonBase = info.optInt("commonMotionBase", Int.MAX_VALUE)
+        val tagBase = info.optInt("tagMotionBase", Int.MAX_VALUE)
+        val tagSlots = info.optInt("tagSlots", 1)
+        val partners = info.optJSONObject("tagPartners")
+        val paired = info.optJSONObject("pairedTags")
         motions = (0 until clips.length()).map {
             val row = clips.getJSONArray(it)
-            Motion(row.getInt(0), row.getInt(1))
-        }
+            val key = row.getInt(0)
+            Motion(key, row.getInt(1), commonSlot = if (key in commonBase until tagBase) key - commonBase else null,
+                tagSlot = if (key >= tagBase) (key - tagBase) % tagSlots else null,
+                partner = if (key >= tagBase) partners?.getString(((key - tagBase) / tagSlots).toString()) else null,
+                partnerSlot = if (paired?.has(key.toString()) == true) paired.getInt(key.toString()) else null)
+        }.sortedWith(compareBy(Motion::displayNumber, Motion::slot))
         val index = motions.indexOfFirst { it.slot == slot }
         activate(motions[index])
-        picker.adapter = ArrayAdapter(context, android.R.layout.simple_spinner_item, motions).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        picker.setSelection(index, false)
         showFrame(tick)
         visibility = VISIBLE
     }
 
     private fun activate(next: Motion) {
         motion = next
+        picker.text = next.toString()
         bar.max = next.frames - 1
     }
+    fun showClip(next: Motion) {
+        if (motion == next) return
+        activate(next)
+    }
+
     fun playing(value: Boolean) {
         play.setImageResource(if (value) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
         play.contentDescription = if (value) "一時停止" else "再生"

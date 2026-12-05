@@ -1,19 +1,14 @@
 material {
-    name : StudioStage,
-    shadingModel : lit,
-    parameters : [ { type : float, name : grid } ]
+    name : ModelShadow,
+    shadingModel : unlit,
+    blending : transparent,
+    shadowMultiplier : true,
+    depthWrite : false,
+    culling : none
 }
 fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
-        vec2 cell = getWorldPosition().xz / 0.25;
-        vec2 width = max(fwidth(cell), vec2(0.0001));
-        vec2 distanceInPixels = abs(fract(cell + 0.5) - 0.5) / width;
-        float line = 1.0 - smoothstep(0.2, 1.15, min(distanceInPixels.x, distanceInPixels.y));
-        line *= 1.0 - smoothstep(0.18, 0.55, max(width.x, width.y));
-        vec3 surface = mix(vec3(0.17, 0.185, 0.20), vec3(0.29, 0.31, 0.32), line * materialParams.grid);
-        material.roughness = 1.0;
-        material.reflectance = 0.0;
-        material.baseColor = vec4(surface, 1.0);
+        material.baseColor = vec4(0.0, 0.0, 0.0, 0.32);
     }
 }

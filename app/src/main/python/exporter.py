@@ -5,6 +5,8 @@ import struct
 import pkgutil
 from pathlib import Path
 
+from doa2u_cloth_lighting import ClothFace
+from chest import posed_positions, vertex_shapes
 from disc import Disc
 from joints import bend
 import model_format as mf
@@ -79,7 +81,7 @@ def draw_palette(rig, model, draw, mesh):
     return ops, weights
 
 
-def add_part(doc, label, model, draws, rig, offsets, world):
+def add_part(doc, label, model, draws, rig, offsets, world, bindings=None, chest_weight=0., eyelids=None, blink=0.):
     mats = {}
     for draw in draws:
         oid = draw["object"]
@@ -90,7 +92,21 @@ def add_part(doc, label, model, draws, rig, offsets, world):
         else:
             ops, weights = draw_palette(rig,model,draw,mesh)
         matrices = mf.palette_matrices(ops, offsets, world)
-        pos = [apply(matrices,w,v,True) for v,w in zip(mesh.positions,weights)]
+        if 'matrix' in draw:
+            matrices = [draw['matrix']]
+        if 'local_offset' in draw:
+            from secondary import transform
+            matrix, = matrices
+            matrix[12:15] = transform(matrix, draw['local_offset'])
+        scale = draw.get('seed_scale',1.) * draw.get('scale',1.)
+        if scale != 1.:
+            matrices = [[v*scale if i<12 else v for i,v in enumerate(m)] for m in matrices]
+        positions = mesh.positions
+        if eyelids and oid in eyelids:
+            positions = posed_positions(positions, vertex_shapes(mesh, eyelids[oid]), blink)
+        elif bindings and oid in bindings:
+            positions = posed_positions(positions, vertex_shapes(mesh, bindings[oid]), chest_weight)
+        pos = [apply(matrices,w,v,True) for v,w in zip(positions,weights)]
         normals = [apply(matrices,w,v,False) for v,w in zip(mesh.normals,weights)]
         attrs = dict(POSITION=doc.accessor(pos,'VEC3',target=34962,bounds=True),
                      NORMAL=doc.accessor(normals,'VEC3',target=34962),
@@ -129,10 +145,52 @@ def add_materials(doc, label, model, mats):
         return decoded[index]
 
     # Keep image order identical to the existing one-stage exports.
-    for key in sorted(mats, key=lambda k: k if isinstance(k,tuple) else (k,-1)):
-        i = key[0] if isinstance(key,tuple) else key
-        tex,rgba = pixels(i)
-        if isinstance(key,tuple):
+    textured = []
+    for key, index in mats.items():
+        if isinstance(key, ClothFace):
+            continue
+        if isinstance(key, mf.ReflectionTexture):
+            # Both retail stages use camera-space lookup coordinates. The
+            # portable base color is the opaque first map's linear-light mean.
+            _, rgba = pixels(key.texture)
+            if min(rgba[3::4]) != 255:
+                raise ValueError("Unsupported translucent reflection map")
+            linear = [(v / 255 / 12.92 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                      for v in range(256)]
+            count = len(rgba) // 4
+            color = [round(math.fsum(linear[v] for v in rgba[c::4]) / count, 7) for c in range(3)]
+            j['materials'][index] = dict(name=f'{label}_{key.texture}_reflection', doubleSided=True,
+                pbrMetallicRoughness=dict(baseColorFactor=[*color, 1.], metallicFactor=0, roughnessFactor=1))
+        elif isinstance(key, mf.DiffuseMaterial):
+            j['materials'][index] = dict(doubleSided=True, alphaMode='OPAQUE',
+                pbrMetallicRoughness=dict(baseColorFactor=key.rgba, metallicFactor=0, roughnessFactor=1))
+        else:
+            textured.append(key)
+    def texture_order(key):
+        if isinstance(key, mf.UvOverlay):
+            return (key.base, key.overlay, 1)
+        return key if isinstance(key, tuple) else (key, -1)
+
+    for key in sorted(textured, key=texture_order):
+        i = texture_order(key)[0]
+        tex, rgba = pixels(i)
+        name = f'{label}_{i}'
+        if isinstance(key, mf.UvOverlay):
+            layer, over = pixels(key.overlay)
+            if (layer.width, layer.height) != (tex.width, tex.height) or min(rgba[3::4]) != 255:
+                raise ValueError("Unsupported UV overlay dimensions or base alpha")
+            # The second stage blends the opaque base with itself. The third
+            # blends all four channels with the overlay at the same UV.
+            merged = bytearray(rgba)
+            for pos in range(0, len(over), 4):
+                alpha = over[pos+3]
+                for channel in range(pos, pos+4):
+                    mixed = over[channel]*alpha + rgba[channel]*(255-alpha)
+                    merged[channel] = (mixed+127)//255
+            rgba = bytes(merged)
+            name += f'_uv{key.overlay}'
+        elif isinstance(key, tuple):
+            name += f'_env{key[1]}'
             # A view-dependent environment lookup has no direct glTF equivalent.
             # Bake its average alpha-weighted reflection into the textured color.
             _, env = pixels(key[1])
@@ -151,15 +209,26 @@ def add_materials(doc, label, model, mats):
         j['bufferViews'].append(dict(buffer=0,byteOffset=len(doc.binary),byteLength=len(png)))
         doc.binary.extend(png)
         index = len(j['images'])
-        name = f'{label}_{i}' if key == i else f'{label}_{i}_env{key[1]}'
         j['images'].append(dict(name=name,bufferView=view,mimeType='image/png'))
         j['textures'].append(dict(source=index))
         j['materials'][mats[key]] = dict(name=name,doubleSided=True,
             alphaMode='BLEND' if min(rgba[3::4])<255 else 'OPAQUE',
             pbrMetallicRoughness=dict(baseColorTexture=dict(index=index),metallicFactor=0,roughnessFactor=1))
 
+    for key, index in mats.items():
+        if isinstance(key, ClothFace):
+            base = j['materials'][mats[key.texture]]
+            if base['alphaMode'] != 'OPAQUE':
+                raise ValueError('Expected opaque Disc 2 cloth')
+            j['materials'][index] = dict(base, name=base['name'] + '_corner_' + str(key.vertices[0]),
+                                         extensions={'KHR_materials_unlit': {}})
+            used = j.setdefault('extensionsUsed', [])
+            if 'KHR_materials_unlit' not in used:
+                used.append('KHR_materials_unlit')
 
-def convert(exe, character, body, companion, suit, suit_cat, motion):
+
+def convert(exe, character, body, companion, suit, suit_cat, motion, chest_bindings=(None, None), chest_weight=0.,
+            eyelids=None, blink=0., attachments=()):
     rig = Rig(exe)
     offsets, world = rig.solve(character,motion)
     body, joints = bend(body,companion,world)
@@ -169,8 +238,11 @@ def convert(exe, character, body, companion, suit, suit_cat, motion):
     suit_draws, skipped = mf.companion_draws(suit_cat)
     if skipped:
         raise ValueError("未対応の衣装描画コマンドです。")
-    add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world)
-    add_part(doc,character["title"],suit,suit_draws,rig,offsets,world)
+    add_part(doc,character["stem"],body,body_draws+joints,rig,offsets,world,chest_bindings[0],chest_weight,eyelids,blink)
+    if attachments and character['tick'] == 0:
+        from secondary import SEED_SCALE
+        attachments = [draw if 'matrix' in draw else dict(draw, seed_scale=SEED_SCALE) for draw in attachments]
+    add_part(doc,character["title"],suit,[*suit_draws, *attachments],rig,offsets,world,chest_bindings[1],chest_weight)
     return pack(doc)
 
 

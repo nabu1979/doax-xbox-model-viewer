@@ -232,6 +232,12 @@ def look_angles(t, s, body, p):
                  for angles,w in ((neck,0.3),(head,0.7)))
 
 
+def torso_chain(root, offsets, pose):
+    hips = joint(root, [0, pose[1], 0], pose[3:6])
+    spine = joint(hips, offsets[23], pose[44:47])
+    return hips, spine, joint(spine, offsets[0], pose[6:9])
+
+
 def solve_skeleton(tables, channels, targets):
     """Return 32 matrices, leaving inputs unchanged; reject malformed input."""
     t, s = tables, targets
@@ -278,9 +284,7 @@ def solve_skeleton(tables, channels, targets):
     t = dict(t,offsets=rounded(t['offsets']),alternate_offsets=rounded(t['alternate_offsets']))
     b = [identity() for _ in range(32)]
     b[15] = rotate(translate(identity(),s['position']),1,s['heading'])
-    b[2] = joint(b[15],[0,p[1],0],p[3:6])
-    b[23] = joint(b[2],t['offsets'][23],p[44:47])
-    b[0] = joint(b[23],t['offsets'][0],p[6:9])
+    b[2], b[23], b[0] = torso_chain(b[15], t['offsets'], p)
     correct_terrain(t,s,b)
     for i,c in ((20,50),(16,52)):
         b[i] = rotate(rotate(translate(b[0],t['offsets'][i]),1,p[c+1]),2,p[c])

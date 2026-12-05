@@ -60,9 +60,18 @@ def read_entries(source):
                and entry.offset < offset + size for entry in entries):
             continue
         source.seek(offset)
-        names = [source.read(48)[:32].split(b"\0", 1)[0].decode("ascii", errors="replace")
-                 for _ in entries]
-        return [Entry(entry.offset, entry.size, name) for entry, name in zip(entries, names)]
+        named = []
+        # A SAF-backed ISO may need a provider request for every range read.
+        # Read adjacent directory records together, with a bounded buffer.
+        for start in range(0, count, 1024):
+            batch = entries[start:start+1024]
+            records = source.read(48 * len(batch))
+            if len(records) != 48 * len(batch):
+                raise ValueError("Truncated AFS filename table")
+            for entry, (raw_name,) in zip(batch, struct.iter_unpack("<32s16x", records)):
+                name = raw_name.split(b"\0", 1)[0].decode("ascii", errors="replace")
+                named.append(Entry(entry.offset, entry.size, name))
+        return named
     return entries
 
 

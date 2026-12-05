@@ -1,0 +1,25 @@
+material {
+    name : Disc2ClothLighting,
+    shadingModel : unlit,
+    // The viewer casts skinned VSM shadows. Filament 1.56 only emits that depth
+    // variant for shadow-enabled materials. Supply the original corner light
+    // after lighting so scene lights cannot shade these triangles a second time.
+    shadowMultiplier : true,
+    postLightingBlending : opaque,
+    flipUV : false,
+    requires : [uv0, color],
+    culling : none,
+    parameters : [
+        { type : sampler2d, name : baseColor },
+        { type : float3, name : cornerLight },
+        { type : bool, name : clay }
+    ]
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float light = dot(getColor().rgb, materialParams.cornerLight);
+        vec3 albedo = materialParams.clay ? vec3(0.58, 0.55, 0.52) : texture(materialParams_baseColor, getUV0()).rgb;
+        material.postLightingColor = vec4(albedo * light, 1.0);
+    }
+}

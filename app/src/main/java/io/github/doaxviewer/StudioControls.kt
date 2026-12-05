@@ -3,6 +3,12 @@ package io.github.doaxviewer
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -11,10 +17,24 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 
-internal enum class Backdrop(val label: String, val color: Int, val panel: Int) {
-    DARK("暗色", 0xff252a2e.toInt(), 0xff202529.toInt()),
-    GRAY("グレー", 0xff82878b.toInt(), 0xff41474b.toInt()),
-    LIGHT("明色", 0xffe1e3e4.toInt(), 0xff555c60.toInt())
+internal enum class Backdrop(val label: String, val color: Int, val panel: Int, val alternate: Int = color) {
+    DARK("ダーク", 0xff17181c.toInt(), 0xff202126.toInt()),
+    LIGHT("ライト", 0xffe9e7e1.toInt(), 0xff55534c.toInt()),
+    CHECKER("チェッカー", 0xffc9c9c9.toInt(), 0xff484848.toInt(), 0xffa8a8a8.toInt());
+
+    fun drawable(view: View) = if (this == CHECKER) {
+        val tile = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        tile.density = Bitmap.DENSITY_NONE
+        val canvas = Canvas(tile)
+        canvas.drawColor(color)
+        val paint = Paint().apply { this.color = alternate }
+        canvas.drawRect(12f, 0f, 24f, 12f, paint)
+        canvas.drawRect(0f, 12f, 12f, 24f, paint)
+        BitmapDrawable(view.resources, tile).apply {
+            setTileModeXY(Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            isFilterBitmap = false
+        }
+    } else ColorDrawable(color)
 }
 internal enum class Finish(val label: String) { TEXTURE("通常"), WIRE("ワイヤー"), CLAY("クレイ") }
 
@@ -40,9 +60,16 @@ internal fun styleButton(button: Button, primary: Boolean = false) = button.appl
     fill(if (primary) 0xff9ce4ce.toInt() else 0xff32393c.toInt())
 }
 
+internal fun styleChoice(button: CompoundButton) = button.apply {
+    styleButton(this)
+    val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+    backgroundTintList = ColorStateList(states, intArrayOf(0xff9ce4ce.toInt(), 0xff32393c.toInt()))
+    setTextColor(ColorStateList(states, intArrayOf(0xff112d29.toInt(), Color.WHITE)))
+}
+
 internal fun showDisplayOptions(activity: Activity, backdrop: Backdrop, finish: Finish, shadows: Boolean,
-        grid: Boolean, rotate: Boolean, ready: Boolean, onBackground: (Backdrop) -> Unit, onFinish: (Finish) -> Unit,
-        onShadow: (Boolean) -> Unit, onGrid: (Boolean) -> Unit, onRotate: (Boolean) -> Unit, reset: () -> Unit, capture: () -> Unit) {
+        grid: Boolean, rotate: Boolean, onBackground: (Backdrop) -> Unit, onFinish: (Finish) -> Unit,
+        onShadow: (Boolean) -> Unit, onGrid: (Boolean) -> Unit, onRotate: (Boolean) -> Unit) {
     val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(4),dp(20),dp(2)) }
     fun choices(title: String, labels: List<String>, selected: Int, action: (Int) -> Unit) {
         box.addView(TextView(activity).apply { text = title; textSize = 14f })
@@ -73,13 +100,5 @@ internal fun showDisplayOptions(activity: Activity, backdrop: Backdrop, finish: 
     toggle("自動回転", rotate, onRotate)
     val dialog = AlertDialog.Builder(activity).setTitle("表示").setView(ScrollView(activity).apply { addView(box) })
         .setNegativeButton("閉じる", null).create()
-    for ((label, action) in listOf("視点リセット" to reset, "スクリーンショットを保存" to capture)) {
-        box.addView(Button(activity).apply {
-            text = label
-            styleButton(this)
-            isEnabled = ready
-            setOnClickListener { dialog.dismiss(); action() }
-        })
-    }
     dialog.show()
 }

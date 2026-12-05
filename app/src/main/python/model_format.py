@@ -13,9 +13,26 @@ class Mesh:
     uvs: tuple
     weights: tuple
     subsets: tuple
+    streams: tuple = ()
 
 
-def read_mesh(data, index):
+@dataclass(frozen=True)
+class DiffuseMaterial:
+    rgba: tuple
+
+
+@dataclass(frozen=True)
+class ReflectionTexture:
+    texture: int
+
+
+@dataclass(frozen=True)
+class UvOverlay:
+    base: int
+    overlay: int
+
+
+def read_mesh(data, index, *, ultimate=False):
     if data[20:24] != b'MDL\0':
         raise ValueError('Missing model user record')
     count, textures = unpack(data, 24, 'II')
@@ -31,6 +48,7 @@ def read_mesh(data, index):
     # 0x20028 supplies two UV sets; portable base color uses UV0.
     positions, normals, uvs, influences, subsets = [], [], [], [], []
     streams = {}
+    layouts = []
     cursor = offset + 32 + blocks * 32
     while True:
         tag = unpack(data, cursor, 'I')[0]
@@ -38,17 +56,39 @@ def read_mesh(data, index):
             break
         size = unpack(data, cursor + 4, 'I')[0]
         stages = unpack(data, cursor + 100, 'I')[0]
-        if (size, stages) not in ((144, 1), (176, 3)) or tag & 7 not in (0, 1, 3, 4, 5):
-            raise ValueError('Unsupported material command')
-        texture = unpack(data, cursor + 112, 'I')[0]
-        if texture >= textures:
-            raise ValueError('Invalid base color texture')
-        material = texture
-        if stages == 3:
-            reflection, special = (unpack(data, cursor+i, 'I')[0] for i in (128,144))
-            if reflection >= textures or special != 0x888:
-                raise ValueError('Unsupported layered material')
-            material = (texture, reflection)
+        kind = tag & 7
+        if ultimate and (size, stages, kind) == (128, 0, 0):
+            # The Disc 2 renderer supplies the diffuse material at +0x20
+            # and disables the unused texture stages.
+            rgba = unpack(data, cursor + 32, '4f')
+            if rgba[3] != 1. or not all(0. <= channel <= 1. for channel in rgba):
+                raise ValueError('Unsupported untextured diffuse color')
+            material = DiffuseMaterial(tuple(rgba))
+        elif ultimate and (size, stages, kind) == (192, 4, 0):
+            first, repeated, overlay, last = [unpack(data, cursor+112+16*i, '4I') for i in range(4)]
+            if (first[0] >= textures or overlay[0] >= textures or first[1:] != (0, 3, 0x400)
+                    or repeated != (first[0], 0, 4, 0x400) or overlay[1:] != (0, 4, 0x400)
+                    or last != (0x888, 0, 5, 0) or unpack(data, cursor+32, '4f') != (1.,)*4):
+                raise ValueError('Unsupported four-stage UV overlay')
+            material = UvOverlay(first[0], overlay[0])
+        else:
+            if kind == 2:
+                # Disc 2 sends this class through the direct draw path (0x288bb2).
+                if not ultimate or (size, stages) != (144, 1) or unpack(data, cursor+116, '3I') != (0, 0, 0x400):
+                    raise ValueError('Unsupported direct-draw material')
+            elif kind not in (0, 1, 3, 4, 5):
+                raise ValueError('Unsupported material command')
+            if (size, stages) not in ((144, 1), (176, 3)):
+                raise ValueError('Unsupported material command')
+            texture = unpack(data, cursor + 112, 'I')[0]
+            if texture >= textures:
+                raise ValueError('Invalid base color texture')
+            material = texture
+            if stages == 3:
+                reflection, special = (unpack(data, cursor+i, 'I')[0] for i in (128,144))
+                if reflection >= textures or special != 0x888:
+                    raise ValueError('Unsupported layered material')
+                material = (texture, reflection)
         declaration, start, triangles, topology = unpack(data, cursor + size - 16, '4I')
         if declaration not in (32, 0x20028) or topology not in (0, 2):
             raise ValueError('Unsupported subset vertex declaration or topology')
@@ -61,6 +101,7 @@ def read_mesh(data, index):
             all_indices = unpack(data, index_data, f'{indices}H')
             if any(i >= vertices for i in all_indices):
                 raise ValueError('Vertex index outside buffer')
+            layouts.append((len(positions), vertex_data, stride, vertices))
             streams[declaration] = (len(positions), all_indices)
             for i in range(vertices):
                 values = unpack(data, vertex_data+i*stride, f'{8+weights}f')
@@ -124,7 +165,16 @@ def read_mesh(data, index):
                 sign = -1 if sum(x*y for x,y in zip(normal,normals[nearest])) < 0 else 1
                 normals[i] = tuple(sign*x/length for x in normal)
     return Mesh(tuple(positions), tuple(normals), tuple(uvs),
-                tuple(influences), tuple(subsets))
+                tuple(influences), tuple(subsets), tuple(layouts))
+
+
+def companion_header(data):
+    header = list(unpack(data, 0, '5I'))
+    salt = ((header[0] // 43) * 2537) // 67
+    for i in range(1, 5):
+        header[i] = (header[i] - salt) & 0xffffffff
+        salt = salt * 59 // 67
+    return header
 
 
 def companion_draws(data, variant=0):
@@ -133,11 +183,7 @@ def companion_draws(data, variant=0):
     Secondary geometry and material mutations are reported, not simulated.
     Offsets are relative to the first companion section after header decoding.
     """
-    header = list(unpack(data, 0, '5I'))
-    salt = ((header[0] // 43) * 2537) // 67
-    for i in range(1, 5):
-        header[i] = (header[i] - salt) & 0xffffffff
-        salt = salt * 59 // 67
+    header = companion_header(data)
     base = header[1]
     if not 20 <= base < len(data):
         raise ValueError('Invalid companion section')

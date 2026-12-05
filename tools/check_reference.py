@@ -28,6 +28,25 @@ class Glb:
         a = self.doc["accessors"][index]
         return struct.iter_unpack({5123:"<H",5126:"<f"}[a["componentType"]], self.view(a["bufferView"]))
 
+    def static_normals(self, mesh, primitive):
+        """Evaluate the default pose of a static normal morph."""
+        def vectors(index):
+            accessor = self.doc['accessors'][index]
+            assert accessor['componentType'] == 5126 and accessor['type'] == 'VEC3'
+            return struct.iter_unpack('<3f', self.view(accessor['bufferView']))
+        base = vectors(primitive['attributes']['NORMAL'])
+        targets = primitive.get('targets', [])
+        if not targets:
+            return base
+        assert mesh['weights'] == [1.] and len(targets) == 1 and set(targets[0]) == {'NORMAL'}
+        def effective():
+            for normal, delta in zip(base, vectors(targets[0]['NORMAL']), strict=True):
+                if any(delta):
+                    assert abs(sum(n*n for n in normal)-1.) < 1e-5
+                    assert all(d == -n for d, n in zip(delta, normal))
+                yield tuple(a+b for a,b in zip(normal, delta))
+        return effective()
+
     def bitmap(self, index):
         png = self.view(self.doc["images"][index]["bufferView"])
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
