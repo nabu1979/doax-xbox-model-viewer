@@ -1,65 +1,65 @@
 # DOAX Viewer for Android
 
-初代Xbox『Dead or Alive Xtreme Beach Volleyball』北米版のISOから、プレイアブル8人を端末内で表示するAndroidアプリです。衣装を選び、ISO内のモーションを再生して、選んだ瞬間の姿勢をテクスチャ付きの静止GLBとして保存できます。
+An Android app that displays the 8 playable characters from an ISO of the original Xbox game *Dead or Alive Xtreme Beach Volleyball* (North American version), entirely on the device. Pick an outfit, play back motions stored in the ISO, and save the pose at any moment as a still, textured GLB.
 
-このリポジトリにゲームのデータは一切含まれていません。表示する資産は、利用者自身が用意したISOから端末内で読み取ります。
+This repository contains no game data whatsoever. Every asset shown is read on the device from an ISO that you provide yourself.
 
-**DOA2 Ultimate Disc 2** と **DOA3 日本版3.1** も再生できます。下部パネルの「タイトル / データ」で各ISOの登録・変更とタイトルの切り替えができます。
-
-
-髪や布、体の二次変形、瞬きなどの再現範囲はタイトルごとに異なります。詳細は研究記録にまとめています。
-
-**0.4.24-preview （arm64・29.7 MB）**
-
-下部メニューに「タイトル / データ」と衣装・髪型の選択をまとめ、上端の半透明タブで開閉できるようにしました。「GLB」と「スクショ」は同じサイズ・配色です。前版と同じ署名のversionCode 30です。[ビルドしたソース](https://github.com/nabu1979/doax-xbox-model-viewer/commit/73c0fd8ffe87212c564565e8984ca36cf1b2d26f)
-
-APKのSHA-256は `dbddf9c60cf9869d0f035f249b94977442b86824ae60db68082b1d49cb1f2a07` です。
-
-過去の版は [変更履歴](CHANGELOG.md) を参照。
+**DOA2 Ultimate Disc 2** and **DOA3 (Japanese version 3.1)** are also supported. Use "Title / Data" in the bottom panel to register or change each ISO and to switch titles.
 
 
-## 使い方
+The extent to which hair, cloth, body secondary motion, blinking, and similar effects are reproduced differs by title. Details are collected in the research notes.
 
-1. Android 7.0以降の64ビットARM端末にAPKをインストールし、自分で用意したISOを端末内のファイルに保存します。表示にはOpenGL ES 3.0が必要です。
-2. 初回に **タイトル / データ** で遊びたい作品の **選択** を押し、ISOを開きます。次回からは同じISOを自動で開きます。キャラクター欄から人物を選びます。
-3. キャラクターの横の **衣装** を押し、衣装を選びます。髪型のある衣装は **衣装・髪型** のタブで選びます。
-4. モーション欄でモーションを選んで **再生** を押すと再生し、**一時停止** でその瞬間に止まります。スライダーでフレームを選べます。ドラッグで回転、2本指のピンチで拡大・縮小できます。
-5. **表示** で背景や表示方法（通常・ワイヤーフレーム・クレイ）、自動回転を選べます。**視点リセット** で全身が収まる視点に戻ります。
-6. 下段の **スクショ** で、現在のモデル・背景・床を含むビューポートをPNGに保存できます。
-7. **GLB** を押すと、画面に出ているフレームの姿勢をテクスチャ付きGLBとして保存できます。Blenderでは「ファイル → インポート → glTF 2.0」で開けます。
+**0.4.24-preview (arm64, 29.7 MB)**
 
-ファイル選択と保存にはAndroid標準のドキュメント選択画面を使用します。ISOは読み取り専用で開き、必要な資産だけを読みます。
+"Title / Data" and the outfit/hairstyle selection are now grouped in the bottom menu, which opens and closes from the translucent tab at the top edge. "GLB" and "Screenshot" share the same size and colors. Signed with the same key as the previous version; versionCode 30. [Source used for this build](https://github.com/nabu1979/doax-xbox-model-viewer/commit/73c0fd8ffe87212c564565e8984ca36cf1b2d26f)
 
-### DOA2 Ultimate・DOA3の再生
+The APK's SHA-256 is `dbddf9c60cf9869d0f035f249b94977442b86824ae60db68082b1d49cb1f2a07`.
 
-下部パネル左のタイトル名から各作品のISOを1回ずつ登録します。登録後は通常画面のタイトル欄から切り替えられます。次回起動時には最後に開いたISOを使用します。
+For earlier versions, see the [changelog](CHANGELOG.md).
 
-キャラクターを選ぶと、その人物で使用できる衣装が表示されます。髪型のある衣装は「髪型」で切り替えます。モーションを選んで再生し、「GLBを保存」で表示中の姿勢を書き出します。[DOA3の衣装と髪型の対応](docs/research/2026-12-03-fighting-wardrobes.md#doa3日本版31の衣装と髪型)・[作品別の衣装番号](docs/research/2026-12-03-fighting-costume-extension.md#対応範囲と残作業)
 
-## 対応版と範囲
+## Usage
 
-DOAX北米版の `default.xbe` のSHA-256は `053d44e885fa33c1d15d909a533f39dfbd976e97eeaf67e4fdef8438ea7e5c54` です。XBEと選択した資産の内容を確認してから変換します。DOAX日本版は未検証です。反射を使う衣装では、元テクスチャから算出した平均反射色を焼き込みます。視点移動で変化する光沢は近似です。
+1. Install the APK on a 64-bit ARM device running Android 7.0 or later, and store an ISO you own as a file on the device. OpenGL ES 3.0 is required for display.
+2. On first launch, tap **Select** for the title you want under **Title / Data** and open its ISO. The same ISO is opened automatically on later launches. Pick a character from the character field.
+3. Tap **Outfit** next to the character and choose an outfit. For outfits with hairstyles, choose under the **Outfit / Hairstyle** tab.
+4. Choose a motion in the motion field and press **Play** to play it; **Pause** stops it at that moment. The slider selects a frame directly. Drag to rotate, pinch with two fingers to zoom.
+5. Under **Display**, choose the background, the render mode (normal, wireframe, clay), and auto-rotation. **Reset View** returns to a framing that fits the whole body.
+6. **Screenshot** in the lower row saves the current viewport, including the model, background, and floor, as a PNG.
+7. **GLB** saves the pose of the frame on screen as a textured GLB. In Blender, open it via "File → Import → glTF 2.0".
 
-## スペース版とインターフェース計画
+File picking and saving use Android's standard document picker. The ISO is opened read-only, and only the assets needed are read.
 
-このアプリのWeb移植版（Museスペース「DOAX」）がある。ISOは端末側のファイルを直接参照し、ブラウザ上で同じ変換・表示を行う。スペース版のソースと移植記録は `space-port` ブランチに置く。
+### Playing DOA2 Ultimate and DOA3
 
-スペース版で再設計したインターフェース（常時全画面表示＋右端レール）は、Androidアプリ側への実装予定として [インターフェース設計](docs/space-interface-plan.md) に記載する。
+Register each title's ISO once from the title name at the left of the bottom panel. After that, switch titles from the title field on the main screen. On the next launch, the last ISO used is opened.
 
-スペース版は原典アプリの誤りには合わせず、正しい側へ直す方針で開発している。意図的な差分は `space-port` ブランチ側の記録に残す。
+Selecting a character shows the outfits that character can use. Outfits with hairstyles are switched under "Hairstyle". Choose a motion to play it, and use "Save GLB" to export the displayed pose. [DOA3 outfit and hairstyle correspondence](docs/research/2026-12-03-fighting-wardrobes.md#doa3日本版31の衣装と髪型) · [Outfit numbers by title](docs/research/2026-12-03-fighting-costume-extension.md#対応範囲と残作業)
 
-## ビルドと照合
+## Supported versions and scope
 
-JDK 17、Android SDK Platform 35、Build Tools 35.0.0を使用します。Gradle Wrapperが指定のGradleと依存ライブラリを取得します。スマホ上の実行にはネット接続は不要です。
+The SHA-256 of `default.xbe` in the North American version of DOAX is `053d44e885fa33c1d15d909a533f39dfbd976e97eeaf67e4fdef8438ea7e5c54`. The XBE and the contents of the selected assets are verified before conversion. The Japanese version of DOAX is unverified. For outfits that use reflections, an average reflection color computed from the original textures is baked in. Specular highlights that change with the viewpoint are approximated.
+
+## The space port and the interface plan
+
+There is a web port of this app (the Muse space "DOAX"). It references the ISO file on the device directly and performs the same conversion and display in the browser. The port's source and porting notes live on the `space-port` branch.
+
+The interface redesigned for the space port (always-fullscreen display with a rail on the right edge) is documented as a planned implementation for the Android app in the [interface plan](docs/space-interface-plan.md).
+
+The space port does not follow the original app where the original is wrong; it fixes things toward the correct side. The intentional differences are recorded on the `space-port` branch.
+
+## Building and verification
+
+Building uses JDK 17, Android SDK Platform 35, and Build Tools 35.0.0. The Gradle Wrapper fetches the specified Gradle and dependency libraries. No network connection is needed to run the app on a phone.
 
 ```sh
 ./gradlew :app:assembleArm64Debug
 ./gradlew :app:assembleEmulatorDebug
 ```
 
-スマホ用の出力は `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`、x86_64エミュレーター用は `app/build/outputs/apk/emulator/debug/app-emulator-debug.apk` です。KotlinとFilamentで表示し、Chaquopyで同梱したPython変換コードを動かします。ゲームの資産は利用者のISOから読み取ります。[ソースとライセンス](NOTICE.md)
+The phone build is output to `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`, and the x86_64 emulator build to `app/build/outputs/apk/emulator/debug/app-emulator-debug.apk`. Display is done in Kotlin with Filament, and the bundled Python conversion code runs under Chaquopy. Game assets are read from the user's ISO. [Sources and licenses](NOTICE.md)
 
-床とDOA2Uの布に使うFilamentマテリアルはコンパイル済みです。マテリアルを編集したときはFilament 1.56.0の `matc` で再生成できます。
+The Filament materials used for the floor and DOA2U cloth are precompiled. If you edit a material, regenerate it with `matc` from Filament 1.56.0.
 
 ```sh
 matc -p mobile -a opengl -o app/src/main/assets/stage.filamat app/src/main/materials/stage.mat
@@ -67,9 +67,9 @@ matc -p mobile -a opengl -o app/src/main/assets/grid.filamat app/src/main/materi
 matc -p mobile -a opengl -a vulkan -o app/src/main/assets/cloth_corner.filamat app/src/main/materials/cloth_corner.mat
 ```
 
-布の材質を更新したときは、同じバージョンの `matinfo app/src/main/assets/cloth_corner.filamat` で、GLSLとVulkanの両方に `SKN|DEP|VSM`（0x58）があることを確認します。これは影をオンにして動く布を表示するときに使う頂点シェーダーです。
+When updating the cloth material, check with the same version of `matinfo app/src/main/assets/cloth_corner.filamat` that both the GLSL and Vulkan outputs contain `SKN|DEP|VSM` (0x58). This is the vertex shader used when displaying moving cloth with shadows on.
 
-変換結果はPC上でも検証できます。Python 3.11以降で下記を実行します。2番目のコマンドには対応版ISOと、研究で生成した8人分の参照ZIPを指定します。メッシュ構造・三角形・UV・画像を照合し、頂点・法線の最大誤差を出力します。
+Conversion results can also be verified on a PC. With Python 3.11 or later, run the following. The second command takes a supported ISO and the reference ZIP of all 8 characters generated during research. It cross-checks mesh structure, triangles, UVs, and images, and prints the maximum vertex and normal errors.
 
 ```sh
 python -m unittest discover -s tests
@@ -78,35 +78,35 @@ python tools/check_motion.py /path/to/game.iso
 python tools/check_wardrobe.py /path/to/game.iso
 ```
 
-`check_motion.py` は全モーションの先頭・中央・末尾の行列を評価し、各キャラクターの3姿勢について、表示用スキンから計算した頂点・法線と静止GLBを照合します。
+`check_motion.py` evaluates the matrices at the start, middle, and end of every motion, and for three poses per character cross-checks the vertices and normals computed from the display skin against a still GLB.
 
-## 研究記録
+## Research notes
 
-- [DOAXの着用者別の結びひもとAndroid検証](docs/research/2026-12-02-doax-wardrobe-ties.md)
-- [DOA2 UltimateとDOA3のかすみの髪と顔の頂点の比較](docs/research/2026-12-02-fighting-head-strands.md)
-- [Siriusの結びひもと衣装12着の二次変形](docs/research/2026-12-02-sirius-attachments.md)
-- [Spicaの14本の連鎖、着替え時の視点とメニューの検証](docs/research/2026-12-02-spica-and-wardrobe-view.md)
+- [Per-wearer ties in DOAX and Android verification](docs/research/2026-12-02-doax-wardrobe-ties.md)
+- [Comparing Kasumi's hair and face vertices between DOA2 Ultimate and DOA3](docs/research/2026-12-02-fighting-head-strands.md)
+- [Sirius ties and secondary motion in 12 outfits](docs/research/2026-12-02-sirius-attachments.md)
+- [Spica's 14 chains, and view/menu verification when changing outfits](docs/research/2026-12-02-spica-and-wardrobe-view.md)
 
-- [Androidのカメラ操作と換算値](docs/research/2026-12-02-orbit-camera.md)
-- [エレナの髪・リボンと衣装パーツの二次更新](docs/research/2026-12-02-doax-strands.md)
+- [Android camera controls and conversion values](docs/research/2026-12-02-orbit-camera.md)
+- [Helena's hair and ribbon, and secondary updates to outfit parts](docs/research/2026-12-02-doax-strands.md)
 
-- [3作の瞬き・口の形・胸の変形を比較](docs/research/2026-12-02-face-and-chest.md)
-- [DOAXの胸と水着の二次変形を元のXBEと照合](docs/research/2026-12-02-doax-chest.md)
-- [Androidの肌色・照明・色変換の比較](docs/research/2026-12-02-display-color.md)
-- [ゲーム内の動作単位とMOTスロットの調査](docs/research/2026-12-02-action-banks.md)
-- [DOA2 Ultimateのかすみの胸像と、首の継ぎ目の35フレーム検証](docs/research/2026-12-02-doa2u-kasumi-bust.md)
-- [DOA2 Ultimateのかすみの頭部・髪・両眼の検証](docs/research/2026-12-02-doa2u-kasumi-head.md)
-- [DOA3のかすみの行動0をISOから姿勢付きGLBにする](docs/research/2026-12-02-doa3-kasumi-motion.md)
-- [DOA3のかすみの全身と12か所の関節の検証](docs/research/2026-12-02-doa3-kasumi-body.md)
-- [DOA3のかすみの瞳・首・胸像GLBの検証](docs/research/2026-12-02-doa3-kasumi-bust.md)
-- [DOA2 Ultimate・DOA3のディスク調査](docs/research/2026-12-02-title-inventory.md)
+- [Comparing blinking, mouth shapes, and chest deformation across the three titles](docs/research/2026-12-02-face-and-chest.md)
+- [Cross-checking DOAX chest and swimsuit secondary motion against the original XBE](docs/research/2026-12-02-doax-chest.md)
+- [Comparing skin tone, lighting, and color conversion on Android](docs/research/2026-12-02-display-color.md)
+- [In-game action units and MOT slots](docs/research/2026-12-02-action-banks.md)
+- [Kasumi's bust in DOA2 Ultimate and a 35-frame verification of the neck seam](docs/research/2026-12-02-doa2u-kasumi-bust.md)
+- [Verifying Kasumi's head, hair, and eyes in DOA2 Ultimate](docs/research/2026-12-02-doa2u-kasumi-head.md)
+- [Turning Kasumi's action 0 in DOA3 from the ISO into a posed GLB](docs/research/2026-12-02-doa3-kasumi-motion.md)
+- [Verifying Kasumi's full body and 12 joints in DOA3](docs/research/2026-12-02-doa3-kasumi-body.md)
+- [Verifying Kasumi's pupils, neck, and bust GLB in DOA3](docs/research/2026-12-02-doa3-kasumi-bust.md)
+- [Disc survey of DOA2 Ultimate and DOA3](docs/research/2026-12-02-title-inventory.md)
 
-- [Android 0.4.0の表示・接地と保存の検証](docs/research/2026-12-02-viewer-ui.md)
-- [全328衣装の登録表、着用条件と検証](docs/research/2026-12-02-wardrobe.md)
-- [全8人のモーション選択と停止姿勢の検証](docs/research/2026-12-02-motion-viewer.md)
+- [Display, grounding, and saving verification in Android 0.4.0](docs/research/2026-12-02-viewer-ui.md)
+- [Registry of all 328 outfits, wear conditions, and verification](docs/research/2026-12-02-wardrobe.md)
+- [Motion selection and stopped-pose verification for all 8 characters](docs/research/2026-12-02-motion-viewer.md)
 
-- [2026-12-02　プレイアブルキャラクター全8人の立ち姿GLB](docs/research/2026-12-02-standing-roster.md) — 新たに5人の初期衣装・モーション・関節を確認。エレナの頭部メッシュのストリップも記録。
-- [2026-12-01　ヒトミ・あやね・かすみの立ち姿GLB](docs/research/2026-12-01-standing-trio.md) — 衣装とモーションの項目番号、32本の骨行列と関節の照合、Blenderでの検証結果。
-- [2026-12-01　ヒトミ＋Ariesの静止全身GLBと関節の検証](docs/research/2026-12-01-hitomi-bind.md) — XBE由来の基準姿勢、CAT第4節の関節メッシュ8個、境界頂点298個の照合。
-- [2026-12-01　ヒトミの本体選択、衣装 Aries、顔と髪のGLB](docs/research/2026-12-01-hitomi-aries.md) — 衣装IDとAFS項目の対応、オブジェクト別の材質、Blenderでの読込と三方向レンダリング。
-- [2026-12-01　ヒトミの候補モデルと描画データの検証](docs/research/2026-12-01-hitomi.md) — 対応XBEの識別、AFS項目番号、三角形・テクスチャの実測、行列パレットの復号、静止GLBの合格条件。
+- [2026-12-02 Standing GLBs of all 8 playable characters](docs/research/2026-12-02-standing-roster.md) — Verified the default outfits, motions, and joints of 5 more characters. Also records the strip structure of Helena's head mesh.
+- [2026-12-01 Standing GLBs of Hitomi, Ayane, and Kasumi](docs/research/2026-12-01-standing-trio.md) — Outfit and motion item numbers, cross-checks of 32 bone matrices and joints, and Blender verification results.
+- [2026-12-01 Hitomi + Aries still full-body GLB and joint verification](docs/research/2026-12-01-hitomi-bind.md) — The reference pose derived from the XBE, 8 joint meshes in section 4 of the CAT, and a cross-check of 298 boundary vertices.
+- [2026-12-01 Hitomi's body selection, the Aries outfit, and face and hair GLBs](docs/research/2026-12-01-hitomi-aries.md) — Outfit ID to AFS entry correspondence, per-object materials, loading into Blender, and three-direction renders.
+- [2026-12-01 Verification of Hitomi's candidate model and rendering data](docs/research/2026-12-01-hitomi.md) — Identifying the supported XBE, AFS entry numbers, measured triangles and textures, matrix palette decoding, and the pass criteria for a still GLB.
