@@ -484,6 +484,12 @@ class FighterMotions(Mapping):
 
 def pose_matrices(exe, offsets, pose, *, wrists=False):
     """Fixed facing, flat ground, direct look. Reuse the two-bone IK for the static preview."""
+    # Retail limb targets are relative to the actor's ground origin, while
+    # the pelvis sits at the root channels (ch0, ch1, ch2); only the height
+    # ch1 separates the two frames. Restore the horizontal root travel
+    # (ch0, ch2) on each target below so the solver sees every target in
+    # the pelvis frame. The pelvis position still carries the travel.
+    pose = list(pose)
     bones = [identity() for _ in range(17)]
     bones[2] = joint(identity(), pose[:3], pose[3:6])
     bones[0] = joint(bones[2], offsets[0], pose[6:9])
@@ -498,6 +504,8 @@ def pose_matrices(exe, offsets, pose, *, wrists=False):
             raise ValueError("Unsupported DOA3 limb descriptor")
         if target + 3 > len(pose) or rotation + 3 > len(pose) or pole + 2 > len(pose):
             raise ValueError("Missing limb motion channel")
+        pose[target] += pose[0]
+        pose[target + 2] += pose[2]
         # The shared solver accepts three groups of channel indices and two
         # local rotations in quarter turns. DOA3 stores the upper +Z basis at
         # 0x9f004 and adds a half turn about Y for the lower -Z mesh at 0x9f09b.
