@@ -15,6 +15,8 @@ The extent to which hair, cloth, body secondary motion, blinking, and similar ef
 
 The APK's SHA-256 is `dbddf9c60cf9869d0f035f249b94977442b86824ae60db68082b1d49cb1f2a07`.
 
+Known issue: in this preview, DOA3 motion playback does not match the original game. Motions play without errors, but the poses differ. The cause is under investigation.
+
 For earlier versions, see the [changelog](CHANGELOG.md).
 
 
