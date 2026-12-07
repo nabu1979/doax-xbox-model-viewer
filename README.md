@@ -15,7 +15,7 @@ The extent to which hair, cloth, body secondary motion, blinking, and similar ef
 
 The APK's SHA-256 is `dbddf9c60cf9869d0f035f249b94977442b86824ae60db68082b1d49cb1f2a07`.
 
-Known issue: in this preview, DOA3 motion playback does not match the original game. Motions play without errors, but the poses differ. The cause is under investigation.
+Known issue: in this Android preview, DOA3 motion playback does not match the original game. The cause was later identified and fixed in the space port, with device confirmation; porting that fix back to Android is still pending. See the [space port status record](docs/research/2026-12-07-space-status.md).
 
 For earlier versions, see the [changelog](CHANGELOG.md).
 
@@ -44,11 +44,13 @@ The SHA-256 of `default.xbe` in the North American version of DOAX is `053d44e88
 
 ## The space port and the interface plan
 
-There is a web port of this app (the Muse space "DOAX"). It references the ISO file on the device directly and performs the same conversion and display in the browser. The port's source and porting notes live on the `space-port` branch.
+There is a web port of this app (the Muse space "DOAX"). It references the ISO file on the device directly and performs the same conversion and display in the browser. In addition to the three DOA titles, the space port also supports *NINJA GAIDEN Black* (USA version) for Ryu Hayabusa, Rachel, Murai, and Ayane; that title has not been ported to the Android app.
+
+The porting record lives on the `space-port` branch. The space source itself is not in this repository yet, because there is currently no extraction path from the space runtime. Research findings are recorded on `main` under `docs/research/` even though the source is not.
 
 The interface redesigned for the space port (always-fullscreen display with a rail on the right edge) is documented as a planned implementation for the Android app in the [interface plan](docs/space-interface-plan.md).
 
-The space port does not follow the original app where the original is wrong; it fixes things toward the correct side. The intentional differences are recorded on the `space-port` branch.
+The space port does not follow the original app where the original is wrong; it fixes things toward the correct side. The current state, including device-confirmed items, numeric-only checks, and unfinished items, is recorded in the [space port status record](docs/research/2026-12-07-space-status.md).
 
 ## Building and verification
 
@@ -83,6 +85,8 @@ python tools/check_wardrobe.py /path/to/game.iso
 `check_motion.py` evaluates the matrices at the start, middle, and end of every motion, and for three poses per character cross-checks the vertices and normals computed from the display skin against a still GLB.
 
 ## Research notes
+
+The complete dated list is in the [research notes index](docs/research/README.md). The entries below are a selection.
 
 - [Per-wearer ties in DOAX and Android verification](docs/research/2026-12-02-doax-wardrobe-ties.md)
 - [Comparing Kasumi's hair and face vertices between DOA2 Ultimate and DOA3](docs/research/2026-12-02-fighting-head-strands.md)
