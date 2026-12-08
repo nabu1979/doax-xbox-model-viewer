@@ -1,0 +1,10139 @@
+"use strict";
+/* DOAX Viewer pipeline — JavaScript port of the repo's Python conversion code.
+   Sources: app/src/main/python/{disc,afs_extract,model_animation,model_skeleton,
+   model_pose,model_format,texture_rip,joints,rig,wardrobe,chest,blink,secondary,
+   doax_rigid,exporter,playback}.py + tools/inspect_title.py (EDITIONS).
+   ISO bytes are only ever range-read through Blob.slice(); nothing is uploaded. */
+window.DOAXP = (function () {
+
+var f32 = Math.fround;
+function DV(buf) {
+  if (buf instanceof ArrayBuffer) return new DataView(buf);
+  return new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+/* Bounds-checked scalar readers: a raw DataView RangeError ("Offset is
+   outside the bounds of the DataView") carries no offset or context, so
+   every scalar read goes through these and fails with a descriptive
+   Error that names the offset and the buffer length instead. */
+function need(d, o, n, what) {
+  if (!(o >= 0) || o + n > d.byteLength) err(what + " outside input (offset " + o + ", need " + n + ", length " + d.byteLength + ")");
+}
+function u32(d, o) { need(d, o, 4, "u32"); return d.getUint32(o, true); }
+function i32(d, o) { need(d, o, 4, "i32"); return d.getInt32(o, true); }
+function u16(d, o) { need(d, o, 2, "u16"); return d.getUint16(o, true); }
+function i16(d, o) { need(d, o, 2, "i16"); return d.getInt16(o, true); }
+function f32r(d, o) { need(d, o, 4, "f32"); return d.getFloat32(o, true); }
+function bytesEq(d, o, s) {
+  if (o < 0 || o + s.length > d.byteLength) return false;
+  for (var i = 0; i < s.length; i++) if (d.getUint8(o + i) !== s.charCodeAt(i)) return false;
+  return true;
+}
+/* Tag an error with the pipeline stage that raised it (first tag wins),
+   keeping the original stack trace intact for the UI error log. */
+function tagStage(e, stage) { if (e && !e.stage) e.stage = stage; return e; }
+function step(stage, fn) { try { return fn(); } catch (e) { throw tagStage(e, stage); } }
+function tagPromise(stage, promise) {
+  return promise.catch(function (e) { throw tagStage(e, stage); });
+}
+function sha256Hex(buf) {
+  return crypto.subtle.digest("SHA-256", buf).then(function (h) {
+    var b = new Uint8Array(h), s = "";
+    for (var i = 0; i < b.length; i++) s += ("0" + b[i].toString(16)).slice(-2);
+    return s;
+  });
+}
+function err(msg) { throw new Error(msg); }
+
+/* ================= disc.py + inspect_title.py ================= */
+var SECTOR = 2048;
+var XBOX_MAGIC = "MICROSOFT*XBOX*MEDIA";
+var SUPPORTED_XBE = "053d44e885fa33c1d15d909a533f39dfbd976e97eeaf67e4fdef8438ea7e5c54";
+var EDITIONS = {};
+EDITIONS[SUPPORTED_XBE] = "DOAX US";
+EDITIONS["30d5bd3ff363afb72ea4d5058537013e284df0930f1921d345aeaf44af288a0c"] = "DOA2 Ultimate Disc 2";
+EDITIONS["469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df"] = "DOA3 Japan 3.1";
+EDITIONS["5fa3997b0d518a9db3867ca6ae2942c99e5349fd138f536ff56772e1a0202200"] = "NINJA GAIDEN Black";
+
+/* refetch (optional): returns a Promise<File> for a fresh snapshot of the same
+   file from its FileSystemFileHandle. A picked File can go stale on Android
+   (the backing file moves, or the picker's read grant lapses); reads then
+   reject with NotFoundError even though the ISO opened fine minutes earlier.
+   On that error the disc re-acquires the File once and retries the read.
+   `stale` is set when the file stays unreachable after re-acquiring, so the
+   UI can drop the dead registration instead of failing on every tap. */
+function Disc(file, refetch) { this.file = file; this.length = file.size; this.refetch = refetch || null; this.stale = false; this._refetching = null; }
+Disc.prototype._readOnce = function (offset, size) {
+  return this.file.slice(offset, offset + size).arrayBuffer().then(function (ab) {
+    var out = new Uint8Array(ab);
+    if (out.length !== size) err("ISOが途中で終了しました。");
+    return out;
+  });
+};
+Disc.prototype.read = function (offset, size) {
+  if (offset < 0 || size < 0 || offset + size > this.length || size > (32 << 20)) err("ISO内のファイル範囲が不正です。");
+  if (size === 0) return Promise.resolve(new Uint8Array(0));
+  var self = this;
+  return this._readOnce(offset, size).catch(function (e) {
+    if (!e || (e.name !== "NotFoundError" && e.name !== "NotReadableError")) throw e;
+    if (!self.refetch) { if (e.name === "NotFoundError") self.stale = true; throw e; }
+    if (!self._refetching) {
+      self._refetching = self.refetch().then(function (file) {
+        self._refetching = null;
+        if (file) { self.file = file; self.length = file.size; }
+      }, function (e2) { self._refetching = null; throw e2; });
+    }
+    return self._refetching.then(function () {
+      if (offset + size > self.length) err("ISO内のファイル範囲が不正です。");
+      return self._readOnce(offset, size);
+    }).catch(function (e3) {
+      if (e3 && e3.name === "NotFoundError") self.stale = true;
+      throw e3;
+    });
+  });
+};
+Disc.prototype.init = function () {
+  var self = this, bases = [0, 0x18300000, 0x0FD90000, 0x02080000], i = 0;
+  function next() {
+    if (i >= bases.length) err("Xboxのゲームパーティションが見つかりません。");
+    var base = bases[i++], offset = base + 32 * SECTOR;
+    if (offset + SECTOR > self.length) return next();
+    return self.read(offset, SECTOR).then(function (header) {
+      var d = DV(header);
+      var ok = true;
+      for (var k = 0; k < 20; k++) if (d.getUint8(k) !== XBOX_MAGIC.charCodeAt(k) || d.getUint8(SECTOR - 20 + k) !== XBOX_MAGIC.charCodeAt(k)) { ok = false; break; }
+      if (!ok) return next();
+      self.base = base;
+      self.directory = [base + u32(d, 20) * SECTOR, u32(d, 24)];
+      return self._directory(self.directory[0], self.directory[1]).then(function (root) {
+        self._root = root;
+        self.root = {};
+        root.forEach(function (e) { if (!e[3]) self.root[e[0]] = [e[1], e[2]]; });
+        return self;
+      });
+    });
+  }
+  return next();
+};
+Disc.prototype._directory = function (offset, length) {
+  if (!(14 <= length && length <= (2 << 20))) err("ISOのディレクトリ長が不正です。");
+  var self = this;
+  return this.read(offset, length).then(function (directory) {
+    var d = DV(directory), result = [], seen = {}, names = {}, pending = [0];
+    while (pending.length) {
+      var p = pending.pop();
+      if (seen[p] || p + 14 > length) err("ISOのディレクトリ索引が不正です。");
+      seen[p] = true;
+      var left = u16(d, p), right = u16(d, p + 2), sector = u32(d, p + 4), size = u32(d, p + 8);
+      var flags = d.getUint8(p + 12), n = d.getUint8(p + 13);
+      var nameBytes = directory.subarray(p + 14, p + 14 + n);
+      var name = "";
+      for (var i = 0; i < nameBytes.length; i++) name += String.fromCharCode(nameBytes[i]);
+      name = name.toLowerCase();
+      if (!n || name.length !== n || name === "." || name === ".." || /[/\\\0]/.test(name)) err("ISOのファイル名が不正です。");
+      if (names[name]) err("ISOにファイル名の重複があります。");
+      names[name] = true;
+      var start = self.base + sector * SECTOR;
+      if (start + size > self.length) err("ISO内のファイル範囲が不正です。");
+      result.push([name, start, size, !!(flags & 16)]);
+      [left, right].forEach(function (k) { if (k) pending.push(k * 4); });
+    }
+    return result;
+  });
+};
+Disc.prototype.files = function () {
+  var self = this, out = [], seen = {};
+  seen[this.directory[0]] = true;
+  function walk(prefix, entries) {
+    var chain = Promise.resolve();
+    entries.forEach(function (e) {
+      chain = chain.then(function () {
+        var path = prefix + e[0];
+        if (!e[3]) { out.push([path, e[1], e[2]]); return null; }
+        if (e[2]) {
+          if (seen[e[1]] || Object.keys(seen).length >= 65536 || path.length > 4096) err("ISOのサブディレクトリ索引が不正です。");
+          seen[e[1]] = true;
+          return self._directory(e[1], e[2]).then(function (sub) { return walk(path + "/", sub); });
+        }
+        return null;
+      });
+    });
+    return chain;
+  }
+  return walk("", this._root).then(function () { return out; });
+};
+Disc.prototype.identity = function (name) {
+  name = name || "default.xbe";
+  var self = this, ent = this.root[name] || [0, 0], offset = ent[0], size = ent[1];
+  return this.read(offset, Math.min(0x11c, size)).then(function (header) {
+    if (header.length < 0x11c || !bytesEq(DV(header), 0, "XBEH")) err("XBEヘッダーが不正です。");
+    var d = DV(header), base = u32(d, 0x104), headers = u32(d, 0x108);
+    var cert = u32(d, 0x118) - base;
+    if (!(0x11c <= cert && cert <= Math.min(headers, size) - 0xb0)) err("XBE証明書が範囲外です。");
+    return self.read(offset + cert, 0xb0).then(function (certificate) {
+      var cd = DV(certificate);
+      var certSize = u32(cd, 0);
+      if (!(0xb0 <= certSize && certSize <= Math.min(headers, size) - cert)) err("XBE証明書のサイズが不正です。");
+      var titleId = u32(cd, 8);
+      var title = "";
+      for (var i = 0; i < 40; i++) { var ch = u16(cd, 12 + i * 2); if (!ch) break; title += String.fromCharCode(ch); }
+      var info = { title: title, title_id: ("0000000" + titleId.toString(16)).slice(-8).toUpperCase(),
+        region: u32(cd, 0xa0), disc: u32(cd, 0xa8), version: u32(cd, 0xac) };
+      var acc = [], pos = 0;
+      function step() {
+        if (pos >= size) {
+          var total = acc.reduce(function (s, p) { return s + p.length; }, 0);
+          var all = new Uint8Array(total), o = 0;
+          acc.forEach(function (p) { all.set(p, o); o += p.length; });
+          return sha256Hex(all);
+        }
+        var n = Math.min(1 << 20, size - pos);
+        return self.read(offset + pos, n).then(function (part) { acc.push(part); pos += n; return step(); });
+      }
+      return step().then(function (hex) { info.sha256 = hex; return info; });
+    });
+  });
+};
+Disc.prototype.executable = function () {
+  var ent = this.root["default.xbe"] || [0, 0], self = this;
+  return this.read(ent[0], ent[1]).then(function (blob) {
+    return sha256Hex(blob).then(function (hex) {
+      if (hex !== SUPPORTED_XBE) err("この版は未対応です。対応する北米版のISOを選んでください。");
+      return blob;
+    });
+  });
+};
+Disc.prototype.member = function (archive, ordinal, expected) {
+  var ent = this.root[archive], self = this;
+  if (!ent) err("AFSの索引が不正です。");
+  var start = ent[0], size = ent[1];
+  return this.read(start, 8).then(function (head) {
+    var d = DV(head);
+    if (!bytesEq(d, 0, "AFS\0")) err("AFSの索引が不正です。");
+    var count = u32(d, 4);
+    if (!(0 <= ordinal && ordinal < count) || 8 + count * 8 > size) err("AFSの索引が不正です。");
+    return self.read(start + 8 + ordinal * 8, 8).then(function (pair) {
+      var pd = DV(pair), off = u32(pd, 0), len = u32(pd, 4);
+      if (len !== expected.bytes || off < 8 + 8 * count || off + len > size) err("対応版の資産サイズと一致しません。");
+      return self.read(start + off, len).then(function (blob) {
+        return sha256Hex(blob).then(function (hex) {
+          if (hex !== expected.sha256) err("対応版の資産と一致しません: " + expected.name);
+          return blob;
+        });
+      });
+    });
+  });
+};
+
+/* ArchiveView (inspect_title.py): AFS metadata reader over one disc member. */
+function ArchiveView(disc, start, size) { this.disc = disc; this.start = start; this.size = size; this.pos = 0; }
+ArchiveView.prototype.seek = function (offset, whence) {
+  this.pos = [0, this.pos, this.size][whence || 0] + offset;
+  if (!(0 <= this.pos && this.pos <= this.size)) err("AFS seek outside disc member");
+  return this.pos;
+};
+ArchiveView.prototype.read = function (size) {
+  size = Math.min(size, this.size - this.pos);
+  var self = this;
+  return this.disc.read(this.start + this.pos, size).then(function (data) { self.pos += data.length; return data; });
+};
+
+/* afs_extract.read_entries — async over a seekable view. */
+function afsReadEntries(source) {
+  source.seek(0, 2);
+  var length = source.pos;
+  source.seek(0, 0);
+  return source.read(8).then(function (header) {
+    if (header.length !== 8 || !bytesEq(DV(header), 0, "AFS\0")) err("Not an AFS archive");
+    var count = u32(DV(header), 4), tableEnd = 8 + count * 8;
+    if (tableEnd > length || count > 1000000) err("Invalid AFS entry count");
+    return source.read(count * 8).then(function (table) {
+      var td = DV(table), entries = [];
+      for (var i = 0; i < count; i++) entries.push({ offset: u32(td, i * 8), size: u32(td, i * 8 + 4), name: "" });
+      entries.forEach(function (e) {
+        if (e.offset + e.size > length || (e.size && e.offset < tableEnd)) err("AFS entry lies outside payload area");
+      });
+      var first = entries.reduce(function (m, e) { return e.size ? Math.min(m, e.offset) : m; }, length);
+      var pointers = [];
+      [tableEnd, first - 8].forEach(function (p) { if (pointers.indexOf(p) < 0) pointers.push(p); });
+      var pi = 0;
+      function tryPointer() {
+        if (pi >= pointers.length) return Promise.resolve(entries);
+        var pointer = pointers[pi++];
+        if (pointer < tableEnd || pointer + 8 > first) return tryPointer();
+        source.seek(pointer, 0);
+        return source.read(8).then(function (pair) {
+          var pd = DV(pair), off = u32(pd, 0), sz = u32(pd, 4);
+          if (!off && !sz) return tryPointer();
+          if (sz < count * 48 || off < tableEnd || off + sz > length) return tryPointer();
+          if (entries.some(function (e) { return e.size && off < e.offset + e.size && e.offset < off + sz; })) return tryPointer();
+          var named = [], start = 0;
+          function batch() {
+            if (start >= count) return Promise.resolve(named);
+            var slice = entries.slice(start, start + 1024);
+            source.seek(off + 48 * start, 0);
+            return source.read(48 * slice.length).then(function (records) {
+              if (records.length !== 48 * slice.length) err("Truncated AFS filename table");
+              slice.forEach(function (e, j) {
+                var raw = records.subarray(j * 48, j * 48 + 32), nm = "";
+                for (var k = 0; k < raw.length && raw[k]; k++) nm += String.fromCharCode(raw[k]);
+                named.push({ offset: e.offset, size: e.size, name: nm });
+              });
+              start += 1024;
+              return batch();
+            });
+          }
+          return batch();
+        });
+      }
+      return tryPointer();
+    });
+  });
+}
+
+/* ================= model_animation.py ================= */
+function expandFmt(fmt, chars) {
+  var types = [], re = new RegExp("(\\d*)([" + chars + "])", "g"), mm, consumed = 0;
+  while ((mm = re.exec(fmt))) {
+    var n = mm[1] ? parseInt(mm[1], 10) : 1;
+    for (var i = 0; i < n; i++) types.push(mm[2]);
+    consumed = re.lastIndex;
+  }
+  if (!types.length || consumed !== fmt.length) err("Unsupported unpack format " + fmt);
+  return types;
+}
+function au(data, offset, fmt) {
+  var d = DV(data), types = expandFmt(fmt, "HI"), out = [], size = 0, pos = offset;
+  types.forEach(function (t) { size += t === "H" ? 2 : 4; });
+  if (offset < 0 || offset + size > data.length) err("Record outside input");
+  types.forEach(function (t) {
+    if (t === "H") { out.push(u16(d, pos)); pos += 2; } else { out.push(u32(d, pos)); pos += 4; }
+  });
+  return out;
+}
+function floatBits(bits) { var b = new ArrayBuffer(4), v = new DataView(b); v.setUint32(0, bits >>> 0, true); return v.getFloat32(0, true); }
+function decodeValue(header, payload) {
+  var exponent = (header >> 12) & 7, sign = (header & 0x8000) << 16;
+  if (!exponent) return (sign ? -1 : 1) * payload / 65536;
+  return floatBits((sign | ((exponent + 126) << 23) | (payload << 7)) >>> 0);
+}
+function decodeTangent(bits) {
+  var sign = (bits & 0x800000) << 8, exponent = (bits >> 19) & 15, mantissa = bits & 0x7ffff;
+  if (exponent) return floatBits((sign | ((exponent + 112) << 23) | (mantissa << 4)) >>> 0);
+  if (!mantissa) return 0.0;
+  return floatBits((sign | (((mantissa >> 16) + 105) << 23) | ((mantissa & 65535) << 7)) >>> 0);
+}
+function Segment(start, duration, value, endValue, slope, endSlope, linear) {
+  this.start = start; this.duration = duration; this.value = value; this.end_value = endValue;
+  this.slope = slope || 0; this.end_slope = endSlope || 0; this.linear = !!linear;
+}
+Segment.prototype.sample = function (tick) {
+  if (!this.duration) return this.value;
+  var x = Math.min(Math.max(tick - this.start, 0), this.duration);
+  var secant = (this.end_value - this.value) / this.duration;
+  if (this.linear) return this.value + x * secant;
+  var quadratic = (3 * secant - 2 * this.slope - this.end_slope) / this.duration;
+  var cubic = (this.slope + this.end_slope - 2 * secant) / Math.pow(this.duration, 2);
+  return ((cubic * x + quadratic) * x + this.slope) * x + this.value;
+};
+function parseTrack(data, offset, end) {
+  if (!(0 <= offset && offset < end && end <= data.length)) err("Invalid track span");
+  var segments = [], tick = 0;
+  while (offset < end) {
+    var hp = au(data, offset, "HH"), header = hp[0], payload = hp[1];
+    var duration = (header >> 2) & 1023, kind = header & 3;
+    var value = decodeValue(header, payload);
+    if (!duration) { segments.push(new Segment(tick, 0, value, value)); return segments; }
+    if (kind !== 0 && kind !== 1) err("Unsupported segment form " + kind);
+    var step = kind === 1 ? 4 : 10;
+    var nh = au(data, offset + step, "HH");
+    var slope = 0, endSlope = 0;
+    if (kind === 0) {
+      var t = au(data, offset + 4, "HHH");
+      slope = decodeTangent(t[0] | ((t[2] & 255) << 16));
+      endSlope = decodeTangent(t[1] | ((t[2] >> 8) << 16));
+    }
+    segments.push(new Segment(tick, duration, value, decodeValue(nh[0], nh[1]), slope, endSlope, kind === 1));
+    offset += step; tick += duration;
+  }
+  err("Missing track terminal");
+}
+function Clip(count, tracks) { this.count = count; this.tracks = tracks; }
+Clip.sampleTrack = function (track, tick) {
+  var seg = null;
+  for (var i = 0; i < track.length; i++) if (tick < track[i].start + track[i].duration) { seg = track[i]; break; }
+  if (!seg) seg = track[track.length - 1];
+  return seg.sample(tick);
+};
+Clip.prototype.sampleTrack = function (track, tick) { return Clip.sampleTrack(track, tick); };
+Clip.prototype.sample = function (tick) {
+  if (!Number.isInteger(tick) || !(0 <= tick && tick < this.count)) err("Tick must be an integer within the clip");
+  return this.tracks.map(function (track) {
+    if (!track) return null;
+    var v = Clip.sampleTrack(track, tick);
+    if (!isFinite(v)) err("Nonfinite animation sample");
+    return v;
+  });
+};
+function parseClip(bank, slot) {
+  if (!Number.isInteger(slot) || !(0 <= slot && slot < 1000)) err("Clip slot outside bank");
+  var offsets = au(bank, 0, "1001I");
+  if (offsets[1000] !== 0) err("Missing bank table sentinel");
+  if (offsets.some(function (o) { return o && !(4004 <= o && o <= bank.length - 4); })) err("Clip outside bank payload");
+  var start = offsets[slot];
+  if (!start) err("Absent clip");
+  var later = offsets.filter(function (o) { return o > start; });
+  var end = later.length ? Math.min.apply(null, later) : bank.length;
+  var data = bank.subarray(start, end);
+  var hc = au(data, 0, "HH"), count = hc[0], channels = hc[1];
+  if (!count || channels !== 60) err("Unsupported clip header");
+  var tracks = au(data, 4, "60I");
+  if (tracks.some(function (o) { return o && !(244 <= o && o <= data.length - 4); })) err("Track outside clip payload");
+  var boundaries = Array.from(new Set(tracks.filter(function (o) { return o !== 0; }))).sort(function (a, b) { return a - b; });
+  boundaries.push(data.length);
+  var ends = {};
+  for (var i = 0; i < boundaries.length - 1; i++) ends[boundaries[i]] = boundaries[i + 1];
+  var parsed = {};
+  boundaries.slice(0, -1).forEach(function (o) { parsed[o] = parseTrack(data, o, ends[o]); });
+  return new Clip(count, tracks.map(function (o) { return o ? parsed[o] : null; }));
+}
+
+/* ================= model_pose.py (identity) + model_skeleton.py ================= */
+function identity() { return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
+var HALF_PI = f32(Math.PI / 2);
+function sineCosine(angle) {
+  var turns = f32(Math.abs(angle) * f32(2 / f32(Math.PI)));
+  if (turns >= 16777216) turns %= 4;
+  function quarter(turn) {
+    var quadrant = Math.trunc(turn), u = f32(turn - quadrant);
+    if (quadrant & 1) u = f32(1 - u);
+    var square = f32(u * u), value = f32(-0.004681754135318688);
+    [0.07969262624616703, -0.6459640975062462, Math.PI / 2].forEach(function (c) {
+      value = f32(f32(value * square) + f32(c));
+    });
+    value = f32(value * u);
+    return (quadrant & 2) ? -value : value;
+  }
+  return [(angle < 0 ? -1 : 1) * quarter(turns), quarter(f32(turns + 1))];
+}
+function matMultiply(a, b) {
+  var out = new Array(16);
+  for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) {
+    out[r * 4 + c] = f32(a[r*4]*b[c] + a[r*4+1]*b[4+c] + a[r*4+2]*b[8+c] + a[r*4+3]*b[12+c]);
+  }
+  return out;
+}
+function matTranslate(matrix, xyz) {
+  var out = matrix.slice();
+  for (var c = 0; c < 4; c++) out[12 + c] = f32(xyz[0]*matrix[c] + xyz[1]*matrix[4+c] + xyz[2]*matrix[8+c] + matrix[12+c]);
+  return out;
+}
+function matRotate(matrix, axis, angle) {
+  var rotation = identity(), a = (axis + 1) % 3, b = (axis + 2) % 3, sc = sineCosine(angle);
+  rotation[a*4+a] = rotation[b*4+b] = sc[1];
+  rotation[a*4+b] = sc[0]; rotation[b*4+a] = -sc[0];
+  return matMultiply(rotation, matrix);
+}
+function matEuler(matrix, angles) { for (var i = 0; i < 3; i++) { var axis = [2,1,0][i]; matrix = matRotate(matrix, axis, angles[axis]); } return matrix; }
+function matJoint(parent, offset, angles) { return matEuler(matTranslate(parent, offset), angles); }
+function vdot(a, b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+function vnormalize(vector) {
+  var length = f32(Math.sqrt(f32(vdot(vector, vector))));
+  return [length ? vector.map(function (v) { return f32(v / length); }) : vector.slice(), length];
+}
+function vcross(a, b) { return [0,1,2].map(function (i) { return f32(a[(i+1)%3]*b[(i+2)%3] - a[(i+2)%3]*b[(i+1)%3]); }); }
+function clampN(value, low, high) { low = low === undefined ? -1 : low; high = high === undefined ? 1 : high; return Math.min(high, Math.max(low, value)); }
+function swing(a, b) {
+  var cosine = vdot(a, b), axis = vcross(a, b), m = identity(), r, c, i;
+  if (1 + cosine <= 1e-6) return m;
+  for (r = 0; r < 3; r++) for (c = 0; c < 3; c++)
+    m[r*4+c] = f32((r === c ? cosine : 0) + axis[r]*axis[c]/(1+cosine));
+  for (i = 0; i < 3; i++) { var x = (i+1)%3, y = (i+2)%3; m[x*4+y] = f32(m[x*4+y] + axis[i]); m[y*4+x] = f32(m[y*4+x] - axis[i]); }
+  return m;
+}
+function matBlend(a, b, weight) {
+  var transpose = identity(), rotation = identity(), r, c;
+  for (r = 0; r < 3; r++) for (c = 0; c < 3; c++) transpose[r*4+c] = a[c*4+r];
+  var relative = matMultiply(b, transpose);
+  var nr = vnormalize([f32(relative[6]-relative[9]), f32(relative[8]-relative[2]), f32(relative[1]-relative[4])]);
+  var axis = nr[0], length = nr[1];
+  var cosine = f32((relative[10] + relative[5] + relative[0] - 1) * 0.5);
+  var sc = sineCosine(f32(Math.atan2(length * 0.5, cosine) * weight)), s = sc[0], co = sc[1];
+  for (r = 0; r < 3; r++) for (c = 0; c < 3; c++)
+    rotation[r*4+c] = f32((r === c ? co : 0) + (1 - co) * axis[r] * axis[c]);
+  for (var i = 0; i < 3; i++) { var u = (i+1)%3, v = (i+2)%3; rotation[u*4+v] = f32(rotation[u*4+v] + f32(s*axis[i])); rotation[v*4+u] = f32(rotation[v*4+u] - f32(s*axis[i])); }
+  var out = matMultiply(rotation, a);
+  for (var k = 0; k < 3; k++) out[12 + k] = f32((1 - weight) * a[12 + k] + weight * b[12 + k]);
+  return out;
+}
+function derivedJoints(bones, extra) {
+  [[26,16,8],[27,20,14],[24,5,4],[25,11,10]].forEach(function (t) {
+    bones[t[0]] = matMultiply(bones[t[1]], swing(bones[t[1]], bones[t[2]]));
+    bones[t[0]][12] = bones[t[2]][12]; bones[t[0]][13] = bones[t[2]][13]; bones[t[0]][14] = bones[t[2]][14]; bones[t[0]][15] = bones[t[2]][15];
+  });
+  [[30,8,26],[31,14,27],[4,4,24],[10,10,25]].forEach(function (t) { bones[t[0]] = matBlend(bones[t[1]], bones[t[2]], 0.5); });
+  [[24,4,5],[25,10,11]].forEach(function (t) {
+    bones[t[0]] = extra ? matBlend(bones[t[1]], bones[t[0]], 0.5) : bones[t[1]].slice();
+    bones[t[0] + 4] = bones[t[0]].slice();
+    bones[t[0]+4][12] = bones[t[2]][12]; bones[t[0]+4][13] = bones[t[2]][13]; bones[t[0]+4][14] = bones[t[2]][14]; bones[t[0]+4][15] = bones[t[2]][15];
+  });
+}
+function solveLimb(t, p, s, index, b) {
+  var d = t.limbs[index], lengths = s.lengths[index];
+  var end = d[0], parent = d[1], proximal = d[2], middle = d[3], tip = d[4];
+  var target = matTranslate(b[15], [p[d[5]], p[d[6]], p[d[7]]]);
+  var height = s.terrain_disabled ? s.position[1] : s.limb_height[index];
+  target[13] = f32(target[13] + height - s.position[1]);
+  target[13] = f32(target[13] + s.position[1] - s.ground_height);
+  if (d[20] & s.target_mask) for (var i = 0; i < 3; i++) target[12 + i] = f32(target[12 + i] + s.target_weight * s.target_offset[i]);
+  var sa = sineCosine(p[d[11]]), sz = sineCosine(p[d[12]]);
+  var pole = [f32(sa[1]*sz[0]), -sa[0], f32(sa[1]*sz[1])];
+  var worldPole = [0,1,2].map(function (i) { return f32(pole[0]*b[15][i] + pole[1]*b[15][4+i] + pole[2]*b[15][8+i]); });
+  var weight = d[22] ? s.upper_morph : s.lower_morph;
+  function offset(i) { return t.offsets[i].map(function (v, k) { return f32(f32(1 - weight) * v + weight * t.alternate_offsets[i][k]); }); }
+  var anchor = b[parent];
+  if (weight > 0) {
+    anchor = b[2];
+    if (d[22]) { anchor = matJoint(anchor, offset(23), p.slice(44, 47)); anchor = matTranslate(matJoint(anchor, offset(0), p.slice(6, 9)), offset(20)); }
+  }
+  anchor = matTranslate(anchor, weight > 0 ? offset(proximal) : t.offsets[proximal]);
+  var direction = [0,1,2].map(function (i) { return f32(target[12 + i] - anchor[12 + i]); });
+  var distanceSquared = f32(vdot(direction, direction));
+  var nd = vnormalize(direction), forward = nd[0], distance = nd[1];
+  var projection = vdot(worldPole, forward);
+  var nu = vnormalize(worldPole.map(function (v, i) { return f32(v - projection * forward[i]); })), up = nu[0], upLength = nu[1];
+  if (!distance || !upLength) err("Singular limb target or pole");
+  var basis = identity();
+  var cx = vcross(up, forward);
+  basis[0] = cx[0]; basis[1] = cx[1]; basis[2] = cx[2];
+  basis[4] = up[0]; basis[5] = up[1]; basis[6] = up[2];
+  basis[8] = forward[0]; basis[9] = forward[1]; basis[10] = forward[2];
+  var bt = matTranslate(b[parent], t.offsets[proximal]);
+  basis[12] = bt[12]; basis[13] = bt[13]; basis[14] = bt[14];
+  var lens = ["proximal", "distal", "squared_difference"].map(function (k) {
+    return f32(f32(1 - weight) * lengths[k] + weight * lengths["alternate_" + k]);
+  });
+  var first = lens[0], second = lens[1], difference = lens[2];
+  if (first <= 0 || second <= 0) err("Nonpositive limb length");
+  var alpha = HALF_PI, beta = HALF_PI;
+  if (distance > f32(0.001)) {
+    alpha = f32(Math.acos(clampN(f32((distanceSquared + difference) / (2 * distance * first)))));
+    beta = f32(Math.acos(clampN(f32((distanceSquared - difference) / (2 * distance * second)))));
+  }
+  if (s.minimum_bend) { alpha = Math.max(f32(0.1), alpha); beta = Math.max(f32(0.1), beta); }
+  if (!d[21]) { alpha = -alpha; beta = -beta; }
+  basis = matRotate(basis, 1, alpha);
+  var quarters = d.slice(14, 20).map(function (v) { return v < 128 ? v : v - 256; });
+  b[proximal] = matEuler(basis, quarters.slice(0, 3).map(function (v) { return f32(v * HALF_PI); }));
+  basis = matRotate(matTranslate(basis, [0, 0, lengths.proximal]), 1, f32(-beta - alpha));
+  b[middle] = matEuler(basis, quarters.slice(3).map(function (v) { return f32(v * HALF_PI); }));
+  basis = matTranslate(basis, [0, 0, lengths.distal]);
+  for (var q = 0; q < 12; q++) basis[q] = b[15][q];
+  b[end] = matEuler(basis, [p[d[8]], p[d[9]], p[d[10]]]);
+  if (tip !== 255) b[tip] = matRotate(matTranslate(b[end], t.offsets[tip]), 0, p[d[13]]);
+}
+function correctTerrain(t, s, b) {
+  var height = f32(s.neck_height - s.hip_height), clearance = f32(b[2][13] - s.hip_height);
+  if (s.terrain_disabled || !height || clearance >= 0.5 || clearance <= f32(-0.1)) return;
+  var neck = matTranslate(b[0], t.offsets[19]);
+  var nh = vnormalize([f32(neck[12] - b[2][12]), 0, f32(neck[14] - b[2][14])]), horizontal = nh[0], distance = nh[1];
+  if (distance < f32(0.1)) return;
+  var weight = f32(1 - f32(2 * clearance));
+  if (distance < f32(0.2)) weight = f32(weight * f32(f32(distance - f32(0.1)) * 10));
+  var slope = vnormalize([horizontal[0], f32(height * clampN(weight, 0, 1)), horizontal[2]])[0];
+  var correction = matTranslate(swing(horizontal, slope), b[2].slice(12, 15).map(function (v) { return -v; }));
+  for (var i = 0; i < 3; i++) correction[12 + i] = f32(correction[12 + i] + b[2][12 + i]);
+  [2, 23, 0].forEach(function (i) { b[i] = matMultiply(b[i], correction); });
+}
+function rotationAngles(m) {
+  var horizontal = f32(Math.sqrt(f32(m[6]*m[6] + m[10]*m[10])));
+  if (horizontal > 1e-8) return [[m[6], m[10]], [-m[2], horizontal], [m[1], m[0]]].map(function (pr) { return f32(Math.atan2(pr[0], pr[1])); });
+  return [f32(Math.atan2(m[2] > 0 ? -m[4] : m[4], m[5])), m[2] > 0 ? -HALF_PI : HALF_PI, 0];
+}
+function lookAngles(t, s, body, p) {
+  var neck = p.slice(47, 50), head = p.slice(9, 12);
+  if (s.look_weight <= 0 || !s.look_target.every(isFinite)) return [neck, head];
+  var delta = [0,1,2].map(function (i) { return f32(s.look_target[i] - body[12 + i]); });
+  var local = [0,1,2].map(function (i) { return f32(vdot(delta, body.slice(i * 4, i * 4 + 3)) - t.offsets[19][i] - t.offsets[1][i]); });
+  var x = f32(local[0] * 0.5), y = f32(local[1] * 0.5), z = f32(f32(Math.max(local[2], f32(0.05)) + 1) * 0.5);
+  var pitch = clampN(f32(Math.atan2(-y, f32(Math.sqrt(f32(x*x + z*z))))), f32(-1.0471976), f32(0.17453294));
+  var yaw = clampN(f32(Math.atan2(x, z)), f32(-1.0471976), f32(1.0471976));
+  return [[neck, 0.3], [head, 0.7]].map(function (pr) {
+    var angles = pr[0], w = pr[1];
+    return rotationAngles(matBlend(matEuler(identity(), angles),
+      matEuler(identity(), [f32(pitch * f32(w)), f32(yaw * f32(w)), 0]), s.look_weight));
+  });
+}
+function torsoChain(root, offsets, pose) {
+  var hips = matJoint(root, [0, pose[1], 0], pose.slice(3, 6));
+  var spine = matJoint(hips, offsets[23], pose.slice(44, 47));
+  return [hips, spine, matJoint(spine, offsets[0], pose.slice(6, 9))];
+}
+function solveSkeleton(tables, channels, targets) {
+  var t = tables, s = targets;
+  if (channels.length !== 60 || !channels.every(function (v) { return isFinite(v) && Math.abs(v) <= 1e6; })) err("Expected sixty bounded finite channels");
+  var p = channels.map(f32);
+  function rounded(v) {
+    if (Array.isArray(v)) return v.map(rounded);
+    if (v && typeof v === "object") { var o = {}; Object.keys(v).forEach(function (k) { o[k] = rounded(v[k]); }); return o; }
+    return typeof v === "number" ? f32(v) : v;
+  }
+  var flags = { target_mask: 1, minimum_bend: 1, terrain_disabled: 1, derived_blend: 1 };
+  var s2 = {};
+  Object.keys(s).forEach(function (k) { s2[k] = flags[k] ? s[k] : rounded(s[k]); });
+  s = s2;
+  t = { offsets: rounded(t.offsets), alternate_offsets: rounded(t.alternate_offsets), limbs: t.limbs };
+  var b = [];
+  for (var i = 0; i < 32; i++) b.push(identity());
+  b[15] = matRotate(matTranslate(identity(), s.position), 1, s.heading);
+  var torso = torsoChain(b[15], t.offsets, p);
+  b[2] = torso[0]; b[23] = torso[1]; b[0] = torso[2];
+  correctTerrain(t, s, b);
+  [[20, 50], [16, 52]].forEach(function (pr) {
+    b[pr[0]] = matRotate(matRotate(matTranslate(b[0], t.offsets[pr[0]]), 1, p[pr[1] + 1]), 2, p[pr[1]]);
+  });
+  var lh = lookAngles(t, s, b[0], p);
+  b[19] = matJoint(b[0], t.offsets[19], lh[0]);
+  b[1] = matJoint(b[19], t.offsets[1], lh[1]);
+  [[21, 0], [17, 2]].forEach(function (pr) {
+    b[pr[0]] = matRotate(matRotate(matTranslate(b[1], t.offsets[pr[0]]), 1, s.eyes[pr[1] + 1]), 0, s.eyes[pr[1]]);
+  });
+  for (var li = 0; li < 4; li++) solveLimb(t, p, s, li, b);
+  derivedJoints(b, s.derived_blend);
+  return b;
+}
+
+/* ================= model_format.py ================= */
+function munpack(data, offset, fmt) {
+  var types = expandFmt(fmt, "IHBf"), d = DV(data), out = [], pos = offset;
+  var needBytes = 0;
+  types.forEach(function (t) { needBytes += t === "H" ? 2 : (t === "B" ? 1 : 4); });
+  if (!(offset >= 0) || offset + needBytes > data.length)
+    err("Record outside input (" + fmt + " @ " + offset + ", need " + needBytes + ", length " + data.length + ")");
+  types.forEach(function (t) {
+    if (t === "I") { out.push(u32(d, pos)); pos += 4; }
+    else if (t === "H") { out.push(u16(d, pos)); pos += 2; }
+    else if (t === "B") { out.push(d.getUint8(pos)); pos += 1; }
+    else { out.push(f32r(d, pos)); pos += 4; }
+  });
+  return out;
+}
+function DiffuseMaterial(rgba) { this.rgba = rgba; }
+function ReflectionTexture(texture) { this.texture = texture; }
+function UvOverlay(base, overlay) { this.base = base; this.overlay = overlay; }
+
+function readMesh(data, index, ultimate) {
+  var d = DV(data);
+  if (!bytesEq(d, 20, "MDL\0")) err("Missing model user record");
+  var hc = munpack(data, 24, "II"), count = hc[0], textures = hc[1];
+  if (!(0 <= index && index < count)) err("Object ordinal outside model");
+  var offset = munpack(data, 40 + index * 4, "I")[0];
+  if (!bytesEq(DV(data), offset, "OBJ\0")) err("Missing object record");
+  var wb = munpack(data, offset + 4, "II"), weights = wb[0], blocks = wb[1];
+  if (weights > 3 || blocks !== 4) err("Unsupported vertex layout");
+  var positions = [], normals = [], uvs = [], influences = [], subsets = [], streams = {}, layouts = [];
+  var cursor = offset + 32 + blocks * 32;
+  while (true) {
+    if (cursor + 8 > data.length) err("Object record truncated");
+    var tag = munpack(data, cursor, "I")[0];
+    if (tag === 0) break;
+    var size = munpack(data, cursor + 4, "I")[0];
+    if (size < 16 || cursor + size > data.length) err("Invalid subset span");
+    var stages = munpack(data, cursor + 100, "I")[0];
+    var kind = tag & 7, material;
+    if (ultimate && size === 128 && stages === 0 && kind === 0) {
+      var rgba = munpack(data, cursor + 32, "4f");
+      if (rgba[3] !== 1 || !rgba.every(function (ch) { return 0 <= ch && ch <= 1; })) err("Unsupported untextured diffuse color");
+      material = new DiffuseMaterial(rgba);
+    } else if (ultimate && size === 192 && stages === 4 && kind === 0) {
+      var stagesArr = [0,1,2,3].map(function (i) { return munpack(data, cursor + 112 + 16 * i, "4I"); });
+      var first = stagesArr[0], repeated = stagesArr[1], overlay = stagesArr[2], last = stagesArr[3];
+      if (!(first[0] < textures && overlay[0] < textures && first.slice(1).join() === "0,3,1024"
+        && repeated.join() === [first[0], 0, 4, 0x400].join() && overlay.slice(1).join() === "0,4,1024"
+        && last.join() === [0x888, 0, 5, 0].join() && munpack(data, cursor + 32, "4f").join() === "1,1,1,1"))
+        err("Unsupported four-stage UV overlay");
+      material = new UvOverlay(first[0], overlay[0]);
+    } else {
+      if (kind === 2) {
+        if (!ultimate || !(size === 144 && stages === 1) || munpack(data, cursor + 116, "3I").join() !== "0,0,1024")
+          err("Unsupported direct-draw material");
+      } else if ([0,1,3,4,5].indexOf(kind) < 0) err("Unsupported material command");
+      if (!((size === 144 && stages === 1) || (size === 176 && stages === 3))) err("Unsupported material command");
+      var texture = munpack(data, cursor + 112, "I")[0];
+      if (texture >= textures) err("Invalid base color texture");
+      material = texture;
+      if (stages === 3) {
+        var reflection = munpack(data, cursor + 128, "I")[0], special = munpack(data, cursor + 144, "I")[0];
+        if (reflection >= textures || special !== 0x888) err("Unsupported layered material");
+        material = [texture, reflection];
+      }
+    }
+    var tail = munpack(data, cursor + size - 16, "4I");
+    var declaration = tail[0], start = tail[1], triangles = tail[2], topology = tail[3];
+    if ([32, 0x20028].indexOf(declaration) < 0 || [0, 2].indexOf(topology) < 0) err("Unsupported subset vertex declaration or topology");
+    if (!(declaration in streams)) {
+      var stream = declaration === 32 ? 0 : 1;
+      var sh = munpack(data, offset + 32 + 32 * stream, "4I");
+      var vertices = sh[0], vertexData = sh[1], indices = sh[2], indexData = sh[3];
+      var stride = (declaration & 0xffff) + 4 * weights;
+      if (!vertices || vertexData + vertices * stride > data.length) err("Invalid vertex span");
+      var allIndices = munpack(data, indexData, indices + "H");
+      if (allIndices.some(function (i) { return i >= vertices; })) err("Vertex index outside buffer");
+      layouts.push([positions.length, vertexData, stride, vertices]);
+      streams[declaration] = [positions.length, allIndices];
+      for (var vi = 0; vi < vertices; vi++) {
+        var values = munpack(data, vertexData + vi * stride, (8 + weights) + "f");
+        if (!values.every(isFinite)) err("Nonfinite vertex");
+        var w = values.slice(3, 3 + weights), remainder = 1 - w.reduce(function (a, b) { return a + b; }, 0);
+        var all = w.concat([remainder]);
+        if (Math.min.apply(null, all) < -0.0055 || Math.max.apply(null, all) > 1.0055) err("Invalid skin weights");
+        var row;
+        if (Math.min.apply(null, all) < 0) {
+          var positive = all.map(function (v) { return Math.max(0, v); });
+          var sum = positive.reduce(function (a, b) { return a + b; }, 0);
+          row = positive.map(function (v) { return v / sum; });
+        } else row = all;
+        positions.push(values.slice(0, 3));
+        normals.push(values.slice(3 + weights, 6 + weights));
+        uvs.push(values.slice(values.length - 2));
+        var inf = row.slice();
+        while (inf.length < 4) inf.push(0);
+        influences.push(inf.slice(0, 4));
+      }
+    }
+    var st = streams[declaration], baseVertex = st[0], allIdx = st[1];
+    if (start + triangles + 2 > allIdx.length) err("Invalid subset index span");
+    var strip = allIdx.slice(start, start + triangles + 2), faces = [];
+    for (var si = 0; si < strip.length - 2; si++) {
+      var a = strip[si], b = strip[si + 1], c = strip[si + 2];
+      if (si & 1) { var tmp = a; a = b; b = tmp; }
+      if (new Set([a, b, c]).size === 3) faces.push(baseVertex + a, baseVertex + b, baseVertex + c);
+    }
+    if (faces.length) subsets.push([material, faces]);
+    cursor += size;
+  }
+  if (!subsets.length) err("Object has no triangles");
+  var missing = [];
+  normals.forEach(function (v, i) { if (Math.hypot(v[0], v[1], v[2]) < 1e-8) missing.push(i); });
+  if (missing.length) {
+    var needed = {}, sums = {};
+    missing.forEach(function (i) { var k = positions[i].join(","); needed[k] = true; sums[k] = [0, 0, 0]; });
+    subsets.forEach(function (sub) {
+      var indices = sub[1];
+      for (var k = 0; k < indices.length; k += 3) {
+        var tri = [indices[k], indices[k + 1], indices[k + 2]];
+        var targets = {};
+        tri.forEach(function (ix) { var key = positions[ix].join(","); if (needed[key]) targets[key] = true; });
+        var keys = Object.keys(targets);
+        if (!keys.length) continue;
+        var pa = positions[tri[0]], pb = positions[tri[1]], pc = positions[tri[2]];
+        var u = pb.map(function (v, j) { return v - pa[j]; }), v = pc.map(function (vv, j) { return vv - pa[j]; });
+        var area = [0,1,2].map(function (j) { return u[(j+1)%3]*v[(j+2)%3] - u[(j+2)%3]*v[(j+1)%3]; });
+        keys.forEach(function (key) { for (var j = 0; j < 3; j++) sums[key][j] += area[j]; });
+      }
+    });
+    var valid = [];
+    normals.forEach(function (nv, i) { if (Math.hypot(nv[0], nv[1], nv[2]) > 1e-8) valid.push(i); });
+    missing.forEach(function (i) {
+      var nearest = valid[0], best = Infinity;
+      valid.forEach(function (j) {
+        var dd = Math.hypot(positions[i][0]-positions[j][0], positions[i][1]-positions[j][1], positions[i][2]-positions[j][2]);
+        if (dd < best) { best = dd; nearest = j; }
+      });
+      var normal = sums[positions[i].join(",")], length = Math.hypot(normal[0], normal[1], normal[2]);
+      if (length < 1e-12) normals[i] = normals[nearest];
+      else {
+        var dot = normal[0]*normals[nearest][0] + normal[1]*normals[nearest][1] + normal[2]*normals[nearest][2];
+        var sign = dot < 0 ? -1 : 1;
+        normals[i] = normal.map(function (x) { return sign * x / length; });
+      }
+    });
+  }
+  return { positions: positions, normals: normals, uvs: uvs, weights: influences, subsets: subsets, streams: layouts };
+}
+function companionHeader(data) {
+  var header = munpack(data, 0, "5I"), salt = Math.floor(Math.floor(header[0] / 43) * 2537 / 67);
+  for (var i = 1; i < 5; i++) { header[i] = (header[i] - salt) >>> 0; salt = Math.floor(salt * 59 / 67); }
+  return header;
+}
+function companionDraws(data, variant) {
+  variant = variant || 0;
+  var header = companionHeader(data), base = header[1];
+  if (!(20 <= base && base < data.length)) err("Invalid companion section");
+  var cursor = base, scripts = [];
+  while (true) {
+    var kr = munpack(data, cursor, "II");
+    if (!kr[0]) break;
+    if (kr[0] === 1) {
+      var sub = base + kr[1];
+      while (true) {
+        var ps = munpack(data, sub, "II");
+        if (!ps[0]) break;
+        scripts.push(base + ps[1]);
+        sub += 8;
+      }
+    }
+    cursor += 8;
+  }
+  if (!scripts.length) err("Missing primary draw scripts");
+  var draws = [], ignored = {}, sizes = {1:2, 2:2, 3:6, 4:6, 5:2, 6:2, 7:6, 8:0, 9:0, 10:1, 11:0, 12:2, 13:2};
+  scripts.forEach(function (startCursor) {
+    var cur = startCursor, enabled = true;
+    while (true) {
+      var op = data[cur]; cur += 1;
+      if (!op) break;
+      if (!(op in sizes)) err("Unknown draw opcode " + op);
+      var args = [];
+      for (var i = 0; i < sizes[op]; i++) args.push(data[cur + i]);
+      cur += sizes[op];
+      if (op === 10) enabled = args[0] === variant;
+      else if (op === 11) enabled = true;
+      else if (enabled && [1,2,3,4].indexOf(op) >= 0) {
+        var selector = args[0], obj = args[1], flags = 0;
+        if (op === 3 || op === 4) { args.slice(2).forEach(function (byte, i) { flags += byte * Math.pow(256, i); }); }
+        if (op === 2 || op === 4) draws.push({ object: obj, palette: selector, flags: flags | 1 });
+        else {
+          var bone = selector < 128 ? selector : selector - 104;
+          draws.push({ object: obj, bone: bone, flags: flags });
+        }
+      } else if (enabled && [8, 9].indexOf(op) < 0) ignored[op] = true;
+    }
+  });
+  return [draws, Object.keys(ignored).map(Number).sort(function (a, b) { return a - b; })];
+}
+function paletteOperations(record, usedCount) {
+  if (record.length !== 16 || !(1 <= record[0] && record[0] <= 4)) err("Invalid palette recipe");
+  var count = usedCount === undefined || usedCount === null ? record[0] : usedCount;
+  if (!(1 <= count && count <= record[0])) err("Invalid consumed palette count");
+  var cursor = 1, result = [];
+  for (var n = 0; n < count; n++) {
+    var bone = null, offsets = [];
+    while (cursor < record.length && record[cursor] !== 255) {
+      var op = record[cursor]; cursor += 1;
+      if (op < 64) { bone = op; offsets = []; }
+      else if (op < 128) offsets.push([op & 63, -1]);
+      else offsets.push([op & 63, 1]);
+    }
+    if (bone === null || cursor === record.length) err("Unterminated palette or offset before bone selection");
+    cursor += 1;
+    result.push([bone, offsets]);
+  }
+  return result;
+}
+function paletteMatrices(operations, offsets, worlds) {
+  return operations.map(function (op) {
+    var bone = op[0], translations = op[1];
+    if (!(0 <= bone && bone < worlds.length)) err("Palette bone outside matrix bank");
+    var matrix = worlds[bone].slice();
+    if (matrix.length !== 16 || !matrix.every(isFinite)) err("Invalid world matrix");
+    translations.forEach(function (tr) {
+      var index = tr[0], sign = tr[1];
+      if (!(0 <= index && index < offsets.length)) err("Palette offset outside rig");
+      var xyz = offsets[index];
+      for (var column = 0; column < 4; column++)
+        matrix[12 + column] += sign * (xyz[0]*matrix[column] + xyz[1]*matrix[4+column] + xyz[2]*matrix[8+column]);
+    });
+    return matrix;
+  });
+}
+
+/* ================= texture_rip.py ================= */
+var TEX_LINEAR = { 0x10: 2, 0x11: 5, 0x12: 6, 0x13: 0, 0x1c: 3, 0x1d: 4, 0x1e: 7, 0x1f: 0x19, 0x20: 0x1a };
+var TEX_BPP = { 0: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 4, 7: 4, 11: 1, 0x19: 1, 0x1a: 2, 0x3c: 4 };
+var TEX_BLOCK = { 0x0c: 8, 0x0e: 16, 0x0f: 16 };
+function Texture(fmt, width, height, mips, pitch) {
+  this.format = fmt; this.width = width; this.height = height; this.mips = mips; this.pitch = pitch || 0;
+}
+Texture.prototype.spans = function () {
+  if (!(0 < this.width && this.width <= 4096 && 0 < this.height && this.height <= 4096)) err("Texture dimensions out of bounds");
+  var maxBits = Math.floor(Math.log2(Math.max(this.width, this.height))) + 1;
+  if (!(1 <= this.mips && this.mips <= maxBits)) err("Invalid mip count");
+  var fmt = this.format in TEX_LINEAR ? TEX_LINEAR[this.format] : this.format;
+  if (this.format in TEX_LINEAR) {
+    if (this.mips !== 1 || this.pitch < this.width * TEX_BPP[fmt]) err("Invalid linear texture pitch or mip count");
+    return [(this.height - 1) * this.pitch + this.width * TEX_BPP[fmt]];
+  }
+  if (this.pitch || (this.width & (this.width - 1)) || (this.height & (this.height - 1))) err("Invalid swizzled texture shape");
+  if (!(fmt in TEX_BPP) && !(fmt in TEX_BLOCK)) err("Unsupported format " + fmt.toString(16));
+  var result = [];
+  for (var level = 0; level < this.mips; level++) {
+    var w = Math.max(1, this.width >> level), h = Math.max(1, this.height >> level);
+    result.push(fmt in TEX_BLOCK ? Math.floor((w + 3) / 4) * Math.floor((h + 3) / 4) * TEX_BLOCK[fmt] : w * h * TEX_BPP[fmt]);
+  }
+  return result;
+};
+function texDescribe(formatWord, sizeWord) {
+  if ((formatWord & 4) || ((formatWord >> 4) & 15) !== 2 || (formatWord >>> 28)) err("Cube and volume textures are not supported");
+  var fmt = (formatWord >> 8) & 255, mips = Math.max(1, (formatWord >> 16) & 15), texture;
+  if (fmt in TEX_LINEAR) {
+    texture = new Texture(fmt, (sizeWord & 4095) + 1, ((sizeWord >> 12) & 4095) + 1, mips, ((sizeWord >>> 24) + 1) * 64);
+  } else {
+    if (sizeWord) err("Nonlinear texture has a size field");
+    texture = new Texture(fmt, 1 << ((formatWord >> 20) & 15), 1 << ((formatWord >> 24) & 15), mips);
+  }
+  texture.spans();
+  return texture;
+}
+function texResources(data, relaxed) {
+  if (data.length < 16) err("Truncated XPR");
+  var d = DV(data), magicOk = bytesEq(d, 0, "XPR0");
+  var total = u32(d, 4), header = u32(d, 8);
+  if (!relaxed && (!magicOk || total !== data.length)) err("Invalid XPR0 magic or length");
+  if (!(16 <= header && header <= data.length)) err("Invalid XPR header span");
+  var result = [], position = 12;
+  while (position + 4 <= header) {
+    var common = u32(d, position);
+    if (common === 0xffffffff) return [header, result];
+    if (common & 0x80000000) {
+      if (position + 8 > header) err("Truncated XPR user record");
+      position += 8 + u32(d, position + 4);
+      continue;
+    }
+    var kind = (common >> 16) & 7;
+    var size = { 0: 12, 1: 12, 2: 20, 3: 12, 4: 20, 5: 24, 6: 24 }[kind];
+    if (size === undefined || position + size > header) err("Invalid XPR resource record");
+    var words = munpack(data, position, (size / 4) + "I");
+    if (header + words[1] > data.length) err("XPR resource data outside file");
+    result.push([position, words]);
+    position += size;
+  }
+  err("Missing XPR resource terminator");
+}
+function texturePayloads(data, relaxed) {
+  var hr = texResources(data, relaxed), header = hr[0], records = hr[1];
+  var offsets = Array.from(new Set(records.map(function (r) { return r[1][1]; }).concat([data.length - header]))).sort(function (a, b) { return a - b; });
+  var ends = {};
+  offsets.forEach(function (o, i) { ends[o] = offsets[i + 1]; });
+  var out = [];
+  records.forEach(function (rec, index) {
+    var position = rec[0], words = rec[1];
+    if (((words[0] >> 16) & 7) !== 4) return;
+    try {
+      var texture = texDescribe(words[3], words[4]);
+      var start = words[1], span = texture.spans().reduce(function (a, b) { return a + b; }, 0);
+      if (span > (ends[start] !== undefined ? ends[start] : start) - start) err("Texture mip span overlaps another resource or EOF");
+      var palette = new Uint8Array(0);
+      if (texture.format === 11) {
+        if (index + 1 >= records.length) err("No following palette; explicit binding needed");
+        var pal = records[index + 1][1];
+        if (((pal[0] >> 16) & 7) !== 3 || (pal[0] >>> 30)) err("No adjacent 256-entry palette; explicit binding needed");
+        if (1024 > (ends[pal[1]] !== undefined ? ends[pal[1]] : pal[1]) - pal[1]) err("Palette span overlaps another resource or EOF");
+        palette = data.subarray(header + pal[1], header + pal[1] + 1024);
+      }
+      out.push([position, texture, data.subarray(header + start, header + start + span), palette, null]);
+    } catch (e) {
+      out.push([position, null, new Uint8Array(0), new Uint8Array(0), e.message]);
+    }
+  });
+  return out;
+}
+function deswizzle(data, width, height, bpp) {
+  if (width <= 0 || height <= 0 || (width & (width - 1)) || (height & (height - 1)) || [1, 2, 4].indexOf(bpp) < 0 || data.length !== width * height * bpp)
+    err("Invalid Morton surface");
+  var xslots = [], yslots = [], axis = 1, slot = 1;
+  while (axis < Math.max(width, height)) {
+    if (axis < width) { xslots.push(slot); slot <<= 1; }
+    if (axis < height) { yslots.push(slot); slot <<= 1; }
+    axis <<= 1;
+  }
+  function spread(v, slots) { var s = 0; slots.forEach(function (sl, bit) { if (v & (1 << bit)) s += sl; }); return s; }
+  var xs = [], ys = [], x, y;
+  for (x = 0; x < width; x++) xs.push(spread(x, xslots));
+  for (y = 0; y < height; y++) ys.push(spread(y, yslots));
+  var result = new Uint8Array(data.length);
+  for (y = 0; y < height; y++) for (x = 0; x < width; x++) {
+    var src = (ys[y] | xs[x]) * bpp, dst = (y * width + x) * bpp;
+    for (var k = 0; k < bpp; k++) result[dst + k] = data[src + k];
+  }
+  return result;
+}
+function rgb565(word) {
+  var r = word >> 11, g = (word >> 5) & 63, b = word & 31;
+  return [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)];
+}
+function decodeDxt(data, width, height, fmt) {
+  var block = TEX_BLOCK[fmt];
+  if (width <= 0 || height <= 0 || data.length !== Math.floor((width + 3) / 4) * Math.floor((height + 3) / 4) * block) err("Invalid DXT payload");
+  var result = new Uint8Array(width * height * 4), offset = 0;
+  for (var by = 0; by < height; by += 4) for (var bx = 0; bx < width; bx += 4) {
+    var chunk = data.subarray(offset, offset + block); offset += block;
+    var cd = DV(chunk), cOff = fmt === 12 ? 0 : 8;
+    var c0 = u16(cd, cOff), c1 = u16(cd, cOff + 2), selectors = u32(cd, cOff + 4);
+    var a = rgb565(c0), b = rgb565(c1);
+    var colors = [a.concat([255]), b.concat([255])], i;
+    if (c0 > c1 || fmt !== 12) {
+      colors.push([0,1,2].map(function (k) { return Math.floor((2 * a[k] + b[k]) / 3); }).concat([255]));
+      colors.push([0,1,2].map(function (k) { return Math.floor((a[k] + 2 * b[k]) / 3); }).concat([255]));
+    } else {
+      colors.push([0,1,2].map(function (k) { return Math.floor((a[k] + b[k]) / 2); }).concat([255]));
+      colors.push([0, 0, 0, 0]);
+    }
+    var alpha = null;
+    if (fmt === 14) {
+      var bits14 = 0n;
+      for (i = 7; i >= 0; i--) bits14 = (bits14 << 8n) | BigInt(chunk[i]);
+      alpha = [];
+      for (i = 0; i < 16; i++) alpha.push(Number((bits14 >> BigInt(i * 4)) & 15n) * 17);
+    } else if (fmt === 15) {
+      var a0 = chunk[0], a1 = chunk[1], table = [a0, a1], j;
+      if (a0 > a1) { for (j = 1; j < 7; j++) table.push(Math.floor(((7 - j) * a0 + j * a1) / 7)); }
+      else { for (j = 1; j < 5; j++) table.push(Math.floor(((5 - j) * a0 + j * a1) / 5)); table.push(0, 255); }
+      var bits15 = 0n;
+      for (i = 5; i >= 0; i--) bits15 = (bits15 << 8n) | BigInt(chunk[2 + i]);
+      alpha = [];
+      for (i = 0; i < 16; i++) alpha.push(table[Number((bits15 >> BigInt(i * 3)) & 7n)]);
+    }
+    for (i = 0; i < 16; i++) {
+      var px = bx + (i % 4), py = by + Math.floor(i / 4);
+      if (px >= width || py >= height) continue;
+      var pixel = colors[(selectors >> (i * 2)) & 3].slice();
+      if (alpha !== null) pixel[3] = alpha[i];
+      var dst = (py * width + px) * 4;
+      for (var k = 0; k < 4; k++) result[dst + k] = pixel[k];
+    }
+  }
+  return result;
+}
+function texDecode(texture, payload, palette) {
+  palette = palette || new Uint8Array(0);
+  var w = texture.width, h = texture.height, fmt = texture.format;
+  var data = payload.subarray(0, texture.spans()[0]);
+  if (fmt in TEX_BLOCK) return [texture, decodeDxt(data, w, h, fmt)];
+  var base = fmt in TEX_LINEAR ? TEX_LINEAR[fmt] : fmt, bpp = TEX_BPP[base], raw;
+  if (fmt in TEX_LINEAR) {
+    raw = new Uint8Array(w * h * bpp);
+    for (var y = 0; y < h; y++) raw.set(data.subarray(y * texture.pitch, y * texture.pitch + w * bpp), y * w * bpp);
+    data = raw;
+  } else data = deswizzle(data, w, h, bpp);
+  var result = new Uint8Array(w * h * 4);
+  for (var i = 0; i < w * h; i++) {
+    var value = 0;
+    for (var k = bpp - 1; k >= 0; k--) value = value * 256 + data[i * bpp + k];
+    var pixel;
+    if (base === 6 || base === 7) pixel = [(value >> 16) & 255, (value >> 8) & 255, value & 255, base === 6 ? (value >>> 24) : 255];
+    else if (base === 0x3c) pixel = [(value >>> 24), (value >> 16) & 255, (value >> 8) & 255, value & 255];
+    else if (base === 11) { var pb = value * 4; pixel = [palette[pb + 2], palette[pb + 1], palette[pb], palette[pb + 3]]; }
+    else if (base === 5) { var c5 = rgb565(value); pixel = [c5[0], c5[1], c5[2], 255]; }
+    else if (base === 2 || base === 3) {
+      var comps = [(value >> 10) & 31, (value >> 5) & 31, value & 31].map(function (c) { return (c << 3) | (c >> 2); });
+      pixel = [comps[0], comps[1], comps[2], (base === 3 || (value & 32768)) ? 255 : 0];
+    }
+    else if (base === 4) pixel = [((value >> 8) & 15) * 17, ((value >> 4) & 15) * 17, (value & 15) * 17, (value >> 12) * 17];
+    else if (base === 0x19) pixel = [255, 255, 255, value & 255];
+    else { var g = value & 255; pixel = [g, g, g, base === 0x1a ? ((value >> 8) & 255) : 255]; }
+    result.set(pixel, i * 4);
+  }
+  return [texture, result];
+}
+var CRC_TABLE = (function () {
+  var t = [];
+  for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t.push(c >>> 0); }
+  return t;
+})();
+function crc32(bytes) { var c = 0xffffffff; for (var i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function adler32(bytes) { var a = 1, b = 0; for (var i = 0; i < bytes.length; i++) { a = (a + bytes[i]) % 65521; b = (b + a) % 65521; } return ((b << 16) | a) >>> 0; }
+function zlibStore(data) {
+  var blocks = Math.max(1, Math.ceil(data.length / 65535)), out = new Uint8Array(2 + data.length + blocks * 5 + 4), o = 0, pos = 0;
+  out[o++] = 0x78; out[o++] = 0x01;
+  do {
+    var n = Math.min(65535, data.length - pos), last = pos + n >= data.length ? 1 : 0;
+    out[o++] = last; out[o++] = n & 255; out[o++] = (n >> 8) & 255; out[o++] = (~n) & 255; out[o++] = ((~n) >> 8) & 255;
+    out.set(data.subarray(pos, pos + n), o); o += n; pos += n;
+  } while (pos < data.length);
+  var ad = adler32(data);
+  out[o++] = (ad >>> 24) & 255; out[o++] = (ad >>> 16) & 255; out[o++] = (ad >>> 8) & 255; out[o++] = ad & 255;
+  return out.subarray(0, o);
+}
+function zlibCompress(data) {
+  if (typeof CompressionStream !== "undefined") {
+    var stream = new CompressionStream("deflate");
+    var writer = stream.writable.getWriter(); writer.write(data); writer.close();
+    return new Response(stream.readable).arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+  }
+  return Promise.resolve(zlibStore(data));
+}
+function be32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function pngChunk(kind, data) {
+  var head = new Uint8Array(4 + 4 + data.length + 4), kd = new Uint8Array(data.length + 4);
+  head.set(be32(data.length), 0);
+  for (var i = 0; i < 4; i++) { head[4 + i] = kind.charCodeAt(i); kd[i] = kind.charCodeAt(i); }
+  kd.set(data, 4); head.set(data, 8); head.set(be32(crc32(kd)), 8 + data.length);
+  return head;
+}
+function pngEncode(width, height, rgba) {
+  if (rgba.length !== width * height * 4 || width <= 0 || height <= 0) err("Invalid RGBA surface");
+  var rows = new Uint8Array((width * 4 + 1) * height);
+  for (var y = 0; y < height; y++) { rows[y * (width * 4 + 1)] = 0; rows.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1); }
+  var ihdr = new Uint8Array(13), id = DV(ihdr);
+  id.setUint32(0, width); id.setUint32(4, height); ihdr[8] = 8; ihdr[9] = 6;
+  return zlibCompress(rows).then(function (z) {
+    var sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    var parts = [sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", z), pngChunk("IEND", new Uint8Array(0))];
+    var total = parts.reduce(function (s, p) { return s + p.length; }, 0), out = new Uint8Array(total), o = 0;
+    parts.forEach(function (p) { out.set(p, o); o += p.length; });
+    return out;
+  });
+}
+
+/* ================= joints.py ================= */
+var JEND = 0xffffffff;
+function jxyz(m, v, point) {
+  return [0,1,2].map(function (k) { return v[0]*m[k] + v[1]*m[4+k] + v[2]*m[8+k] + (point ? m[12+k] : 0); });
+}
+function junit(v) { var l = Math.hypot(v[0], v[1], v[2]); return l ? v.map(function (x) { return x / l; }) : v; }
+function jorthogonal(v, axis) { var dot = v[0]*axis[0] + v[1]*axis[1] + v[2]*axis[2]; return v.map(function (x, i) { return x - dot * axis[i]; }); }
+function inverseAffine(m) {
+  var a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+  var det = a*(e*i - f*h) - b*(d*i - f*g) + c*(d*h - e*g);
+  var inv = [e*i - f*h, c*h - b*i, b*f - c*e, 0, f*g - d*i, a*i - c*g, c*d - a*f, 0, d*h - e*g, b*g - a*h, a*e - b*d, 0].map(function (v) { return v / det; }).concat([0, 0, 0, 1]);
+  var t = jxyz(inv, m.slice(12, 15).map(function (x) { return -x; }));
+  inv[12] = t[0]; inv[13] = t[1]; inv[14] = t[2];
+  return inv;
+}
+function jointFrames(relative, data) {
+  var axes = [], i;
+  for (i = 0; i < 3; i++) {
+    var a = data.slice(8 * i, 8 * i + 3), b = jxyz(relative, data.slice(8 * i + 4, 8 * i + 7));
+    axes.push([a, b, junit(a.map(function (x, k) { return x + b[k]; }))]);
+  }
+  var origin = jxyz(relative, data.slice(32, 35), true);
+  axes.push([data.slice(24, 27), jxyz(relative, data.slice(28, 31), true),
+    origin.map(function (v, k) { return (v + data[36 + k]) * 0.5; })]);
+  return axes;
+}
+function jointBlended(axes, step) {
+  var t = step / 16, weights = [(1 - t) * (1 - 2 * t), t * (2 * t - 1), 4 * t * (1 - t)];
+  var rows = axes.map(function (row) {
+    return [0,1,2].map(function (c) {
+      return row[0][c] * weights[0] + row[1][c] * weights[1] + row[2][c] * weights[2];
+    });
+  });
+  var x = rows[0], y = rows[1], z = rows[2], o = rows[3];
+  z = junit(z); y = junit(jorthogonal(y, z)); x = junit(jorthogonal(jorthogonal(x, z), y));
+  return x.concat([0], y, [0], z, [0], o, [1]);
+}
+function bend(model, cat, world) {
+  var buf = new Uint8Array(model), attachments = [];
+  var cd = DV(cat);
+  function word(p) { return u32(cd, p); }
+  function vertices(obj) { var objPos = munpack(buf, 40 + obj * 4, "I")[0]; return munpack(buf, objPos + 36, "I")[0]; }
+  var salt = Math.floor(Math.floor(word(0) / 43) * 2537 / 67), s;
+  for (s = 0; s < 3; s++) salt = Math.floor(salt * 59 / 67);
+  var base = (word(16) - salt) >>> 0;
+  var bd = DV(buf);
+  function bpackF(offset, values) {
+    if (!(offset >= 0) || offset + values.length * 4 > buf.length) err("Joint write outside model (offset " + offset + ", length " + buf.length + ")");
+    values.forEach(function (v, i) { bd.setFloat32(offset + i * 4, v, true); });
+  }
+  function bunpackF(offset, n) {
+    if (!(offset >= 0) || offset + n * 4 > buf.length) err("Joint read outside model (offset " + offset + ", length " + buf.length + ")");
+    var out = []; for (var i = 0; i < n; i++) out.push(bd.getFloat32(offset + i * 4, true)); return out;
+  }
+  var ep = base;
+  while (true) {
+    var entry = word(ep); ep += 4;
+    if (entry === 0) break;
+    if (entry === 1) continue;
+    var p = base + entry;
+    var ih = munpack(cat, p, "II"), interior = ih[0], frame = ih[1];
+    var tail = munpack(cat, p + 8, "4B"), obj = tail[0], a = tail[1], b = tail[2], flags = tail[3];
+    if ((a === 3 || a === 9) && (flags & 8)) continue;
+    attachments.push({ object: obj, bone: a });
+    var bKey = a + "," + b;
+    var bMapped = bKey === "4,8" ? 30 : (bKey === "10,14" ? 31 : b);
+    var relative = matMultiply(world[bMapped], inverseAffine(world[a]));
+    [16, 32].forEach(function (flag, fi) {
+      var link = (flags & flag) ? word(p + 12 + fi * 4) : 0;
+      if (!link) return;
+      var baseV = vertices(word(base + link));
+      var sp = base + link + 4;
+      while (true) {
+        var source = word(sp); sp += 4;
+        if (source === JEND) break;
+        var src = baseV + (source & ~1), n = (source & 1) ? 3 : 6, values;
+        if (flag === 16) values = bunpackF(src, n);
+        else {
+          values = jxyz(relative, bunpackF(src, 3), true);
+          if (n === 6) values = values.concat(jxyz(relative, bunpackF(src + 24, 3)));
+        }
+        while (true) {
+          var target = word(sp); sp += 4;
+          if (target === JEND) break;
+          bpackF(baseV + target, values);
+        }
+      }
+    });
+    var axes = jointFrames(relative, munpack(cat, base + frame, "40f"));
+    var sourcePos = base + frame + 160;
+    var ip = base + interior, targetBase = vertices(obj), matrix = relative;
+    while (true) {
+      var step = word(ip); ip += 4;
+      if (step === 0) break;
+      if (step < 16) matrix = jointBlended(axes, step);
+      while (true) {
+        var target = word(ip); ip += 4;
+        if (target === JEND) break;
+        var v = munpack(cat, sourcePos, "8f"); sourcePos += 32;
+        var output = jxyz(matrix, v, true).concat(jxyz(matrix, v.slice(4)));
+        while (target !== JEND) { bpackF(targetBase + target, output.slice(0, 6)); target = word(ip); ip += 4; }
+      }
+    }
+  }
+  return [buf, attachments];
+}
+
+/* ================= rig.py ================= */
+function Rig(exe) {
+  this.data = exe;
+  var d = DV(exe), base = u32(d, 0x104), table = u32(d, 0x120) - base, count = u32(d, 0x11c);
+  this.sections = [];
+  for (var i = 0; i < count; i++) this.sections.push(munpack(exe, table + i * 56, "5I"));
+}
+Rig.prototype.word = function (pos) { return u32(DV(this.data), pos); };
+Rig.prototype.pos = function (va) {
+  for (var i = 0; i < this.sections.length; i++) {
+    var s = this.sections[i], address = s[1], size = s[2], offset = s[3], diskSize = s[4];
+    if (address <= va && va < address + Math.min(size, diskSize)) return offset + va - address;
+  }
+  err("XBEのアドレスが不正です。");
+};
+Rig.prototype.offsets = function (tableVa) {
+  var p = this.pos(this.word(this.pos(tableVa))), out = [];
+  for (var i = 0; i < 24; i++) out.push(munpack(this.data, p + i * 16, "3f"));
+  return out;
+};
+Rig.prototype.prepare = function (character) {
+  var primary = this.offsets(0x2d0c18 + 4 * character.cid);
+  var alternate = this.offsets(0x2d0c98);
+  var start = this.pos(0x2cfa70), limbs = [], li;
+  for (li = 0; li < 4; li++) limbs.push(Array.from(this.data.subarray(start + 23 * li, start + 23 * li + 24)));
+  var lengths = limbs.map(function (row) {
+    var values = {};
+    [["", primary], ["alternate_", alternate]].forEach(function (pr) {
+      var offs = pr[1];
+      var a = f32(Math.sqrt(offs[row[3]][0]**2 + offs[row[3]][1]**2 + offs[row[3]][2]**2));
+      var b = f32(Math.sqrt(offs[row[0]][0]**2 + offs[row[0]][1]**2 + offs[row[0]][2]**2));
+      values[pr[0] + "proximal"] = a; values[pr[0] + "distal"] = b;
+      values[pr[0] + "squared_difference"] = f32(a * a - b * b);
+    });
+    return values;
+  });
+  var state = { lengths: lengths, position: [0, 0, 0], heading: 0, ground_height: 0, hip_height: 0,
+    neck_height: 0, limb_height: [0, 0, 0, 0], terrain_disabled: 1, look_weight: 0, look_target: [0, 0, 0],
+    eyes: [0, 0, 0, 0], upper_morph: 0, lower_morph: 0, derived_blend: 0, minimum_bend: 0,
+    target_mask: 0, target_weight: 0, target_offset: [0, 0, 0] };
+  return [{ offsets: primary, alternate_offsets: alternate, limbs: limbs }, state];
+};
+Rig.evaluate = function (prepared, clip, tick) {
+  var tables = prepared[0], state = Object.assign({}, prepared[1]);
+  var pose = clip.sample(tick);
+  if (pose.slice(0, 56).some(function (v) { return v === null; })) err("全身モーションのチャンネルが不足しています。");
+  pose = pose.map(function (v) { return v || 0; });
+  state.eyes = pose.slice(56);
+  return solveSkeleton(tables, pose, state);
+};
+Rig.prototype.evaluate = function (prepared, clip, tick) { return Rig.evaluate(prepared, clip, tick); };
+Rig.prototype.solve = function (character, motion) {
+  var prepared = this.prepare(character);
+  return [prepared[0].offsets, Rig.evaluate(prepared, parseClip(motion, character.slot), character.tick)];
+};
+
+/* ================= wardrobe.py ================= */
+function wardrobeSuits(exe, cid) {
+  var rig = new Rig(exe);
+  function pointer(address) { return rig.word(rig.pos(address)); }
+  function title(item) {
+    var names = pointer(0x3095f8 + 4 * item);
+    var start = rig.pos(pointer(names + 8)), end = start;
+    while (end < start + 128 && exe[end] !== 0) end++;
+    var label = "";
+    for (var i = start; i < end; i++) label += String.fromCharCode(exe[i]);
+    return label.replace(/@\|/g, " ").split(/\s+/).filter(Boolean).join(" ");
+  }
+  var wearer = pointer(0x2f5f78 + cid * 4), result = {};
+  for (var item = 1; item < 0x149; item++) {
+    var address = pointer(0x3003e8 + item * 4);
+    if (!address) continue;
+    var entry = rig.pos(address);
+    var mask = u16(DV(exe), entry + 16);
+    if (!(exe[entry] === 2 && exe[entry + 1] === 0) || !(mask & wearer)) continue;
+    var variants = pointer(0x315f88 + item * 4), found = false;
+    for (var index = 0; index < 16; index++) {
+      var vp = rig.pos(variants + index * 12), vd = DV(exe);
+      var bits = u32(vd, vp), model = u16(vd, vp + 4), cat = u16(vd, vp + 6);
+      if (bits & wearer) { result[item] = { title: title(item), model: model - 257, cat: cat - 257 }; found = true; break; }
+    }
+    if (!found) err("衣装 " + item + " の着用データがありません。");
+  }
+  return result;
+}
+
+/* ================= chest.py ================= */
+function transformedAxis(point, axis, translation) {
+  var xy = f32(f32(point[0] * axis[0]) + f32(point[1] * axis[1]));
+  var zt = f32(f32(point[2] * axis[2]) + translation);
+  return f32(xy + zt);
+}
+function chestSimulate(coefficients, torsos) {
+  var stiffness = coefficients[0], damping = coefficients[1], inertia = coefficients[2], gravity = coefficients[3];
+  var anchor = [0, f32(0.2), f32(0.3)];
+  var previousPoint = anchor.slice(), previousDisplacement = 0, velocity = 0, position = 0, out = [];
+  torsos.forEach(function (torso, tick) {
+    var point = [0,1,2].map(function (i) { return transformedAxis(anchor, [torso[i], torso[4 + i], torso[8 + i]], torso[12 + i]); });
+    var upY = f32(torso[5] + torso[13]);
+    var rest = gravity * 0.5 * (1.0 + f32(torso[13] - upY));
+    var displacement = 0;
+    if (tick <= 2) { position = f32(rest); velocity = 0; displacement = 0; }
+    else {
+      var yAxis = torso.slice(4, 7);
+      var offset = f32(-(yAxis[0]*torso[12] + yAxis[1]*torso[13] + yAxis[2]*torso[14]));
+      displacement = f32(anchor[1] - transformedAxis(previousPoint, yAxis, offset));
+      var acceleration = f32(displacement - previousDisplacement);
+      var advance = damping * velocity - stiffness * (position - rest) - inertia * acceleration;
+      velocity = f32(advance);
+      position = f32(position + advance);
+      if (Math.abs(position) > 1.0) {
+        position = Math.sign(position);
+        if (velocity * position > 0) velocity = 0;
+      }
+    }
+    previousPoint = point; previousDisplacement = displacement;
+    var magnitude = Math.abs(position);
+    out.push(Math.sign(position) * (0.3 * Math.sqrt(magnitude) + 0.7 * magnitude) || 0);
+  });
+  return out;
+}
+function ChestTimeline(rig, prepared, clip) {
+  var tables = prepared[0], state = prepared[1];
+  var root = matRotate(matTranslate(identity(), state.position), 1, state.heading);
+  var channels = [1, 3, 4, 5, 6, 7, 8, 44, 45, 46], torsos = [];
+  for (var tick = 0; tick < clip.count; tick++) {
+    var pose = new Array(60).fill(0);
+    channels.forEach(function (channel) { pose[channel] = f32(Clip.sampleTrack(clip.tracks[channel], tick)); });
+    torsos.push(torsoChain(root, tables.offsets, pose)[2]);
+  }
+  var coefficients = munpack(rig.data, rig.pos(0x33fb90), "4f");
+  this.weights = chestSimulate(coefficients, torsos);
+  this.count = clip.count;
+}
+ChestTimeline.prototype.at = function (tick) {
+  if (!Number.isInteger(tick) || !(0 <= tick && tick < this.count)) err("Frame outside clip");
+  return this.weights[tick];
+};
+function shapeBindings(model, cat, indicesToRead, chest) {
+  var header = companionHeader(cat), base = header[1], section = header[3], end = header[4];
+  var cursor = base, table = null;
+  while (true) {
+    var kr = munpack(cat, cursor, "II");
+    if (kr[0] === 4) { table = base + kr[1]; break; }
+    if (!kr[0]) err("Missing CAT shape bindings");
+    cursor += 8;
+  }
+  var apv = cat.subarray(section, end);
+  function word(pos) { return u32(DV(apv), pos); }
+  if (!(20 <= section && section < end && end <= cat.length) || !bytesEq(DV(apv), 0, "apv\0")) err("Missing APV section");
+  var result = {}, maxIndex = Math.max.apply(null, indicesToRead);
+  for (var index = 0; index < Math.min(word(4), maxIndex + 1); index++) {
+    var oid = cat[table + index];
+    if (oid >= 0xf0) break;
+    var record = word(8 + 4 * index);
+    if (!record || indicesToRead.indexOf(index) < 0) continue;
+    var rec = munpack(apv, record, "7I");
+    var count = rec[0], descriptor = rec[1], vertices = rec[2], normals = rec[3], shapes = rec[4], indices = rec[5];
+    var slot = (descriptor >> 16) & 15;
+    var supported = chest ? count === 3 : count >= 2;
+    if (!supported || normals || [0, 2].indexOf(slot) < 0 || oid >= munpack(model, 24, "I")[0]) err("Unsupported APV vertex binding");
+    var obj = munpack(model, 40 + 4 * oid, "I")[0];
+    var wb = munpack(model, obj + 4, "II"), weights = wb[0], blocks = wb[1];
+    var ts = munpack(model, obj + 32 + 16 * slot, "II"), total = ts[0], start = ts[1];
+    var stride = 32 + 4 * (weights + slot);
+    if (weights > 3 || blocks !== 4 || start + total * stride > model.length) err("Invalid APV vertex stream");
+    var nShapes = chest ? 3 : 2;
+    var offsets = [];
+    for (var si = 0; si < nShapes; si++) offsets.push(word(shapes + 8 * si));
+    var target = result[oid] || (result[oid] = {});
+    for (var i = 0; i < vertices; i++) {
+      var address = word(indices + 4 * i);
+      if (address % stride || address >= total * stride) err("Invalid APV vertex offset");
+      var values = offsets.map(function (off) { return munpack(apv, off + 12 * i, "3f"); });
+      if (index === 6) values = values.map(function (v) { return [-v[0], v[1], v[2]]; });
+      target[start + address] = values;
+    }
+  }
+  return result;
+}
+function chestBindings(model, cat, body) { return shapeBindings(model, cat, body ? [4, 5, 6] : [0, 1, 2, 3], true); }
+function eyelidBindings(model, cat) { return shapeBindings(model, cat, [2], false); }
+function vertexShapes(mesh, bound) {
+  var out = [];
+  mesh.streams.forEach(function (stream) {
+    var first = stream[0], start = stream[1], stride = stream[2], count = stream[3];
+    for (var i = 0; i < count; i++) {
+      var shapes = bound[start + i * stride];
+      if (shapes !== undefined) out.push([first + i, shapes]);
+    }
+  });
+  return out;
+}
+function posedPositions(positions, shapes, weight) {
+  if (!shapes || !shapes.length) return positions;
+  var out = positions.slice(), magnitude = Math.abs(weight);
+  shapes.forEach(function (pair) {
+    var i = pair[0], values = pair[1];
+    var target = values[weight >= 0 ? 1 : 2];
+    out[i] = values[0].map(function (a, k) { return f32((1 - magnitude) * a + magnitude * target[k]); });
+  });
+  return out;
+}
+
+/* ================= blink.py ================= */
+function eyeScripts(rig, ultimate) {
+  var choices = rig.pos(ultimate ? 0x6546d8 : 0x33f09c);
+  var directory = rig.word(rig.pos(ultimate ? 0x64cb74 : 0x33e75c));
+  var stepScale = ultimate ? munpack(rig.data, rig.pos(0x3c3b30), "f")[0] : 1.0;
+  var scripts = [];
+  for (var ci = 0; ci < 3; ci++) {
+    var choice = rig.data[choices + ci];
+    var pair = rig.word(rig.pos(directory + 4 * choice));
+    var cursor = rig.pos(rig.word(rig.pos(pair)));
+    var previous = 0, weights = [], activeTicks = 0, done = false;
+    for (var step = 0; step < 32 && !done; step++) {
+      var rec = DV(rig.data), shape = i16(rec, cursor), duration = i16(rec, cursor + 2), strength = f32r(rec, cursor + 4);
+      if (duration === 0) {
+        if (weights.length && previous === 0) { done = true; break; }
+        err("Incomplete idle eye script");
+      }
+      if (duration < 0 || [0, 1].indexOf(shape) < 0 || strength !== 1) err("Unsupported idle eye command");
+      var fraction = 0, stp = f32(stepScale / (duration + 1));
+      for (var k = 0; k < duration + 1; k++) {
+        fraction = Math.min(1, f32(fraction + stp));
+        weights.push(f32(previous * (1 - fraction) + shape * fraction));
+      }
+      previous = shape;
+      activeTicks += duration + (ultimate && shape !== 0 ? 1 : 0);
+      cursor += 8;
+    }
+    if (!done) err("Unterminated idle eye script");
+    scripts.push({ weights: weights, activeTicks: activeTicks });
+  }
+  return scripts;
+}
+
+/* ================= secondary.py + doax_rigid.py ================= */
+function vadd(a, b) { return a.map(function (x, i) { return x + b[i]; }); }
+function vsub(a, b) { return a.map(function (x, i) { return x - b[i]; }); }
+function vscale(a, k) { return a.map(function (x) { return x * k; }); }
+function vlengthen(v, length) { var n = Math.hypot(v[0], v[1], v[2]); return n ? vscale(v, length / n) : v; }
+function vclamp(x, lo, hi) { return Math.max(lo, Math.min(hi, x)); }
+function mtransform(m, v, point) {
+  if (point === undefined) point = true;
+  var x = v[0], y = v[1], z = v[2];
+  return [x*m[0] + y*m[4] + z*m[8] + (point ? m[12] : 0),
+          x*m[1] + y*m[5] + z*m[9] + (point ? m[13] : 0),
+          x*m[2] + y*m[6] + z*m[10] + (point ? m[14] : 0)];
+}
+function Strand(o) { Object.assign(this, o); }
+Object.defineProperty(Strand.prototype, "draw_root", { get: function () { return this.anchored_draw ? [0, 0, 0] : this.root; } });
+function range(n) { var out = []; for (var i = 0; i < n; i++) out.push(i); return out; }
+function readStrands(model, cat, ordinals, selector, objectId, parent) {
+  /* The strand directory lives in the section spanning header[2]..header[3]
+     (secondary.read_strands in the Python original). header[3]..header[4] is
+     the separate APV section used by shapeBindings; reading strand records
+     from there chains garbage offsets and fails far downstream. */
+  var header = companionHeader(cat), section = header[2], end = header[3];
+  var data = cat.subarray(section, end);
+  var obj = munpack(model, 40 + 4 * objectId, "I")[0];
+  var weights = munpack(model, obj + 4, "I")[0];
+  var vertices = munpack(model, obj + 32, "I")[0];
+  var stride = 32 + 4 * weights, result = [];
+  ordinals.forEach(function (ordinal) {
+    var kp = munpack(data, ordinal * 8, "II"), kind = kp[0], p = kp[1];
+    var head = munpack(data, p, "4B"), count = head[0], bone = head[1], mode = head[3];
+    var refs = munpack(data, p + 72, "4I"), contacts = refs[0], resource = refs[1], coords = refs[2], copies = refs[3];
+    var selected = munpack(data, resource, "2H");
+    if (!(kind === 1 && bone === parent && selected[0] === selector && selected[1] === objectId && mode === 1))
+      err("Unexpected CAT strand binding");
+    var nodes = [], rigid = selector === 0xffd7;
+    if (rigid && (coords || copies)) err("Unexpected rigid strand vertices");
+    var nodeCount = rigid ? 0 : count + (selector === 0xfff8 ? 1 : 0);
+    for (var ni = 0; ni < nodeCount; ni++) {
+      var rows = {};
+      while (true) {
+        var point = munpack(data, coords, "3f"); coords += 16;
+        if (point[0] === 999) break;
+        while (true) {
+          var dst = munpack(data, copies, "I")[0]; copies += 4;
+          if (dst === 0xffffffff) break;
+          var vertex = Math.floor((dst & ~1) / stride), remainder = (dst & ~1) % stride;
+          if (remainder || vertex >= vertices) err("CAT strand destination outside vertex stream");
+          rows[vertex] = point;
+          if (!(dst & 1)) break;
+        }
+      }
+      nodes.push(rows);
+    }
+    var shapes = [], cpos = contacts;
+    while (data[cpos + 1] !== 255) {
+      var rec = munpack(data, cpos, "4B"), args = munpack(data, cpos + 4, "6f");
+      var joint = rec[0], typ = rec[1];
+      if ([1, 3, 4, 7].indexOf(typ) < 0 || joint >= 32) err("Unsupported strand contact");
+      shapes.push([joint, typ, args]);
+      cpos += 28;
+    }
+    var params = munpack(data, p + 4, "15f");
+    var fixed = selector === 0xfff8 ? nodes.shift() : {};
+    var objects = rigid ? munpack(data, resource + 2, count + "H") : [];
+    if (rigid) nodes = objects.map(function () { return {}; });
+    result.push(new Strand({ bone: bone, length: params[0], gravity: params[1], follow: params[2], damping: params[3],
+      root: params.slice(4, 7), bias: params.slice(8, 11), decay: params[12], rest_blend: params[13],
+      nodes: nodes, contacts: shapes, fixed: fixed, anchored_draw: false, rigid_objects: objects }));
+  });
+  return result;
+}
+function helenaStrands(model, cat, ordinals) { return readStrands(model, cat, ordinals || [8, 9, 10], 0xfffe, 2, 1); }
+function spicaStrands(model, cat) {
+  var header = companionHeader(cat), section = header[2], count = 14;
+  if (cat[section + 8 * count] !== 0xff) err("Unexpected Spica chain directory");
+  return readStrands(model, cat, range(count), 0xfff9, 1, 0);
+}
+function projectPoint(p, kind, a) {
+  if (kind === 7) {
+    var bounded = p.map(function (v, i) { return vclamp(v, a[2 * i], a[2 * i + 1]); });
+    return bounded.every(function (v, i) { return v === p[i]; }) ? p : bounded;
+  }
+  var center, radius;
+  if (kind === 4) { center = a.slice(0, 3); radius = a[3]; }
+  else if (kind === 3) {
+    var major = Math.trunc(a[0]), sideUp = [[2, 1], [0, 2], [0, 1]][major];
+    center = p.slice();
+    center[major] = vclamp(p[major], a[4], a[5]);
+    center[sideUp[0]] = a[1]; center[sideUp[1]] = a[2]; radius = a[3];
+  } else {
+    var inside = p.every(function (v, k) { return a[2 * k] < v && v < a[2 * k + 1]; });
+    if (!inside) return p;
+    radius = (a[5] - a[4]) * 0.5;
+    center = [vclamp(p[0], a[0] + radius, a[1] - radius), vclamp(p[1], a[2] + radius, a[3] - radius), (a[4] + a[5]) * 0.5];
+  }
+  var delta = vsub(p, center), size = Math.hypot(delta[0], delta[1], delta[2]);
+  if (0 < size && size < radius) return vadd(center, vscale(delta, radius / size));
+  return p;
+}
+function collide(anchor, direction, length, contacts, worlds, inverses) {
+  var end = vadd(anchor, direction);
+  contacts.forEach(function (c) {
+    var local = mtransform(inverses[c[0]], end), moved = projectPoint(local, c[1], c[2]);
+    if (moved !== local) end = mtransform(worlds[c[0]], moved);
+  });
+  direction = vlengthen(vsub(end, anchor), length);
+  if (anchor[1] + direction[1] < 0.003) {
+    var y = vclamp(0.003 - anchor[1], -length, length);
+    var xz = vlengthen([direction[0], 0, direction[2]], Math.sqrt(Math.max(0, length * length - y * y)));
+    return [xz[0], y, xz[2]];
+  }
+  return direction;
+}
+function Chain(strand) { this.strand = strand; this.previous = []; }
+Chain.prototype.step = function (worlds, inverses) {
+  var s = this.strand, matrix = worlds[s.bone];
+  var anchor = mtransform(matrix, s.root), bias = mtransform(matrix, s.bias, false), gravity = 0.5 * s.gravity;
+  var directions = [], updated = [], self = this;
+  s.nodes.forEach(function (_, i) {
+    var shift, velocity, candidate;
+    if (self.previous.length) {
+      var old = self.previous[i];
+      shift = vsub(old[0], anchor);
+      velocity = vscale(vsub(vadd(old[2], shift), old[3]), s.damping);
+      velocity = [velocity[0], velocity[1] - gravity, velocity[2]];
+      candidate = vadd(vadd(old[1], vscale(shift, s.follow)), vadd(velocity, bias));
+    } else {
+      shift = [0, 0, 0];
+      velocity = [0, (0 <= s.damping && s.damping < 1) ? -gravity / (1 - s.damping) : -gravity, 0];
+      var initial = vadd(bias, velocity);
+      var before = directions.length ? directions[directions.length - 1] : bias;
+      candidate = vadd(initial, vscale(vsub(before, initial), s.rest_blend));
+    }
+    var direct = collide(anchor, vlengthen(candidate, s.length), s.length, s.contacts, worlds, inverses);
+    updated.push([anchor, direct, velocity, shift]);
+    directions.push(direct);
+    anchor = vadd(anchor, direct);
+    bias = vscale(bias, s.decay);
+  });
+  this.previous = updated;
+  return directions;
+};
+function ultimateInverseLength(squared) {
+  if (squared === 0) return 0;
+  var inv = f32(1 / f32(Math.sqrt(squared)));
+  var estimate = f32(squared * inv); estimate = f32(estimate * inv); estimate = f32(estimate * inv);
+  return f32(f32(inv * 1.5) - f32(estimate * 0.5));
+}
+function rvector(values) { return values.map(f32); }
+function boneVector(matrix, v, point) {
+  return [0,1,2].map(function (col) {
+    var a = f32(v[0] * matrix[col]), b = f32(v[1] * matrix[4 + col]), c = f32(v[2] * matrix[8 + col]);
+    return f32(f32(a + b) + (point ? f32(c + matrix[12 + col]) : c));
+  });
+}
+function xboxLength(v) { var squared = f32(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]); return f32(squared * ultimateInverseLength(squared)); }
+function withLength(v, size) { var norm = xboxLength(v); return norm ? rvector(vscale(v, size / norm)) : v; }
+function rigidContact(p, kind, args) {
+  var center, radius;
+  if (kind === 4) { center = args.slice(0, 3); radius = args[3]; }
+  else if (kind === 3) {
+    var axis = Math.trunc(args[0]), su = [[2, 1], [0, 2], [0, 1]][axis];
+    center = p.slice();
+    center[axis] = vclamp(p[axis], args[4], args[5]);
+    center[su[0]] = args[1]; center[su[1]] = args[2]; radius = args[3];
+  } else {
+    var moved = projectPoint(p, kind, args);
+    return [rvector(moved), moved !== p];
+  }
+  var delta = rvector(vsub(p, center)), size;
+  if (kind === 4) {
+    var squared = f32(delta[0] * delta[0] + delta[1] * delta[1] + (p[2] - center[2]) * delta[2]);
+    size = f32(squared * ultimateInverseLength(squared));
+  } else size = xboxLength(delta);
+  if (size > radius) return [p, false];
+  var factor = size ? (radius - size) / size : 1;
+  return [rvector(vadd(p, vscale(delta, factor))), true];
+}
+function rigidConstrained(anchor, direction, strand, worlds, inverses) {
+  var end = rvector(vadd(anchor, direction)), changed = false;
+  strand.contacts.forEach(function (c) {
+    var local = boneVector(inverses[c[0]].map(f32), end, true);
+    var res = rigidContact(local, c[1], c[2]);
+    end = boneVector(worlds[c[0]], res[0], true);
+    changed = changed || res[1];
+  });
+  if (changed) direction = withLength(rvector(vsub(end, anchor)), strand.length);
+  if (anchor[1] + direction[1] < f32(0.003)) {
+    var y = vclamp(f32(f32(0.003) - anchor[1]), -strand.length, strand.length);
+    var xz = withLength([direction[0], 0, direction[2]], Math.sqrt(Math.max(0, strand.length * strand.length - y * y)));
+    direction = [xz[0], y, xz[2]];
+  }
+  return direction;
+}
+function RigidChain(strand) { Chain.call(this, strand); }
+RigidChain.prototype = Object.create(Chain.prototype);
+RigidChain.prototype.step = function (worlds, inverses) {
+  var strand = this.strand, matrix = worlds[strand.bone];
+  var anchor = boneVector(matrix, strand.root, true), bias = boneVector(matrix, strand.bias);
+  var gravity = f32(strand.gravity * 0.5), directions = [], updated = [], self = this;
+  strand.nodes.forEach(function (_, i) {
+    var shift, velocity, candidate;
+    if (self.previous.length) {
+      var old = self.previous[i];
+      shift = rvector(vsub(old[0], anchor));
+      velocity = rvector(vadd(old[2], shift));
+      velocity = rvector(vscale(rvector(vsub(velocity, old[3])), strand.damping));
+      velocity = [velocity[0], f32(velocity[1] - gravity), velocity[2]];
+      var delta = rvector(vadd(rvector(vscale(shift, strand.follow)), velocity));
+      candidate = rvector(vadd(old[1], rvector(vadd(delta, bias))));
+    } else {
+      shift = [0, 0, 0];
+      var vy = (0 <= strand.damping && strand.damping < 1) ? -gravity / (1 - strand.damping) : -gravity;
+      velocity = [0, f32(vy), 0];
+      var initial = vadd(bias, velocity);
+      var before = directions.length ? directions[directions.length - 1] : bias;
+      candidate = rvector(vadd(initial, rvector(vscale(vsub(before, initial), strand.rest_blend))));
+    }
+    var direction = rigidConstrained(anchor, withLength(candidate, strand.length), strand, worlds, inverses);
+    updated.push([anchor, direction, velocity, shift]);
+    directions.push(direction);
+    anchor = rvector(vadd(anchor, direction));
+    bias = rvector(vscale(bias, strand.decay));
+  });
+  this.previous = updated;
+  return directions;
+};
+function localFrames(strand, directions, inverse) {
+  var origin = strand.draw_root, out = [];
+  if (strand.rigid_objects && strand.rigid_objects.length) {
+    var inv = inverse.map(f32);
+    var toTurns = f32(65536 / (Math.PI * 2)), toRadians = f32((Math.PI * 2) / 65536);
+    directions.forEach(function (direction) {
+      var bv = boneVector(inv, direction);
+      var angleX = 32768 - Math.trunc(Math.atan2(bv[2], bv[1]) * -toTurns);
+      var angleZ = Math.trunc(Math.atan2(bv[0], xboxLength([bv[1], bv[2], 0])) * toTurns);
+      var matrix = matRotate(identity(), 0, f32(angleX * toRadians));
+      matrix = matRotate(matrix, 2, f32(angleZ * toRadians));
+      matrix[12] = origin[0]; matrix[13] = origin[1]; matrix[14] = origin[2];
+      out.push(matrix);
+      origin = mtransform(matrix, [0, -strand.length, 0]);
+    });
+    return out;
+  }
+  var dirs = directions.map(function (d) { return mtransform(inverse, d, false); });
+  dirs.forEach(function (d, i) {
+    origin = vadd(origin, d);
+    var tangent = i + 1 < dirs.length ? vadd(d, dirs[i + 1]) : d;
+    var y = vlengthen(tangent, -1);
+    var z = vlengthen([0, -y[2], y[1]], 1);
+    var x = [y[1]*z[2] - y[2]*z[1], y[2]*z[0] - y[0]*z[2], y[0]*z[1] - y[1]*z[0]];
+    out.push([x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, origin[0], origin[1], origin[2], 1]);
+  });
+  return out;
+}
+function StrandTimeline(strands) {
+  this.chains = strands.map(function (s) { return (s.rigid_objects && s.rigid_objects.length) ? new RigidChain(s) : new Chain(s); });
+  this.contactBones = {};
+  var self = this;
+  strands.forEach(function (s) { self.contactBones[s.bone] = true; s.contacts.forEach(function (c) { self.contactBones[c[0]] = true; }); });
+  this.samples = [];
+  this.strands = strands;
+}
+StrandTimeline.prototype.at = function (tick, worldAt, current) {
+  while (this.samples.length <= tick) {
+    var frame = this.samples.length;
+    var world = frame === tick ? current : worldAt(frame);
+    var inverses = {}, self = this;
+    Object.keys(this.contactBones).forEach(function (i) { inverses[i] = inverseAffine(world[i]); });
+    var sample = [];
+    this.chains.forEach(function (chain) { chain.step(world, inverses).forEach(function (d) { sample.push(d); }); });
+    this.samples.push(sample);
+  }
+  var sample = this.samples[tick], cursor = 0, matrices = [];
+  this.strands.forEach(function (s) {
+    var dirs = s.nodes.map(function () { return sample[cursor++]; });
+    localFrames(s, dirs, inverseAffine(current[s.bone])).forEach(function (m) { matrices.push(m); });
+  });
+  return matrices;
+};
+function translationCorners(span) {
+  return [[-span, -span, -span], [5 * span, -span, -span], [-span, 5 * span, -span], [-span, -span, 5 * span]];
+}
+function translationWeights(point, span) {
+  var weights = point.map(function (v) { return (v + span) / (6 * span); });
+  return [1 - (weights[0] + weights[1] + weights[2])].concat(weights);
+}
+function HeadHair(body, strands, compact) {
+  this.strands = strands;
+  this.object_id = 2;
+  var obj = munpack(body, 40 + 4 * this.object_id, "I")[0];
+  this.buffer = munpack(body, obj + 36, "I")[0];
+  var nodes = [];
+  strands.forEach(function (s) { s.nodes.forEach(function (row) { nodes.push(row); }); });
+  this.direct_nodes = {};
+  if (compact) { var self = this; nodes.forEach(function (rows, node) { if (new Set(Object.values(rows).map(function (p) { return p.join(","); })).size < 4) self.direct_nodes[node] = true; }); }
+  var span = 0;
+  nodes.forEach(function (rows) { Object.values(rows).forEach(function (p) { p.forEach(function (v) { span = Math.max(span, Math.abs(v)); }); }); });
+  this.corners = translationCorners(span);
+  this.vertices = {};
+  nodes.forEach(function (rows, node) {
+    Object.keys(rows).forEach(function (vertex) {
+      this.vertices[vertex] = [node, rows[vertex], translationWeights(rows[vertex], span)];
+    }, this);
+  }, this);
+}
+HeadHair.prototype.skin_matrix = function (head, link, corner) {
+  var offset = vsub(mtransform(link, corner), corner);
+  var matrix = head.slice();
+  var t = mtransform(head, offset);
+  matrix[12] = t[0]; matrix[13] = t[1]; matrix[14] = t[2];
+  return matrix;
+};
+HeadHair.prototype.bake = function (body, matrices) {
+  var result = new Uint8Array(body), d = DV(result), self = this;
+  Object.keys(this.vertices).forEach(function (vertex) {
+    var rec = self.vertices[vertex], node = rec[0], point = rec[1];
+    var pos = mtransform(matrices[node], point);
+    var at = self.buffer + 32 * Number(vertex);
+    if (at < 0 || at + 12 > result.length) err("Hair vertex write outside model (offset " + at + ", length " + result.length + ")");
+    for (var i = 0; i < 3; i++) d.setFloat32(at + i * 4, pos[i], true);
+  });
+  return result;
+};
+function insideContact(point, kind, args, padding) {
+  var x = point[0], y = point[1], z = point[2], delta, radius;
+  if (kind === null || kind === undefined) {
+    var sum = 0;
+    point.forEach(function (v, i) { var c = vclamp(v, args[2 * i], args[2 * i + 1]); sum += (v - c) * (v - c); });
+    return sum < padding * padding;
+  }
+  if (kind === 1) {
+    radius = (args[5] - args[4]) * 0.5;
+    delta = [x - vclamp(x, args[0] + radius, args[1] - radius), y - vclamp(y, args[2] + radius, args[3] - radius), z - (args[4] + args[5]) * 0.5];
+  } else if (kind === 3) {
+    var major = Math.trunc(args[0]), su = [[2, 1], [0, 2], [0, 1]][major];
+    delta = [0, 0, 0];
+    delta[major] = point[major] - vclamp(point[major], args[4], args[5]);
+    delta[su[0]] = point[su[0]] - args[1]; delta[su[1]] = point[su[1]] - args[2];
+    radius = args[3];
+  } else {
+    delta = [x - args[0], y - args[1], z - args[2]];
+    radius = args[3];
+  }
+  return Math.hypot(delta[0], delta[1], delta[2]) < radius + padding;
+}
+function HelenaHair(body, cat) {
+  var strands = helenaStrands(body, cat, HelenaHair.head_slots);
+  HeadHair.call(this, body, strands, true);
+  this.strands = strands;
+  this.ponytail_start = strands.slice(0, 8).reduce(function (s, x) { return s + x.nodes.length; }, 0);
+  this.ponytail = strands[8];
+  var nodes = [];
+  strands.slice(8).forEach(function (s) { s.nodes.forEach(function (row) { nodes.push(row); }); });
+  this.clearance_shapes = this.ponytail.contacts.filter(function (s) { return s[0] !== 1; });
+  var self = this;
+  [[18, 30], [36, 31]].forEach(function (pr) {
+    var mesh = readMesh(body, pr[0]), axes = [0, 1, 2].map(function (k) { return mesh.positions.map(function (p) { return p[k]; }); });
+    var bounds = [];
+    axes.forEach(function (ax) { bounds.push(Math.min.apply(null, ax), Math.max.apply(null, ax)); });
+    self.clearance_shapes.push([pr[1], null, bounds]);
+  });
+  this.sections = nodes.map(function (rows) { return Array.from(new Set(Object.values(rows).map(function (p) { return p.join(","); }))).map(function (k) { return k.split(",").map(Number); }); });
+  this.section_radii = this.sections.map(function (points) { return Math.max.apply(null, points.map(function (p) { return Math.hypot(p[0], p[1], p[2]); })); });
+}
+HelenaHair.head_slots = range(11);
+HelenaHair.prototype = Object.create(HeadHair.prototype);
+HelenaHair.prototype.clear_body = function (links, world) {
+  var back = mtransform(world[0], [0, 0, -1], false);
+  var headBack = mtransform(inverseAffine(world[1]), back, false);
+  var contacts = this.clearance_shapes.map(function (shape) {
+    var inverse = inverseAffine(world[shape[0]]);
+    return [inverse, mtransform(inverse, back, false), shape[1], shape[2]];
+  });
+  var self = this;
+  links.slice(this.ponytail_start).forEach(function (link, li) {
+    var points = self.sections[li], sectionRadius = self.section_radii[li];
+    var center = mtransform(world[1], link.slice(12, 15));
+    var axes = [0, 4, 8].map(function (k) { return mtransform(world[1], link.slice(k, k + 3), false); });
+    var forward = axes.map(function (axis) { return -(axis[0]*back[0] + axis[1]*back[1] + axis[2]*back[2]); });
+    var thickness = Math.max(0, Math.max.apply(null, points.map(function (p) { return p[0]*forward[0] + p[1]*forward[1] + p[2]*forward[2]; })));
+    var clearance = 0;
+    contacts.forEach(function (c) {
+      var local = mtransform(c[0], center);
+      var padding = (c[2] !== null && c[2] !== undefined ? thickness : sectionRadius + 0.5 * self.ponytail.length) + 0.012;
+      if (insideContact(vadd(local, vscale(c[1], clearance)), c[2], c[3], padding)) {
+        var low = clearance, high = clearance + 0.5;
+        for (var i = 0; i < 10; i++) {
+          var mid = (low + high) * 0.5;
+          if (insideContact(vadd(local, vscale(c[1], mid)), c[2], c[3], padding)) low = mid; else high = mid;
+        }
+        clearance = high;
+      }
+    });
+    var t = vadd(link.slice(12, 15), vscale(headBack, clearance));
+    link[12] = t[0]; link[13] = t[1]; link[14] = t[2];
+  });
+  return links;
+};
+var SEED_SCALE = Math.pow(sineCosine(0)[1], 2);
+function attachmentRecords(data, layout, rigidSlots) {
+  rigidSlots = rigidSlots || [];
+  var keys = Object.keys(layout).map(Number);
+  var count = keys.reduce(function (s, oid) { return s + 1 + layout[oid][1]; }, 0);
+  var firstWord = munpack(data, 0, "I")[0];
+  var first = (firstWord === 2 || firstWord === 0xf8) ? 1 : 0;
+  var total = first + count + rigidSlots.length;
+  var records = [];
+  for (var i = 0; i < total; i++) records.push(munpack(data, i * 8, "II"));
+  var attachments = records.filter(function (r) { return r[0] === 0; }).map(function (r) { return r[1]; });
+  var chains = [];
+  records.forEach(function (r, slot) { if (r[0] === 1 && rigidSlots.indexOf(slot) < 0) chains.push(slot); });
+  if (attachments.length !== keys.length || chains.length !== count - keys.length || data[8 * total] !== 0xff)
+    err("Unexpected costume attachment directory");
+  var chainsByObject = {};
+  keys.forEach(function (oid) { chainsByObject[oid] = []; });
+  chains.forEach(function (slot) {
+    var resource = munpack(data, records[slot][1] + 76, "I")[0];
+    var sel = munpack(data, resource, "2H"), selector = sel[0], oid = sel[1];
+    if (selector !== 0xfff8 || !(oid in chainsByObject)) err("Unexpected costume strand target");
+    chainsByObject[oid].push(slot);
+  });
+  var attachOids = attachments.map(function (p) { return data[p + 5]; });
+  if (new Set(attachOids).size !== keys.length || !keys.every(function (oid) { return attachOids.indexOf(oid) >= 0; })
+    || keys.some(function (oid) { return chainsByObject[oid].length !== layout[oid][1]; }))
+    err("Unexpected costume attachment objects");
+  return attachments.map(function (p) {
+    var oid = data[p + 5], parent = layout[oid][0];
+    var offset = munpack(data, p + 52, "3f");
+    var headOk = [0, parent, 0, 0, 0xfd, oid, 0, 0, 0, 0, 0, 0].every(function (v, i) { return data[p + i] === v; });
+    var scaleOk = munpack(data, p + 36, "3f").join() === (parent === 239 ? "0.5,0.5,0.5" : "1,1,1");
+    var offsetOk = offset.join() === "0,0,0" || ((!chainsByObject[oid].length || parent === 239) && offset.every(isFinite));
+    if (!(headOk && scaleOk && offsetOk)) err("Unexpected costume attachment transform");
+    return [oid, chainsByObject[oid], offset];
+  });
+}
+function GarmentStrands(model, cat, outfit, options) {
+  options = options || {};
+  var single = !!options.single, objects = options.objects, parent = options.parent || 0;
+  var chainsPerObject = options.chainsPerObject || 4, layout = options.layout, vertexUpdate = !!options.vertexUpdate, rigid = !!options.rigid;
+  this.compact_skin = !!options.compactSkin;
+  this.strands = []; this.streams = {}; this.extra_draws = []; this.anchor_shapes = null; this.anchored_objects = {}; this.rigid_draws = [];
+  if (vertexUpdate) { this.add_stream(model, 0, readStrands(model, cat, [0], 0xfff9, 0, 2)); return; }
+  if ([18, 19, 20].indexOf(outfit) >= 0) { this.add_stream(model, 1, spicaStrands(model, cat)); return; }
+  var header = companionHeader(cat), section = header[2];
+  var data = cat.subarray(section, header[3]);
+  if (!layout) {
+    if (!objects) objects = single ? [2] : [2, 3];
+    layout = {};
+    objects.forEach(function (oid) { layout[oid] = [parent, chainsPerObject]; });
+  }
+  if (munpack(data, 0, "I")[0] === 0xf8) {
+    var anchor = munpack(data, 4, "I")[0];
+    this.anchor_offset = munpack(data, anchor + 20, "3f");
+    var resource = munpack(data, anchor + 76, "I")[0], copies = munpack(data, anchor + 84, "I")[0];
+    var sel = munpack(data, resource, "2H"), selector = sel[0], source = sel[1];
+    var stream0 = readMesh(model, source).streams[0];
+    var offset = munpack(data, copies, "I")[0];
+    var vertex = Math.floor(offset / stream0[2]), flag = offset % stream0[2];
+    if (selector !== 0xfff8 || vertex >= stream0[3] || flag > 1) err("Unexpected wardrobe anchor");
+    this.anchor_shapes = chestBindings(model, cat, false)[source][stream0[1] + vertex * stream0[2]];
+  }
+  var rigidSlots = [], self = this;
+  if (rigid) {
+    var maxRec = Math.floor(data.length / 8);
+    for (var slot = 0; slot < maxRec; slot++) {
+      var rec = munpack(data, slot * 8, "II");
+      if (rec[0] === 255) break;
+      if (rec[0] === 1) {
+        var res = munpack(data, rec[1] + 76, "I")[0];
+        if (munpack(data, res, "H")[0] === 0xffd7) rigidSlots.push(slot);
+      }
+    }
+  }
+  attachmentRecords(data, layout, rigidSlots).forEach(function (rec) {
+    var oid = rec[0], slots = rec[1], offset = rec[2];
+    var lay = layout[oid], par = lay[0];
+    var draw = { object: oid, bone: par === 239 ? 0 : par };
+    if (par === 239) draw.scale = 0.5;
+    if (offset.some(function (v) { return v !== 0; })) draw.local_offset = offset;
+    self.extra_draws.push(draw);
+    if (slots.length) {
+      var chainParent = data[munpack(data, 8 * slots[0] + 4, "I")[0] + 1];
+      var strands = readStrands(model, cat, slots, 0xfff8, oid, chainParent);
+      if (chainParent === 239) strands.forEach(function (strand) { strand.bone = 0; strand.anchored_draw = true; });
+      if (chainParent === 239 || par === 239) {
+        if (!self.anchor_shapes) err("Missing wardrobe anchor");
+        self.anchored_objects[oid] = par === 239;
+      }
+      self.add_stream(model, oid, strands);
+      if (chainParent === 239 && Object.keys(self.streams[oid].vertices).length !== readMesh(model, oid).positions.length)
+        err("Partial anchored costume draw");
+    }
+  });
+  rigidSlots.forEach(function (slot) {
+    var pos = munpack(data, 8 * slot + 4, "I")[0];
+    var resource = munpack(data, pos + 76, "I")[0];
+    var oid = munpack(data, resource + 2, "H")[0];
+    var par = data[pos + 1];
+    var strand = readStrands(model, cat, [slot], 0xffd7, oid, par)[0];
+    if (par === 238 || par === 239) { strand.bone = 0; strand.anchored_draw = true; }
+    var start = self.strands.reduce(function (s, x) { return s + x.nodes.length; }, 0);
+    strand.rigid_objects.forEach(function (obj, i) {
+      self.rigid_draws.push({ object: obj, bone: strand.bone, link: start + i, anchor: par });
+    });
+    self.strands.push(strand);
+  });
+}
+GarmentStrands.prototype.add_stream = function (model, oid, strands) {
+  var obj = munpack(model, 40 + 4 * oid, "I")[0];
+  var weights = munpack(model, obj + 4, "I")[0];
+  var address = munpack(model, obj + 36, "I")[0];
+  var vertices = {}, node = this.strands.reduce(function (s, x) { return s + x.nodes.length; }, 0);
+  strands.forEach(function (strand) {
+    Object.keys(strand.fixed).forEach(function (v) { vertices[v] = [null, vadd(strand.draw_root, strand.fixed[v])]; });
+    strand.nodes.forEach(function (rows) {
+      Object.keys(rows).forEach(function (v) { vertices[v] = [node, rows[v]]; });
+      node += 1;
+    });
+  });
+  this.strands = this.strands.concat(strands);
+  this.streams[oid] = { buffer: address, stride: 32 + 4 * weights, vertices: vertices };
+};
+GarmentStrands.prototype.anchor_at = function (weight) {
+  return posedPositions([this.anchor_shapes[0]], [[0, this.anchor_shapes]], weight)[0];
+};
+GarmentStrands.prototype.draws_at = function (tick, weight) {
+  if (!Object.keys(this.anchored_objects).length) return this.extra_draws;
+  var point = vadd(this.anchor_at(weight), this.anchor_offset), self = this;
+  return this.extra_draws.map(function (draw) {
+    if (draw.object in self.anchored_objects && (tick || !self.anchored_objects[draw.object])) {
+      var copy = Object.assign({}, draw);
+      copy.local_offset = tick === 0 ? vscale(point, SEED_SCALE) : point;
+      return copy;
+    }
+    return draw;
+  });
+};
+GarmentStrands.prototype.rigid_at = function (links, world, weight) {
+  var anchor = this.anchor_shapes ? this.anchor_at(weight) : null, self = this;
+  return this.rigid_draws.map(function (draw) {
+    var local = links[draw.link];
+    if (draw.anchor === 238 || draw.anchor === 239) {
+      var shift = draw.anchor === 239 ? self.anchor_offset : [0.002, -0.005, -0.002];
+      local = local.slice();
+      var t = vadd(local.slice(12, 15), vadd(anchor, shift));
+      local[12] = t[0]; local[13] = t[1]; local[14] = t[2];
+    }
+    return matMultiply(local, world[draw.bone]);
+  });
+};
+GarmentStrands.prototype.bake = function (model, matrices) {
+  var result = new Uint8Array(model), d = DV(result), self = this;
+  Object.keys(this.streams).forEach(function (oid) {
+    var stream = self.streams[oid];
+    Object.keys(stream.vertices).forEach(function (vertex) {
+      var rec = stream.vertices[vertex], node = rec[0], point = rec[1];
+      var position = node === null ? point : mtransform(matrices[node], point);
+      var at = stream.buffer + stream.stride * Number(vertex);
+      if (at < 0 || at + 12 > result.length) err("Garment vertex write outside model (offset " + at + ", length " + result.length + ")");
+      for (var i = 0; i < 3; i++) d.setFloat32(at + i * 4, position[i], true);
+    });
+  });
+  return result;
+};
+var TIE_OUTFITS = new Set([].concat(range(9).map(function (i) { return i + 1; }), [11, 12], range(7).map(function (i) { return i + 24; }),
+  range(3).map(function (i) { return i + 106; }), range(3).map(function (i) { return i + 121; }), range(3).map(function (i) { return i + 130; }),
+  range(7).map(function (i) { return i + 231; }), range(3).map(function (i) { return i + 242; }), range(3).map(function (i) { return i + 292; }),
+  range(10).map(function (i) { return i + 313; })));
+function pairedTies(wearer) {
+  var s = new Set(TIE_OUTFITS);
+  if (wearer === "christie") { s.add(299); s.add(308); }
+  return s;
+}
+var COMMON_SINGLE_TIES = new Set([].concat(range(5).map(function (i) { return i + 53; }), range(3).map(function (i) { return i + 112; }),
+  range(4).map(function (i) { return i + 214; }), range(4).map(function (i) { return i + 238; }), range(4).map(function (i) { return i + 255; }), [326, 327]));
+var SINGLE_TIES = {};
+["hitomi", "ayane", "kasumi", "tina", "helena", "lisa", "christie"].forEach(function (w) { SINGLE_TIES[w] = new Set(COMMON_SINGLE_TIES); });
+SINGLE_TIES.leifang = new Set(COMMON_SINGLE_TIES); SINGLE_TIES.leifang.add(124);
+function tieObjects(outfit, wearer) {
+  if (SINGLE_TIES[wearer] && SINGLE_TIES[wearer].has(outfit)) return [2];
+  if (pairedTies(wearer).has(outfit)) return [2, 3];
+  if ([21, 22, 23].indexOf(outfit) >= 0) return [3, 4];
+  if (outfit === 85 && wearer === "leifang") return [0];
+  if ([84, 85, 86, 87].indexOf(outfit) >= 0 || (outfit === 266 && wearer === "lisa")) return [3];
+  if ([305, 306, 307, 323, 324, 325].indexOf(outfit) >= 0) return [4];
+  return [];
+}
+var HIP_TIE_CHAINS = {};
+range(4).forEach(function (i) { HIP_TIE_CHAINS[13 + i] = 4; });
+range(4).forEach(function (i) { HIP_TIE_CHAINS[40 + i] = 3; });
+var WIDE_HIP_TIES = {};
+[].concat(range(5).map(function (i) { return i + 116; }), range(5).map(function (i) { return i + 194; })).forEach(function (o) { WIDE_HIP_TIES[o] = [2, 3]; });
+[174, 175].forEach(function (o) { WIDE_HIP_TIES[o] = [2]; });
+range(5).forEach(function (i) { WIDE_HIP_TIES[223 + i] = [3]; });
+var MIXED_TIE_OUTFITS = new Set([31, 32].concat(range(9).map(function (i) { return i + 205; }), range(7).map(function (i) { return i + 248; }),
+  range(6).map(function (i) { return i + 267; }), [288, 289, 290]));
+var MIXED_TIE_LAYOUT = { 2: [0, 4], 3: [0, 4], 4: [2, 5], 5: [2, 5] };
+function verifiedTieLayout(outfit, wearer) {
+  if (125 <= outfit && outfit <= 129) return { 2: [0, 3], 3: [0, 3], 4: [2, 5], 5: [2, 5] };
+  if (81 <= outfit && outfit <= 83) return { 2: [0, 3], 3: [2, 3], 4: [2, 3] };
+  if (134 <= outfit && outfit <= 137) return { 3: [0, 5] };
+  if (167 <= outfit && outfit <= 169) return { 2: [239, 5] };
+  if (wearer === "ayane" && outfit === 173) return { 3: [0, 5], 4: [0, 4] };
+  if (wearer === "hitomi" && outfit === 204) return { 2: [0, 5], 3: [0, 5], 4: [0, 5] };
+  if (MIXED_TIE_OUTFITS.has(outfit)) return MIXED_TIE_LAYOUT;
+  if (33 <= outfit && outfit <= 38) return { 6: [0, 0], 7: [2, 5], 8: [2, 5] };
+  if ([109, 110, 111].indexOf(outfit) >= 0) {
+    var first = wearer === "christie" ? 1 : 2, out = {};
+    out[first] = [0, 4]; out[first + 1] = [2, 5]; out[first + 2] = [2, 5];
+    return out;
+  }
+  if (63 <= outfit && outfit <= 68) { var o2 = {}; o2[wearer === "tina" ? 3 : 2] = [0, 3]; return o2; }
+  if (wearer === "tina" && outfit === 17) return { 2: [0, 4], 3: [2, 5] };
+  if (wearer === "hitomi" && (outfit === 218 || outfit === 245)) { var o3 = {}; o3[outfit === 218 ? 4 : 3] = [0, 3]; return o3; }
+  if (wearer === "kasumi" && outfit === 48) return { 4: [2, 5], 5: [2, 5] };
+  return null;
+}
+var RACCOON_OUTFITS = { ayane: 193, tina: 39, helena: 115, lisa: 291, christie: 328 };
+function garmentStrands(model, cat, outfit, wearer) {
+  if (RACCOON_OUTFITS[wearer] === outfit) return new GarmentStrands(model, cat, outfit, { vertexUpdate: true });
+  if ([75, 76, 283].indexOf(outfit) >= 0 || (wearer === "tina" && outfit === 10))
+    return new GarmentStrands(model, cat, outfit, { layout: outfit === 10 ? { 2: [0, 4] } : {}, compactSkin: true, rigid: true });
+  if ([18, 19, 20].indexOf(outfit) >= 0) return new GarmentStrands(model, cat, outfit, {});
+  var layout = verifiedTieLayout(outfit, wearer);
+  if (layout) return new GarmentStrands(model, cat, outfit, { layout: layout, compactSkin: true });
+  if (outfit in WIDE_HIP_TIES) return new GarmentStrands(model, cat, outfit, { objects: WIDE_HIP_TIES[outfit], parent: 2, chainsPerObject: 5, compactSkin: true });
+  if (outfit in HIP_TIE_CHAINS) return new GarmentStrands(model, cat, outfit, { objects: [2, 3], parent: 2, chainsPerObject: HIP_TIE_CHAINS[outfit] });
+  var objects = tieObjects(outfit, wearer);
+  if (objects.length) return new GarmentStrands(model, cat, outfit, { objects: objects });
+  return null;
+}
+
+/* ================= exporter.py ================= */
+function Document() {
+  /* The binary payload is held as a list of Uint8Array chunks plus a
+     running length, NOT as a plain JS array of numbers: the old
+     per-byte .push() built multi-megabyte number arrays during GLB
+     generation, which cost tens of MB of transient heap and long GC
+     pauses on mobile. Chunks are concatenated once, in packGlb. */
+  this.chunks = [];
+  this.binaryLength = 0;
+  this.json = { asset: { version: "2.0", generator: "private model exporter" },
+    scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: "root", children: [] }],
+    meshes: [], skins: [], materials: [], images: [], textures: [], accessors: [], bufferViews: [] };
+}
+Document.prototype.pushBytes = function (bytes) {
+  if (!bytes || !bytes.length) return;
+  this.chunks.push(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  this.binaryLength += bytes.length;
+};
+Document.prototype.pad4 = function () {
+  while (this.binaryLength % 4) this.pushBytes(new Uint8Array(1));
+};
+Document.prototype.accessor = function (rows, kind, component, target, bounds) {
+  component = component || 5126;
+  var widths = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }, width = widths[kind];
+  if (!rows.length || rows.some(function (r) { return r.length !== width; })) err("Invalid accessor shape");
+  if (rows.some(function (r) { return r.some(function (v) { return !isFinite(v); }); })) err("Nonfinite accessor value");
+  this.pad4();
+  var start = this.binaryLength;
+  var fmt = { 5126: "f", 5123: "H", 5125: "I" }[component];
+  var compSize = fmt === "H" ? 2 : 4;
+  var bytes = new Uint8Array(rows.length * width * compSize), bd = DV(bytes);
+  var bp = 0;
+  rows.forEach(function (row) {
+    row.forEach(function (v) {
+      if (fmt === "f") bd.setFloat32(bp, v, true);
+      else if (fmt === "H") bd.setUint16(bp, v, true);
+      else bd.setUint32(bp, v >>> 0, true);
+      bp += compSize;
+    });
+  });
+  this.pushBytes(bytes);
+  var view = { buffer: 0, byteOffset: start, byteLength: this.binaryLength - start };
+  if (target) view.target = target;
+  var index = this.json.accessors.length;
+  var accessor = { bufferView: this.json.bufferViews.length, componentType: component, count: rows.length, type: kind };
+  if (bounds) {
+    accessor.min = range(width).map(function (i) { return Math.min.apply(null, rows.map(function (r) { return r[i]; })); });
+    accessor.max = range(width).map(function (i) { return Math.max.apply(null, rows.map(function (r) { return r[i]; })); });
+  }
+  this.json.bufferViews.push(view);
+  this.json.accessors.push(accessor);
+  return index;
+};
+function applyMatrices(matrixList, weights, xyz, point) {
+  /* exporter.apply pairs weights with matrices via zip(): mesh weight rows
+     are always padded to 4 influences, but a palette may supply fewer
+     matrices (draw_palette truncates to `used` and zero-pads the tail).
+     Pairing must stop at the shorter side — indexing matrixList past its
+     end reads undefined and throws on real data. */
+  var pairs = Math.min(weights.length, matrixList.length);
+  var result = [0, 1, 2].map(function (c) {
+    var sum = 0;
+    for (var mi = 0; mi < pairs; mi++) {
+      var w = weights[mi], m = matrixList[mi];
+      sum += w * ((xyz[0]*m[c] + xyz[1]*m[4+c] + xyz[2]*m[8+c]) + (point ? m[12+c] : 0));
+    }
+    return sum;
+  });
+  if (!point) {
+    /* A zero-length blend is authored data, not an error: collapsed
+       cloth vertices carry zero normals in the model, and the original
+       GLB writer keeps them zero (it substitutes a unit base normal
+       plus a morph delta rather than normalizing). Dividing by the
+       zero length here manufactured NaN normals, which then failed
+       whole character loads at the GLB accessor check ("Nonfinite
+       accessor value") for outfits whose meshes contain such vertices
+       (e.g. DOA2U kasumi / ayane). Pass a zero result through
+       un-normalized, as junit() already does. */
+    var length = Math.hypot(result[0], result[1], result[2]);
+    if (length) result = result.map(function (x) { return x / length; });
+  }
+  return [result[0], result[1], -result[2]];
+}
+function drawPalette(rig, model, draw, mesh) {
+  var obj = munpack(model, 40 + draw.object * 4, "I")[0];
+  var count = 1 + munpack(model, obj + 4, "I")[0];
+  var p = rig.pos(0x33f988 + 16 * draw.palette);
+  var record = rig.data.subarray(p, p + 16);
+  var ffCount = 0;
+  for (var i = 1; i < record.length; i++) if (record[i] === 0xff) ffCount++;
+  var used = Math.min(count, record[0], ffCount);
+  var ops = paletteOperations(record, used);
+  var weights = mesh.weights;
+  if (used < count) {
+    if (weights.some(function (w) { return w.slice(used).reduce(function (a, b) { return a + b; }, 0) > 1e-6; })) err("Missing matrix for a nonzero vertex weight");
+    weights = weights.map(function (w) {
+      var s = w.slice(0, used).reduce(function (a, b) { return a + b; }, 0);
+      var row = w.slice(0, used).map(function (v) { return v / s; });
+      while (row.length < 4) row.push(0);
+      return row;
+    });
+  }
+  return [ops, weights];
+}
+function emitMesh(doc, label, oid, mesh, attrs, mats, skin) {
+  var j = doc.json, primitives = [];
+  mesh.subsets.forEach(function (sub) {
+    var texture = sub[0], faces = sub[1];
+    if (!mats.has(texture)) { mats.set(texture, j.materials.length); j.materials.push(null); }
+    var triangles = [];
+    for (var k = 0; k < faces.length; k += 3) { triangles.push([faces[k]]); triangles.push([faces[k + 2]]); triangles.push([faces[k + 1]]); }
+    primitives.push({ attributes: Object.assign({}, attrs), material: mats.get(texture),
+      indices: doc.accessor(triangles, "SCALAR", 5123, 34963) });
+  });
+  j.nodes[0].children.push(j.nodes.length);
+  var node = { mesh: j.meshes.length, name: label + "_obj_" + oid };
+  if (skin !== undefined && skin !== null) node.skin = skin;
+  j.nodes.push(node);
+  j.meshes.push({ primitives: primitives });
+}
+/* add_materials: async because PNG encoding may use CompressionStream. */
+function addMaterials(doc, label, model, mats) {
+  var j = doc.json;
+  var payloads = texturePayloads(model, true);
+  var decoded = {};
+  function pixels(index) {
+    if (!(index in decoded)) {
+      var entry = payloads[index];
+      if (entry[4]) err(entry[4]);
+      decoded[index] = texDecode(entry[1], entry[2], entry[3]);
+    }
+    return decoded[index];
+  }
+  var textured = [];
+  mats.forEach(function (index, key) {
+    if (key instanceof ReflectionTexture) {
+      var rgba = pixels(key.texture)[1];
+      var minA = 255;
+      for (var i = 3; i < rgba.length; i += 4) minA = Math.min(minA, rgba[i]);
+      if (minA !== 255) err("Unsupported translucent reflection map");
+      var linear = [];
+      for (var v = 0; v < 256; v++) linear.push(v <= 10 ? (v / 255) / 12.92 : Math.pow(((v / 255) + 0.055) / 1.055, 2.4));
+      var count = rgba.length / 4, color = [];
+      for (var c = 0; c < 3; c++) {
+        var sum = 0;
+        for (var p = c; p < rgba.length; p += 4) sum += linear[rgba[p]];
+        color.push(Math.round((sum / count) * 1e7) / 1e7);
+      }
+      j.materials[index] = { name: label + "_" + key.texture + "_reflection", doubleSided: true,
+        pbrMetallicRoughness: { baseColorFactor: color.concat([1]), metallicFactor: 0, roughnessFactor: 1 } };
+    } else if (key instanceof DiffuseMaterial) {
+      j.materials[index] = { doubleSided: true, alphaMode: "OPAQUE",
+        pbrMetallicRoughness: { baseColorFactor: key.rgba.slice(), metallicFactor: 0, roughnessFactor: 1 } };
+    } else textured.push(key);
+  });
+  function textureOrder(key) {
+    if (key instanceof UvOverlay) return [key.base, key.overlay, 1];
+    return Array.isArray(key) ? key : [key, -1];
+  }
+  textured.sort(function (a, b) {
+    var oa = textureOrder(a), ob = textureOrder(b);
+    for (var i = 0; i < 3; i++) if (oa[i] !== ob[i]) return oa[i] - ob[i];
+    return 0;
+  });
+  var chain = Promise.resolve();
+  textured.forEach(function (key) {
+    chain = chain.then(function () {
+      var i = textureOrder(key)[0];
+      var got = pixels(i), tex = got[0], rgba = got[1];
+      var name = label + "_" + i;
+      if (key instanceof UvOverlay) {
+        var over = pixels(key.overlay), layer = over[0], overRgba = over[1];
+        if (layer.width !== tex.width || layer.height !== tex.height) err("Unsupported UV overlay dimensions or base alpha");
+        var minA2 = 255;
+        for (var q = 3; q < rgba.length; q += 4) minA2 = Math.min(minA2, rgba[q]);
+        if (minA2 !== 255) err("Unsupported UV overlay dimensions or base alpha");
+        var merged = new Uint8Array(rgba);
+        for (var pos = 0; pos < overRgba.length; pos += 4) {
+          var alpha = overRgba[pos + 3];
+          for (var ch = 0; ch < 4; ch++) merged[pos + ch] = Math.floor((overRgba[pos + ch] * alpha + rgba[pos + ch] * (255 - alpha) + 127) / 255);
+        }
+        rgba = merged;
+        name += "_uv" + key.overlay;
+      } else if (Array.isArray(key)) {
+        name += "_env" + key[1];
+        var env = pixels(key[1])[1];
+        var denominator = 255 * (env.length / 4), alphaSum = 0, e;
+        for (e = 3; e < env.length; e += 4) alphaSum += env[e];
+        var retained = denominator - alphaSum;
+        var merged2 = new Uint8Array(rgba);
+        for (var channel = 0; channel < 3; channel++) {
+          var light = 0;
+          for (e = channel; e < env.length; e += 4) light += env[e - channel + 3] * env[e];
+          var lut = [];
+          for (var v2 = 0; v2 < 256; v2++) lut.push(Math.round((v2 * retained + light) / denominator));
+          for (e = channel; e < rgba.length; e += 4) merged2[e] = lut[rgba[e]];
+        }
+        rgba = merged2;
+      }
+      return pngEncode(tex.width, tex.height, rgba).then(function (png) {
+        doc.pad4();
+        var view = j.bufferViews.length;
+        j.bufferViews.push({ buffer: 0, byteOffset: doc.binaryLength, byteLength: png.length });
+        doc.pushBytes(png);
+        var index = j.images.length;
+        j.images.push({ name: name, bufferView: view, mimeType: "image/png" });
+        j.textures.push({ source: index });
+        var minAlpha = 255;
+        for (var q2 = 3; q2 < rgba.length; q2 += 4) minAlpha = Math.min(minAlpha, rgba[q2]);
+        j.materials[mats.get(key)] = { name: name, doubleSided: true,
+          alphaMode: minAlpha < 255 ? "BLEND" : "OPAQUE",
+          pbrMetallicRoughness: { baseColorTexture: { index: index }, metallicFactor: 0, roughnessFactor: 1 } };
+      });
+    });
+  });
+  return chain;
+}
+/* add_part in two modes: doc mode (exporter) collects accessors; array mode
+   collects posed positions/normals per emitted mesh for the live viewport. */
+function addPart(doc, label, model, draws, rig, offsets, world, bindings, chestWeight, eyelids, blink, collect) {
+  var mats = new Map();
+  draws.forEach(function (draw) {
+    var oid = draw.object;
+    var mesh = readMesh(model, oid);
+    var ops, weights;
+    if ("bone" in draw) { ops = [[draw.bone, []]]; weights = mesh.positions.map(function () { return [1]; }); }
+    else { var dp = drawPalette(rig, model, draw, mesh); ops = dp[0]; weights = dp[1]; }
+    var matrices = paletteMatrices(ops, offsets, world);
+    if ("matrix" in draw) matrices = [draw.matrix];
+    if ("local_offset" in draw) {
+      var m0 = matrices[0].slice();
+      var t = mtransform(m0, draw.local_offset);
+      m0[12] = t[0]; m0[13] = t[1]; m0[14] = t[2];
+      matrices = [m0];
+    }
+    var scaleF = (draw.seed_scale || 1) * (draw.scale || 1);
+    if (scaleF !== 1) matrices = matrices.map(function (m) { return m.map(function (v, i) { return i < 12 ? v * scaleF : v; }); });
+    var positions = mesh.positions;
+    if (eyelids && (oid in eyelids)) positions = posedPositions(positions, vertexShapes(mesh, eyelids[oid]), blink);
+    else if (bindings && (oid in bindings)) positions = posedPositions(positions, vertexShapes(mesh, bindings[oid]), chestWeight);
+    var pos = positions.map(function (v, i) { return applyMatrices(matrices, weights[i], v, true); });
+    var normals = mesh.normals.map(function (v, i) { return applyMatrices(matrices, weights[i], v, false); });
+    if (collect) { collect.push({ positions: pos, normals: normals, obj: oid }); return; }
+    var attrs = { POSITION: doc.accessor(pos, "VEC3", 5126, 34962, true),
+      NORMAL: doc.accessor(normals, "VEC3", 5126, 34962),
+      TEXCOORD_0: doc.accessor(mesh.uvs, "VEC2", 5126, 34962) };
+    emitMesh(doc, label, oid, mesh, attrs, mats);
+  });
+  if (collect) return Promise.resolve();
+  return addMaterials(doc, label, model, mats);
+}
+function mirror3(v) { return [v[0], v[1], -v[2]]; }
+function convertGlb(exe, character, body, companion, suit, suitCat, motion, options) {
+  options = options || {};
+  var chestBindingsPair = options.chestBindings || [null, null];
+  var chestWeight = options.chestWeight || 0, eyelids = options.eyelids || null, blink = options.blink || 0;
+  var attachments = options.attachments || [];
+  var rig = new Rig(exe);
+  var solved = rig.solve(character, motion);
+  var offsets = solved[0], world = solved[1];
+  var bent = bend(body, companion, world);
+  var bentBody = bent[0], joints = bent[1];
+  var doc = new Document();
+  delete doc.json.skins;
+  var bodyDraws = companionDraws(companion)[0];
+  var suitResult = companionDraws(suitCat);
+  if (suitResult[1].length) err("未対応の衣装描画コマンドです。");
+  var suitDraws = suitResult[0];
+  if (attachments.length && character.tick === 0) {
+    attachments = attachments.map(function (draw) {
+      return ("matrix" in draw) ? draw : Object.assign({}, draw, { seed_scale: SEED_SCALE });
+    });
+  }
+  return addPart(doc, character.stem, bentBody, bodyDraws.concat(joints), rig, offsets, world, chestBindingsPair[0], chestWeight, eyelids, blink)
+    .then(function () {
+      return addPart(doc, character.title, suit, suitDraws.concat(attachments), rig, offsets, world, chestBindingsPair[1], chestWeight, null, 0);
+    })
+    .then(function () { return packGlb(doc); });
+}
+function packGlb(doc) {
+  if (doc.json.materials.some(function (m) { return m === null; })) err("テクスチャが不足しています。");
+  doc.json.buffers = [{ byteLength: doc.binaryLength }];
+  var meta = new TextEncoder().encode(JSON.stringify(doc.json));
+  var metaPadded = meta.length + ((-meta.length) % 4 + 4) % 4;
+  var binPadded = doc.binaryLength + ((-doc.binaryLength) % 4 + 4) % 4;
+  var total = 12 + 8 + metaPadded + 8 + binPadded;
+  var out = new Uint8Array(total), d = DV(out), o = 0;
+  d.setUint32(o, 0x46546c67, true); o += 4; d.setUint32(o, 2, true); o += 4; d.setUint32(o, total, true); o += 4;
+  d.setUint32(o, metaPadded, true); o += 4;
+  "JSON".split("").forEach(function (c) { out[o++] = c.charCodeAt(0); });
+  out.set(meta, o);
+  /* GLB spec: the JSON chunk is padded with spaces (0x20), not zeros.
+     GLTFLoader decodes exactly chunkLength bytes and JSON.parse rejects
+     trailing NUL bytes ("Unexpected non-whitespace character after
+     JSON"), so zero padding broke every load whose JSON length was not
+     already a multiple of 4. */
+  for (var jp = meta.length; jp < metaPadded; jp++) out[o + jp] = 0x20;
+  o += metaPadded;
+  d.setUint32(o, binPadded, true); o += 4;
+  out[o++] = 0x42; out[o++] = 0x49; out[o++] = 0x4e; out[o++] = 0x00;
+  doc.chunks.forEach(function (chunk) { out.set(chunk, o); o += chunk.length; });
+  return out;
+}
+/* ================= per-disc / per-character reuse (speedup) =================
+   Character-common data is read and parsed once per disc and then
+   reused across outfit switches (user's speedup request,
+   2026-12-08): a disc's file listing, executable bytes and AFS
+   entry tables depend only on the disc, and a character's motion
+   banks and wardrobe catalog depend only on the character — none
+   of them change with the outfit, so re-reading and re-parsing
+   them on every costume switch was pure overhead. The memos are
+   in-memory only, keyed by the disc object itself (a newly
+   registered ISO is a new Disc and starts cold), and hold only
+   immutable results: AFS entry tables are read-only for every
+   consumer, and a motion bank's one-clip decode cache is shared
+   between sessions, which stays correct — it merely re-decodes
+   when two sessions alternate slots. A failed load is evicted so
+   the next attempt retries, exactly as an unmemoized call would. */
+var discPromises = new WeakMap();
+function discMemoPromise(disc, key, make) {
+  var m = discPromises.get(disc);
+  if (!m) { m = {}; discPromises.set(disc, m); }
+  var p = m[key];
+  if (p) return p;
+  p = make();
+  m[key] = p;
+  p.catch(function () { if (m[key] === p) delete m[key]; });
+  return p;
+}
+function discFiles(disc) {
+  return discMemoPromise(disc, "files", function () { return disc.files(); });
+}
+function discExeBytes(disc, name) {
+  return discMemoPromise(disc, "exe:" + name, function () {
+    var ent = disc.root[name];
+    if (!ent) err("ISOに必要な資産がありません (" + name + ")");
+    return disc.read(ent[0], ent[1]);
+  });
+}
+function discExecutable(disc) {
+  return discMemoPromise(disc, "exeDefault", function () { return disc.executable(); });
+}
+function afsEntries(disc, start, size) {
+  return discMemoPromise(disc, "afs:" + start + ":" + size, function () {
+    return afsReadEntries(new ArchiveView(disc, start, size));
+  });
+}
+/* DOAX character-common data, per disc + character: the verified
+   executable, the wardrobe catalog, and the character's own assets
+   (body, body companion, motion bank — assets 0 / 1 / 4). Only the
+   outfit's own model / companion pair (assets 2 / 3) is read per
+   outfit switch. */
+var doaxCommonMemo = new WeakMap();
+function doaxCharCommon(disc, key) {
+  var perDisc = doaxCommonMemo.get(disc);
+  if (!perDisc) { perDisc = {}; doaxCommonMemo.set(disc, perDisc); }
+  var hit = perDisc[key];
+  if (hit) return hit;
+  var c0 = window.DOAX_ROSTER[key];
+  var p = tagPromise("実行ファイルの検証", discExecutable(disc)).then(function (exe) {
+    var catalog = step("衣装一覧の取得", function () { return wardrobeSuits(exe, c0.cid); });
+    var expected = c0.files.map(function (f) { return { name: f.name, bytes: f.bytes, sha256: f.sha256 }; });
+    var slots = [0, 1, 4];
+    var ordinals = [c0.body, c0.body + 1, c0.motion];
+    var common = {};
+    var chain = Promise.resolve();
+    slots.forEach(function (slot, i) {
+      chain = chain.then(function () {
+        return tagPromise("資産の読み込み: " + expected[slot].name, disc.member("datadvd.afs", ordinals[i], expected[slot]))
+          .then(function (b) { common[slot] = b; });
+      });
+    });
+    return chain.then(function () { return { exe: exe, catalog: catalog, assets: common }; });
+  });
+  perDisc[key] = p;
+  p.catch(function () { if (perDisc[key] === p) delete perDisc[key]; });
+  return p;
+}
+function readCharacter(disc, key, outfitId) {
+  outfitId = outfitId === undefined ? -1 : outfitId;
+  return doaxCharCommon(disc, key).then(function (commonData) {
+    var exe = commonData.exe, catalog = commonData.catalog;
+    var c0 = window.DOAX_ROSTER[key];
+    if (outfitId < 0) {
+      outfitId = Number(Object.keys(catalog).find(function (i) { return catalog[i].model === c0.suit; }));
+    }
+    if (!(outfitId in catalog)) err("このキャラクターに登録されていない衣装です。");
+    var outfit = catalog[outfitId];
+    var expected = c0.files.map(function (f) { return { name: f.name, bytes: f.bytes, sha256: f.sha256 }; });
+    if (outfit.model !== c0.suit) {
+      var manifest = window.DOAX_OUTFIT_HASHES;
+      [[2, outfit.model], [3, outfit.cat]].forEach(function (pr) {
+        var entry = manifest[String(pr[1])];
+        expected[pr[0]] = { bytes: entry[0], sha256: entry[1], name: "datahdd.afs #" + pr[1] };
+      });
+    }
+    var assets = [commonData.assets[0], commonData.assets[1], null, null, commonData.assets[4]];
+    var chain = Promise.resolve();
+    [2, 3].forEach(function (slot) {
+      chain = chain.then(function () {
+        return tagPromise("資産の読み込み: " + expected[slot].name, disc.member("datahdd.afs", slot === 2 ? outfit.model : outfit.cat, expected[slot]))
+          .then(function (b) { assets[slot] = b; });
+      });
+    });
+    return chain.then(function () {
+      var c = Object.assign({}, c0, { suit: outfit.model, title: outfit.title, outfit_id: outfitId,
+        outfits: Object.keys(catalog).map(function (i) { return [Number(i), catalog[i].title]; }) });
+      return [exe, c, assets];
+    });
+  });
+}
+
+/* ================= playback.py (DOAX session; save-path baking) ================= */
+var HEAD_HAIR_SLOTS = {
+  hitomi: [0, 1, 2, 3, 4, 8, 12, 16, 20, 24].concat(range(10).map(function (i) { return i + 28; })),
+  ayane: range(15).concat([16, 17]),
+  kasumi: range(13), tina: range(13), christie: range(11),
+  helena: HelenaHair.head_slots
+};
+function clipCatalog(bank) {
+  var seen = {}, result = {};
+  var slots = munpack(bank, 0, "1000I");
+  slots.forEach(function (p, slot) {
+    if (!p || seen[p]) return;
+    seen[p] = true;
+    /* Probe only spans that can hold a whole clip header (4 + 60*4 = 244
+       bytes), mirroring parseClip's span rules. The bank table can carry
+       offsets that fail that test; reading the 56-word track table at
+       such an offset used to run past the end of the bank and surface as
+       a raw DataView RangeError while loading the character. */
+    if (p < 4004 || p + 244 > bank.length) return;
+    var hc = munpack(bank, p, "HH"), count = hc[0], channels = hc[1];
+    if (count && channels === 60) {
+      var ptrs = munpack(bank, p + 4, "56I");
+      if (ptrs.every(function (v) { return v !== 0; })) result[slot] = count;
+    }
+  });
+  return result;
+}
+function DoaxSession(exe, char, assets) {
+  this.exe = exe; this.char = char; this.assets = assets;
+  var self = this;
+  step("モデルの準備", function () {
+    self.rig = new Rig(exe);
+    self.prepared = self.rig.prepare(char);
+  });
+  this.catalog = step("モーション一覧の走査", function () { return clipCatalog(assets[4]); });
+  this.clipSlot = null; this.clip = null;
+  var body = assets[0], cat = assets[1], suit = assets[2], suitCat = assets[3];
+  var bodyBindings = step("体の形状バインディング", function () { return chestBindings(body, cat, true); });
+  var suitBindings = step("衣装の形状バインディング", function () { return chestBindings(suit, suitCat, false); });
+  this.bindings = [bodyBindings, suitBindings];
+  this.eyelids = step("まぶたのバインディング", function () { return eyelidBindings(body, cat); });
+  var eyelidKeys = Object.keys(this.eyelids);
+  if (eyelidKeys.length !== 1 || eyelidKeys.some(function (k) { return k in bodyBindings; }))
+    err("Unexpected eye binding in this character");
+  this.blinks = step("まばたきの読み込み", function () { return eyeScripts(self.rig); });
+  this.splitHeadSkin = charKeyOf(char) in HEAD_HAIR_SLOTS;
+  var key = charKeyOf(char);
+  this.hair = null;
+  this.hair = step("髪の読み込み", function () {
+    if (key === "helena") return new HelenaHair(body, cat);
+    if (key === "leifang") return new HeadHair(body, readStrands(body, cat, range(6), 0xfffe, 2, 1));
+    if (self.splitHeadSkin) return new HeadHair(body, readStrands(body, cat, HEAD_HAIR_SLOTS[key], 0xfffe, 2, 1), true);
+    return null;
+  });
+  this.costume = step("衣装の揺れ読み込み", function () { return garmentStrands(suit, suitCat, char.outfit_id, key); });
+  /* Beach cloth (doax_cloth.py) for the CLOTH_OUTFITS wardrobe entries:
+     a failing cloth parse disables the cloth only, never the load. Its
+     vertices leave the suit's chest-shape bindings, as in playback.py,
+     because the cloth simulation owns them. */
+  this.cloth = null;
+  if (DOAX_CLOTH_OUTFITS[char.outfit_id]) {
+    try {
+      this.cloth = new BeachCloth(suit, suitCat);
+      var clothBinding = this.bindings[1][this.cloth.obj];
+      if (clothBinding) {
+        var cloth = this.cloth;
+        Object.keys(cloth.vertexParticles).forEach(function (v) {
+          delete clothBinding[cloth.stream + cloth.stride * Number(v)];
+        });
+      }
+    } catch (e) { this.cloth = null; }
+  }
+  this.hairNodes = this.hair ? this.hair.strands.reduce(function (s, x) { return s + x.nodes.length; }, 0) : 0;
+  this.strands = (this.hair ? this.hair.strands : []).concat(this.costume ? this.costume.strands : []);
+  this.timeline = null; this.strandTimeline = null;
+}
+function charKeyOf(char) {
+  var roster = window.DOAX_ROSTER;
+  for (var k in roster) if (roster[k] === char || (roster[k].stem === char.stem && roster[k].cid === char.cid)) return k;
+  return char.stem;
+}
+DoaxSession.prototype.selectClip = function (slot) {
+  if (!(slot in this.catalog)) err("Unsupported motion slot");
+  if (slot !== this.clipSlot) {
+    this.clip = parseClip(this.assets[4], slot);
+    this.clipSlot = slot;
+    if (this.cloth) this.cloth.reset();
+    this.timeline = new ChestTimeline(this.rig, this.prepared, this.clip);
+    if (this.strands.length) this.strandTimeline = new StrandTimeline(this.strands);
+  }
+};
+DoaxSession.prototype.chestWeight = function (slot, tick) { this.selectClip(slot); return this.timeline.at(tick); };
+DoaxSession.prototype.strandFrames = function (tick, world) {
+  var self = this;
+  var links = this.strandTimeline.at(tick, function (frame) { return Rig.evaluate(self.prepared, self.clip, frame); }, world);
+  if (this.hair instanceof HelenaHair) this.hair.clear_body(links.slice(0, this.hairNodes), world);
+  return links;
+};
+/* Bake one frame exactly like Playback.save(): strand/cloth positions are
+   written into the model bytes, then exporter.convert poses the result. */
+DoaxSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
+  var bindings = this.bindings, eyelids = this.eyelids;
+  var self = this;
+  var weight = step("モーションの解析", function () { return self.chestWeight(slot, tick); });
+  var body = this.assets[0], suit = this.assets[2];
+  var world = null, links = null;
+  if (this.strands.length || this.cloth) {
+    step("髪・衣装のベイク", function () {
+      world = Rig.evaluate(self.prepared, self.clip, tick);
+      if (self.strands.length) {
+        links = self.strandFrames(tick, world);
+        if (self.hair) body = self.hair.bake(body, links.slice(0, self.hairNodes));
+        if (self.costume) suit = self.costume.bake(suit, links.slice(self.hairNodes));
+      }
+      if (self.cloth) {
+        var points = self.cloth.at(tick, function (frame) { return Rig.evaluate(self.prepared, self.clip, frame); }, world);
+        suit = self.cloth.bakeFrame(suit, points);
+      }
+    });
+  }
+  var draws = this.costume ? this.costume.draws_at(tick, weight) : [];
+  if (this.costume && this.costume.rigid_draws.length) {
+    var matrices = this.costume.rigid_at(links.slice(this.hairNodes), world, weight);
+    draws = draws.concat(this.costume.rigid_draws.map(function (draw, i) {
+      return Object.assign({}, draw, { matrix: matrices[i] });
+    }));
+  }
+  var character = Object.assign({}, this.char, { slot: slot, tick: tick });
+  if (collect) return step("モデル変換", function () { return bakeCollect(self, character, body, suit, draws, weight, blink); });
+  return tagPromise("モデル変換", convertGlb(this.exe, character, body, this.assets[1], suit, this.assets[3], this.assets[4],
+    { chestBindings: bindings, chestWeight: weight, eyelids: eyelids, blink: blink, attachments: draws }));
+};
+function bakeCollect(self, character, body, suit, draws, weight, blink) {
+  /* Live viewport path: same math as convert(), returning posed arrays. */
+  var bindings = self.bindings, eyelids = self.eyelids;
+  var rig = self.rig;
+  var solved = rig.solve(character, self.assets[4]);
+  var offsets = solved[0], worlds = solved[1];
+  var bent = bend(body, self.assets[1], worlds);
+  var bodyDraws = companionDraws(self.assets[1])[0].concat(bent[1]);
+  var suitResult = companionDraws(self.assets[3]);
+  if (suitResult[1].length) err("未対応の衣装描画コマンドです。");
+  var attachments = draws;
+  if (attachments.length && character.tick === 0) {
+    attachments = attachments.map(function (draw) {
+      return ("matrix" in draw) ? draw : Object.assign({}, draw, { seed_scale: SEED_SCALE });
+    });
+  }
+  var out = [];
+  addPart(null, character.stem, bent[0], bodyDraws, rig, offsets, worlds, bindings[0], weight, eyelids, blink, out);
+  addPart(null, character.title, suit, suitResult[0].concat(attachments), rig, offsets, worlds, bindings[1], weight, null, 0, out);
+  return out;
+}
+
+
+/* ================= fighting titles: tools/doa2u_head.py (restore_member) ================= */
+function MT19937(state) { this.state = state; this.index = 624; }
+MT19937.prototype.next32 = function () {
+  if (this.index >= 624) {
+    var s = this.state;
+    for (var i = 0; i < 624; i++) {
+      var y = ((s[i] & 0x80000000) | (s[(i + 1) % 624] & 0x7fffffff)) >>> 0;
+      s[i] = (s[(i + 397) % 624] ^ (y >>> 1) ^ ((y & 1) ? 0x9908b0df : 0)) >>> 0;
+    }
+    this.index = 0;
+  }
+  var y = this.state[this.index++];
+  y ^= y >>> 11;
+  y ^= (y << 7) & 0x9d2c5680;
+  y ^= (y << 15) & 0xefc60000;
+  y ^= y >>> 18;
+  return y >>> 0;
+};
+function restoreMember(data, companion) {
+  var start = companion ? 20 : 12;
+  if (data.length < start) err("Truncated costume member");
+  var d = DV(data), tag = u32(d, 0), size = u32(d, 4), header = u32(d, 8), count, magic;
+  if (companion) {
+    var sections = munpack(data, 4, "4I");
+    count = 0;
+    for (var i = sections.length - 1; i >= 0; i--) if (sections[i]) { count = sections[i]; break; }
+    if (size !== 20 || count < 20) err("Invalid Kasumi CAT sections");
+    magic = 0x20;
+  } else {
+    if (size !== data.length || !(start <= header && header <= size)) err("Invalid XPR size");
+    count = size - start;
+    magic = 0x30525058;
+  }
+  if (start + count > data.length) err("Costume data span outside file");
+  if (tag === magic) return data;
+  var state = [((tag ^ magic) >>> 0)];
+  for (var j = 1; j < 624; j++) {
+    var previous = state[j - 1];
+    state.push((Math.imul(1812433253, previous ^ (previous >>> 30)) + j) >>> 0);
+  }
+  var mt = new MT19937(state);
+  var out = new Uint8Array(data), od = DV(out);
+  od.setUint32(0, magic, true);
+  for (var pos = start; pos < start + count - 3; pos += 4) {
+    var word = u32(d, pos);
+    var mask = (mt.next32() + 0x31415926) >>> 0;
+    od.setUint32(pos, (word ^ mask) >>> 0, true);
+  }
+  return out;
+}
+
+/* ================= fighting titles: tools/fighting_costumes.py ================= */
+function rigBytesAt(rig, va, count) {
+  for (var i = 0; i < rig.sections.length; i++) {
+    var s = rig.sections[i], start = s[1], memSize = s[2], offset = s[3], diskSize = s[4];
+    if (start <= va && va + count <= start + memSize) {
+      if (va + count > start + diskSize) return null;
+      return rig.data.subarray(offset + va - start, offset + va - start + count);
+    }
+  }
+  err("Invalid costume table address 0x" + va.toString(16));
+}
+function kasumiPairs(archives) {
+  var result = {};
+  ["doa2/datahdd2.afs", "doa2/datadvd.afs"].forEach(function (archive) {
+    var members = archives[archive] || {};
+    Object.keys(members).forEach(function (key) {
+      var index = Number(key), name = members[key].name.toLowerCase();
+      if (name.length !== 9 || name.indexOf("kas") !== 0 || name.slice(-4) !== ".xpr") return;
+      var suffix = name.slice(3, 5);
+      if (!/^[0-9]+$/.test(suffix)) return;
+      var next = members[index + 1];
+      if (!next || next.name.toLowerCase() !== name.slice(0, 5) + ".cat") return;
+      var id = parseInt(suffix, 10);
+      (result[id] = result[id] || []).push({ archive: archive, xpr: index, cat: index + 1 });
+    });
+  });
+  return result;
+}
+function ultimatePair(rig, select, costume) {
+  var table = rig.word(rig.pos(0x693b54 + 8 * select));
+  var pair = munpack(rig.data, rig.pos(table + 4 * costume), "2H");
+  function member(fileId) {
+    var p = rig.pos(0x69f120 + 4 * fileId), d = DV(rig.data);
+    return [d.getUint8(p), u16(d, p + 2)];
+  }
+  var model = member(pair[0]), companion = member(pair[1]);
+  if (model[0] !== companion[0] || (model[0] !== 0 && model[0] !== 2)) err("Unexpected Disc 2 costume archive");
+  return [model[0] === 0 ? "doa2/datadvd.afs" : "doa2/datahdd2.afs", model[1], companion[1]];
+}
+function fightingWardrobe(rig, archives, edition, onlySelect) {
+  var selects, counts, groups, ids, widths;
+  if (edition === "DOA3 Japan 3.1") { selects = 25; counts = 0x29c660; groups = 0x29c70c; ids = 0x29c728; widths = 0x29c790; }
+  else if (edition === "DOA2 Ultimate Disc 2") { selects = 29; counts = 0x6e0ee8; groups = 0x6e0f08; ids = 0x6e0f28; widths = 0x6e0fa0; }
+  else err("Unknown costume tables for this executable");
+  var candidates = edition === "DOA2 Ultimate Disc 2" ? kasumiPairs(archives) : {};
+  var catalog = [];
+  if (onlySelect !== null && onlySelect !== undefined && !(0 <= onlySelect && onlySelect < selects)) err("Invalid fighter selection");
+  var selected = onlySelect === null || onlySelect === undefined ? range(selects) : [onlySelect];
+  selected.forEach(function (select) {
+    var count = rig.data[rig.pos(counts + select)];
+    var groupCount = rig.data[rig.pos(groups + select)];
+    if (!groupCount) return;
+    var shape = rigBytesAt(rig, rig.word(rig.pos(widths + 4 * select)), groupCount);
+    var entry = { select: select, widths: null, variants: [] };
+    catalog.push(entry);
+    if (shape === null) { entry.unresolved = "Row widths have no file-backed bytes"; return; }
+    entry.widths = Array.from(shape);
+    var sumShape = entry.widths.reduce(function (a, b) { return a + b; }, 0);
+    var values = rigBytesAt(rig, rig.word(rig.pos(ids + 4 * select)), Math.min(count, sumShape));
+    if (values === null) { entry.unresolved = "ID table has no file-backed bytes"; return; }
+    var position = 0;
+    entry.widths.forEach(function (width, row) {
+      for (var column = 0; column < width; column++) {
+        if (position >= count) continue;
+        var costume = values[position]; position += 1;
+        var variant = { row: row, column: column, costume: costume };
+        entry.variants.push(variant);
+        if (edition === "DOA3 Japan 3.1") {
+          if (costume >= 0x40) err("Expected a disc costume ID");
+          var table = rig.pos(0x301640 + 10 * (25 * costume + select)), td = DV(rig.data);
+          var cat = u16(td, table), xpr = u16(td, table + 2);
+          var members = archives["loadfile.afs"];
+          var names = [xpr, cat].map(function (ix) { var mm = members[ix]; return mm ? mm.name : ""; });
+          if (names[0].toLowerCase().slice(-4) !== ".xpr" || names[1].toLowerCase() !== names[0].slice(0, -4).toLowerCase() + ".cat")
+            err("Costume " + select + "/" + costume + " has unexpected asset references");
+          variant.archive = "loadfile.afs"; variant.xpr = xpr; variant.cat = cat; variant.stem = names[0].slice(0, -4);
+        } else if ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 21, 24].indexOf(select) >= 0) {
+          var pr = ultimatePair(rig, select, costume);
+          var member = (archives[pr[0]] || {})[pr[1]];
+          variant.archive = pr[0]; variant.xpr = pr[1]; variant.cat = pr[2];
+          variant.stem = member ? member.name.slice(0, -4) : "";
+          if (select === 5) variant.filename_candidates = candidates[costume] || [];
+        }
+      }
+    });
+    if (sumShape > count) entry.fallback_columns = sumShape - count;
+  });
+  return catalog;
+}
+
+/* ================= fighting titles: tools/doa3_motion.py (banks and clips) ================= */
+function Disc2Segment(start, duration, constant, linear, quadratic, cubic) {
+  this.start = start; this.duration = duration; this.constant = constant;
+  this.linear = linear || 0; this.quadratic = quadratic || 0; this.cubic = cubic || 0;
+}
+Disc2Segment.prototype.sample = function (tick) {
+  var t = tick - this.start;
+  var value = f32(f32(this.cubic * t) + this.quadratic);
+  value = f32(f32(value * t) + this.linear);
+  return f32(f32(value * t) + this.constant);
+};
+function disc2Segment(tick, duration, first, last, kind, data, pos) {
+  var difference = f32(last - first), secant = f32(difference / duration);
+  if (kind === 1) return new Disc2Segment(tick, duration, first, secant);
+  if (kind === 2) {
+    var curvature = DV(data).getInt16(pos + 4, true) / 32768;
+    return new Disc2Segment(tick, duration, first, f32(secant + f32(curvature * duration)), -curvature);
+  }
+  var left, right, d = DV(data);
+  if (kind === 0) {
+    var a = u16(d, pos + 4), hiA = d.getInt8(pos + 6), hiB = d.getInt8(pos + 7), b = u16(d, pos + 8);
+    var scale = f32(1e-6);
+    left = f32((hiA * 65536 + a) * scale); right = f32((hiB * 65536 + b) * scale);
+  } else {
+    left = d.getInt16(pos + 4, true) / 131072; right = d.getInt16(pos + 6, true) / 131072;
+  }
+  var inv = f32(1 / duration), slope = f32(difference * inv);
+  var quadratic = f32(f32(f32(3 * slope) - f32(2 * left + right)) * inv);
+  var cubic = f32(f32(f32(left + right) - f32(2 * slope)) / (duration * duration));
+  return new Disc2Segment(tick, duration, first, left, quadratic, cubic);
+}
+function scalarTrackFighting(data, ultimate) {
+  var tick = 0, pos = 0, segments = [], d = DV(data);
+  while (pos + 4 <= data.length) {
+    var header = d.getInt16(pos, true), low = d.getUint16(pos + 2, true);
+    var duration = (header >> 2) & 1023;
+    var encoded = ((header >> 12) << 16) + low;
+    var value = ultimate ? f32(encoded * f32(0.0001)) : encoded * 0.0001;
+    if ((header & 0xfff) === 0) {
+      var remaining = data.length - pos;
+      if (remaining !== 4 && remaining !== 6) err("Unexpected bytes beyond MOT track terminator");
+      segments.push(ultimate ? new Disc2Segment(tick, 0, value) : new Segment(tick, 0, value, value));
+      return segments;
+    }
+    var kind = header & 3;
+    var end = pos + [10, 4, 6, 8][kind];
+    if (!duration || end + 4 > data.length) err("Invalid MOT key duration or span");
+    var nextHeader = d.getInt16(end, true), nextLow = d.getUint16(end + 2, true);
+    var nextEncoded = ((nextHeader >> 12) << 16) + nextLow;
+    if (ultimate) {
+      var nextValue = f32(nextEncoded * f32(0.0001));
+      segments.push(disc2Segment(tick, duration, value, nextValue, kind, data, pos));
+      tick += duration; pos = end; continue;
+    }
+    var nextValue2 = nextEncoded * 0.0001, startSlope = 0, endSlope = 0;
+    if (kind === 0) {
+      var a2 = u16(d, pos + 4), hiA2 = d.getInt8(pos + 6), hiB2 = d.getInt8(pos + 7), b2 = u16(d, pos + 8);
+      startSlope = (hiA2 * 65536 + a2) * 1e-6; endSlope = (hiB2 * 65536 + b2) * 1e-6;
+    } else if (kind === 2) {
+      var curvature2 = d.getInt16(pos + 4, true);
+      var secant2 = (nextValue2 - value) / duration;
+      var change = curvature2 * duration / 32768;
+      startSlope = secant2 + change; endSlope = secant2 - change;
+    } else if (kind === 3) {
+      startSlope = d.getInt16(pos + 4, true) / 131072; endSlope = d.getInt16(pos + 6, true) / 131072;
+    }
+    segments.push(new Segment(tick, duration, value, nextValue2, startSlope, endSlope, kind === 1));
+    tick += duration; pos = end;
+  }
+  err("Missing MOT track terminator");
+}
+function motionDirectory(bank) {
+  var directory = [], terminated = false, d = DV(bank);
+  for (var at = 0; at < bank.length - 3; at += 4) {
+    var word = u32(d, at);
+    if (!word) { terminated = true; break; }
+    if (word < at + 4 || word > bank.length - 176) err("Invalid personal MOT directory");
+    directory.push(word);
+  }
+  if (!terminated) err("Unterminated personal MOT directory");
+  var start = 4 * (directory.length + 1);
+  if (!directory.length || Math.min.apply(null, directory) < start) err("Invalid personal MOT directory");
+  var ordered = Array.from(new Set(directory)).sort(function (a, b) { return a - b; });
+  var previous = {};
+  ordered.forEach(function (table, i) { previous[table] = i === 0 ? start : ordered[i - 1] + 176; });
+  return [directory, previous];
+}
+function trackLayout(bank, table, previous, ultimate) {
+  var tracks = munpack(bank, table, "44I");
+  var boundaries = Array.from(new Set(tracks)).sort(function (a, b) { return a - b; });
+  var packedRoot = ultimate && boundaries.length === 42 && tracks[3] === tracks[4] && tracks[4] === tracks[5];
+  if ((boundaries.length !== 44 && !packedRoot) || boundaries[0] < previous || boundaries[boundaries.length - 1] + 4 > table)
+    err("Unsupported scalar track table");
+  var ends = {};
+  boundaries.forEach(function (b, i) { ends[b] = i + 1 < boundaries.length ? boundaries[i + 1] : table; });
+  return [tracks, ends, packedRoot];
+}
+function FightingClip(count, tracks, rotations) {
+  this.count = count; this.tracks = tracks; this.rotations = rotations || null;
+}
+FightingClip.prototype.sample = function (tick) {
+  if (!Number.isInteger(tick) || !(0 <= tick && tick < this.count)) err("Tick must be an integer within the clip");
+  var pose = this.tracks.map(function (track) { return track ? Clip.sampleTrack(track, tick) : 0; });
+  if (this.rotations) {
+    var rot = this.rotations[tick];
+    for (var i = 0; i < 3; i++) pose[3 + i] = { packedUnits: rot[i], radians: rot[i] * (Math.PI * 2 / 65536) };
+  }
+  return pose;
+};
+function decodeFightingClip(bank, table, previous, ultimate) {
+  var tl = trackLayout(bank, table, previous, ultimate), tracks = tl[0], ends = tl[1], packedRoot = tl[2];
+  var parsed = tracks.map(function (start, i) {
+    if (packedRoot && i >= 3 && i <= 5) return null;
+    return scalarTrackFighting(bank.subarray(start, ends[start]), ultimate);
+  });
+  var durations = {};
+  parsed.forEach(function (track) { if (track) durations[track[track.length - 1].start] = true; });
+  var keys = Object.keys(durations);
+  if (keys.length !== 1) err("Inconsistent personal motion track durations");
+  var count = 1 + Number(keys[0]);
+  if (packedRoot) {
+    var start = tracks[3], size = count * 6;
+    if (ends[start] - start !== ((size + 3) & ~3)) err("Invalid packed DOA2U rotation span");
+    var rotations = [];
+    for (var i = 0; i < count; i++) rotations.push(munpack(bank, start + i * 6, "3H"));
+    return new FightingClip(count, parsed, rotations);
+  }
+  return new FightingClip(count, parsed, null);
+}
+function PersonalMotionBank(data, ultimate, keepAliases) {
+  this.data = data; this.ultimate = ultimate;
+  var md = motionDirectory(data);
+  this.previous = md[1];
+  this.tables = {}; this.frameCounts = {};
+  var seen = {}, self = this;
+  var keep = keepAliases === undefined ? [0, 1, 12, 60, 61] : keepAliases;
+  md[0].forEach(function (table, slot) {
+    if ((table in seen) && keep.indexOf(slot) < 0) return;
+    seen[table] = true;
+    var tl = trackLayout(data, table, self.previous[table], ultimate);
+    var root = tl[0][0];
+    var channel = scalarTrackFighting(data.subarray(root, tl[1][root]), ultimate);
+    self.frameCounts[slot] = channel[channel.length - 1].start + 1;
+    self.tables[slot] = table;
+  });
+  this.activeTable = null; this.activeClip = null;
+}
+PersonalMotionBank.prototype.getClip = function (slot) {
+  var table = this.tables[slot];
+  if (table === undefined) err("Invalid personal MOT slot");
+  if (table !== this.activeTable) {
+    var clip = decodeFightingClip(this.data, table, this.previous[table], this.ultimate);
+    if (clip.count !== this.frameCounts[slot]) err("Inconsistent indexed MOT duration");
+    this.activeTable = table; this.activeClip = clip;
+  }
+  return this.activeClip;
+};
+var FIGHT_COMMON_BASE = 0x2000;
+/* Horizontal root travel of one personal clip, in meters: the
+   largest distance the root channel's (pose[0], pose[2]) reaches
+   from its first-frame value across the whole clip. Computed from
+   the two root tracks alone, without decoding the full clip. The
+   motion picker marks DOA3 personal motions that travel at least
+   0.5 m with this value, so the motions where the DOA3 target-frame
+   fix is visible can be picked out at a glance. */
+function clipRootTravel(bank, table) {
+  var tl = trackLayout(bank.data, table, bank.previous[table], bank.ultimate);
+  var tracks = tl[0], ends = tl[1];
+  function channel(index) {
+    var start = tracks[index];
+    return scalarTrackFighting(bank.data.subarray(start, ends[start]), bank.ultimate);
+  }
+  var xs = channel(0), zs = channel(2);
+  var count = xs[xs.length - 1].start + 1;
+  var x0 = Clip.sampleTrack(xs, 0), z0 = Clip.sampleTrack(zs, 0), best = 0;
+  for (var tick = 1; tick < count; tick++) {
+    var dx = Clip.sampleTrack(xs, tick) - x0, dz = Clip.sampleTrack(zs, tick) - z0;
+    var d2 = dx * dx + dz * dz;
+    if (d2 > best) best = d2;
+  }
+  return Math.sqrt(best);
+}
+function FighterMotions(personal, common) {
+  this.personal = personal; this.common = common || null;
+  this.frameCounts = {};
+  this.rootTravel = {};
+  var self = this;
+  Object.keys(personal.frameCounts).forEach(function (k) { self.frameCounts[k] = personal.frameCounts[k]; });
+  if (common) Object.keys(common.frameCounts).forEach(function (k) { self.frameCounts[FIGHT_COMMON_BASE + Number(k)] = common.frameCounts[k]; });
+  /* DOA3 personal motions only (DOA2U banks are `ultimate` and keep
+     an empty map): the per-slot horizontal root travel, shared by
+     the slots that alias one table. */
+  if (!personal.ultimate) {
+    var byTable = {};
+    Object.keys(personal.tables).forEach(function (k) {
+      var table = personal.tables[k];
+      if (!(table in byTable)) byTable[table] = clipRootTravel(personal, table);
+      self.rootTravel[k] = byTable[table];
+    });
+  }
+}
+FighterMotions.prototype.getClip = function (key) {
+  if (key >= FIGHT_COMMON_BASE && this.common) return this.common.getClip(key - FIGHT_COMMON_BASE);
+  return this.personal.getClip(key);
+};
+var PERSONAL_BANKS = { ein: "karate", leon: "bayman", hitomi: "koryu", hayate: "ninja", brad: "suiken", christie: "gokei", bayman: "sambo" };
+function personalBankName(fighter) { return (PERSONAL_BANKS[fighter] || fighter) + ".mot"; }
+function personalBankEntries(entries, ultimate) {
+  var byName = {};
+  entries.forEach(function (entry, i) {
+    var name = entry.name.toLowerCase();
+    if (name.slice(-4) === ".mot") (byName[name] = byName[name] || []).push(i);
+  });
+  var banks = {};
+  Object.keys(byName).forEach(function (name) {
+    var matches = byName[name];
+    if (matches.length > 1 && !ultimate) {
+      matches = matches.filter(function (i) { return i && entries[i - 1].name.toLowerCase() === name.slice(0, -4) + ".bin"; });
+    }
+    if (matches.length === 1 && entries[matches[0]].size >= 176) banks[name] = matches[0];
+  });
+  return banks;
+}
+
+/* ================= fighting titles: app doa2u_pose.py ================= */
+var ANGLE_UNITS = f32(65536 / (Math.PI * 2));
+var RADIANS_PER_UNIT = f32(Math.PI * 2 / 65536);
+function motionAngle(radians) {
+  if (radians && typeof radians === "object") return radians.packedUnits;
+  return Math.trunc(f32(f32(radians) * ANGLE_UNITS));
+}
+function sineCosineUnits(units) {
+  var wrapped = units & 0xffff;
+  var quadrant = Math.floor(wrapped / 16384), index = wrapped % 16384;
+  var a = index * RADIANS_PER_UNIT;
+  var s = f32(Math.sin(a)), c = f32(Math.cos(a));
+  return [[s, c], [c, -s], [-s, -c], [-c, s]][quadrant];
+}
+function rotateUnits(matrix, axis, units, costumeAxes) {
+  var sc = costumeAxes ? sineCosine(f32(units * HALF_PI)) : sineCosineUnits(units);
+  var s = sc[0], c = sc[1];
+  var a = ((axis + 1) % 3) * 4, b = ((axis + 2) % 3) * 4;
+  var result = matrix.slice();
+  for (var i = 0; i < 3; i++) {
+    var x = matrix[a + i], y = matrix[b + i];
+    result[a + i] = f32(f32(c * x) + f32(s * y));
+    result[b + i] = f32(f32(c * y) - f32(s * x));
+  }
+  return result;
+}
+function orientUnits(matrix, angles, costumeAxes) {
+  [2, 1, 0].forEach(function (axis) { matrix = rotateUnits(matrix, axis, angles[axis], costumeAxes); });
+  return matrix;
+}
+function moveMatrix(matrix, xyz) {
+  var result = matrix.slice();
+  for (var i = 0; i < 3; i++) {
+    var x = f32(xyz[0] * matrix[i]), y = f32(xyz[1] * matrix[4 + i]), z = f32(xyz[2] * matrix[8 + i]);
+    result[12 + i] = f32(f32(f32(x + y) + z) + matrix[12 + i]);
+  }
+  return result;
+}
+function atanRadians(y, x) {
+  if (x === 0 && y === 0) return 0;
+  var ratio;
+  if (x) ratio = f32(y / x);
+  else ratio = (y * (Object.is(x, -0) ? -1 : 1)) < 0 ? -Infinity : Infinity;
+  var t = Math.abs(ratio) <= 1 ? ratio : f32(1 / ratio);
+  var square = f32(t * t);
+  var divisor = f32(square + 1.2797564268112183);
+  [[-0.09164611995220184, 2.1972169876098633], [-1.395694613456726, 6.819306373596191], [-94.39392852783203, 28.2052059173584]].forEach(function (pr) {
+    divisor = f32(f32(f32(1 / divisor) * pr[0]) + f32(square + pr[1]));
+  });
+  var angle = f32(f32(t * 12.888382911682129) * f32(1 / divisor));
+  if (Math.abs(ratio) > 1) angle = f32((ratio < 0 ? -1 : 1) * f32(Math.PI / 2) - angle);
+  if (x < 0 || Object.is(x, -0)) angle = f32(angle + ((y < 0 || Object.is(y, -0)) ? -1 : 1) * f32(Math.PI));
+  return angle;
+}
+function fgNormalized(v, length) {
+  var x = f32(v[0] * v[0]), y = f32(v[1] * v[1]), z = f32(v[2] * v[2]);
+  var squared = f32(f32(x + y) + z);
+  var factor = length * ultimateInverseLength(squared);
+  return v.map(function (component) { return f32(component * factor); });
+}
+function squaredLength2(v) {
+  var x = f32(v[0] * v[0]), y = f32(v[1] * v[1]), z = f32(v[2] * v[2]);
+  return f32(f32(z + y) + x);
+}
+function limbLength(offset) {
+  var squared = squaredLength2(offset);
+  return f32(squared * ultimateInverseLength(squared));
+}
+function fightPrepare(rig, select) {
+  if (select === undefined) select = 5;
+  var table = rig.word(rig.pos(0x6978e0 + 4 * select));
+  var offsets = [];
+  for (var i = 0; i < 24; i++) offsets.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+  var limbs = [], d = DV(rig.data);
+  for (var li = 0; li < 4; li++) {
+    var p = rig.pos(0x699c20 + 11 * li);
+    var end = d.getUint8(p), upper = d.getUint8(p + 1), lower = d.getUint8(p + 2), parent = d.getUint8(p + 3), negate = d.getUint8(p + 4);
+    var quarters = [];
+    for (var q = 0; q < 6; q++) quarters.push(d.getInt8(p + 5 + q));
+    var p2 = rig.pos(0x699c50 + 3 * li);
+    var target = d.getUint8(p2), rotation = d.getUint8(p2 + 1), pole = d.getUint8(p2 + 2);
+    if (Math.max(end, upper, lower, parent) >= offsets.length || Math.max(target + 3, rotation + 3, pole + 2) > 44)
+      err("Unsupported DOA2U limb descriptor");
+    var a = limbLength(offsets[lower]), b = limbLength(offsets[end]);
+    if (!(a > 0 && b > 0) || (negate !== 0 && negate !== 1)) err("Invalid DOA2U limb lengths or bend direction");
+    limbs.push({ end: end, upper: upper, lower: lower, parent: parent, negateBend: !!negate, quarters: quarters,
+      target: target, rotation: rotation, pole: pole, proximal: a, distal: b, squaredDifference: f32(a * a - b * b) });
+  }
+  return [offsets, limbs];
+}
+function fightTorso(pose, offsets) {
+  var pelvis = identity();
+  pelvis[13] = f32(pose[1]);
+  pelvis = orientUnits(pelvis, [motionAngle(pose[3]), motionAngle(pose[4]), motionAngle(pose[5])]);
+  var chest = orientUnits(moveMatrix(pelvis, offsets[0]), [motionAngle(pose[6]), motionAngle(pose[7]), motionAngle(pose[8])]);
+  var head = orientUnits(moveMatrix(chest, offsets[1]), [motionAngle(pose[9]), motionAngle(pose[10]), motionAngle(pose[11])]);
+  return [pelvis, chest, head];
+}
+function placeLimb(limb, offsets, pose, bones) {
+  var origin = moveMatrix(bones[limb.parent], offsets[limb.upper]).slice(12, 15);
+  var delta = [0, 1, 2].map(function (i) { return f32(pose[limb.target + i] - origin[i]); });
+  var forward = fgNormalized(delta, 1);
+  var sc1 = sineCosineUnits(motionAngle(pose[limb.pole])), sc2 = sineCosineUnits(motionAngle(pose[limb.pole + 1]));
+  var sx = sc1[0], cx = sc1[1], sy = sc2[0], cy = sc2[1];
+  var bendVec = [f32(cx * sy), -sx, f32(cx * cy)];
+  var products = bendVec.map(function (x, i) { return f32(x * forward[i]); });
+  var projection = f32(f32(products[2] + products[1]) + products[0]);
+  var up = fgNormalized(bendVec.map(function (x, i) { return f32(x - f32(forward[i] * projection)); }), 1);
+  var right = [];
+  [[1, 2], [2, 0], [0, 1]].forEach(function (pr) {
+    right.push(f32(f32(up[pr[0]] * forward[pr[1]]) - f32(up[pr[1]] * forward[pr[0]])));
+  });
+  var basis = right.concat([0], up, [0], forward, [0], origin, [1]);
+  var squared = squaredLength2(delta);
+  var distance = f32(squared * ultimateInverseLength(squared));
+  if (!distance) err("Degenerate DOA2U limb target");
+  function angle(side, correction) {
+    var cosine = f32(f32(squared + correction) / f32(f32(2 * distance) * side));
+    var units = Math.trunc(Math.acos(Math.min(1, Math.max(-1, cosine))) * ANGLE_UNITS);
+    return limb.negateBend ? -units : units;
+  }
+  var alpha = angle(limb.proximal, limb.squaredDifference);
+  var beta = angle(limb.distal, -limb.squaredDifference);
+  basis = rotateUnits(basis, 1, alpha);
+  bones[limb.upper] = orientUnits(basis, limb.quarters.slice(0, 3), true);
+  basis = rotateUnits(moveMatrix(basis, [0, 0, limb.proximal]), 1, 32768 - alpha - beta);
+  bones[limb.lower] = orientUnits(basis, limb.quarters.slice(3), true);
+  var tip = identity();
+  var tipPos = moveMatrix(basis, [0, 0, -limb.distal]);
+  tip[12] = tipPos[12]; tip[13] = tipPos[13]; tip[14] = tipPos[14];
+  bones[limb.end] = orientUnits(tip, [motionAngle(pose[limb.rotation]), motionAngle(pose[limb.rotation + 1]), motionAngle(pose[limb.rotation + 2])]);
+}
+function wristProduct(left, right) {
+  var result = [];
+  for (var row = 0; row < 4; row++) for (var column = 0; column < 4; column++) {
+    var terms = [0, 1, 2, 3].map(function (k) { return f32(left[4 * row + k] * right[4 * k + column]); });
+    result.push(f32(f32(f32(terms[0] + terms[1]) + terms[2]) + terms[3]));
+  }
+  return result;
+}
+function wristAxisRotation(axis, sine, cosine, factor, symmetric) {
+  var matrix = identity();
+  for (var row = 0; row < 3; row++) for (var column = 0; column < 3; column++) {
+    var first = row, second = column;
+    if (symmetric && row < column) { first = column; second = row; }
+    var product = f32(f32(factor * axis[first]) * axis[second]);
+    matrix[4 * row + column] = row === column ? f32(product + cosine) : product;
+  }
+  for (var i = 0; i < 3; i++) {
+    var a = (i + 1) % 3, b = (i + 2) % 3;
+    var component = f32(sine * axis[i]);
+    matrix[4 * a + b] = f32(matrix[4 * a + b] + component);
+    matrix[4 * b + a] = f32(matrix[4 * b + a] - component);
+  }
+  return matrix;
+}
+function wristSwing(hand, forearm) {
+  var products = [0, 1, 2].map(function (i) { return f32(hand[i] * forearm[i]); });
+  var cosine = f32(f32(products[0] + products[2]) + products[1]);
+  var denominator = f32(1 + cosine);
+  if (denominator <= f32(1e-15)) return identity();
+  var axis = [[1, 2], [2, 0], [0, 1]].map(function (pr) {
+    return f32(f32(hand[pr[0]] * forearm[pr[1]]) - f32(hand[pr[1]] * forearm[pr[0]]));
+  });
+  return wristAxisRotation(axis, 1, cosine, f32(1 / denominator), true);
+}
+function wristBlend(first, second, weight) {
+  var transposed = identity();
+  for (var row = 0; row < 3; row++) for (var column = 0; column < 3; column++)
+    transposed[4 * row + column] = first[4 * column + row];
+  var relative = wristProduct(second, transposed);
+  var axis = [[6, 9], [8, 2], [1, 4]].map(function (pr) { return f32(relative[pr[0]] - relative[pr[1]]); });
+  var x = f32(axis[0] * axis[0]), y = f32(axis[1] * axis[1]), z = f32(axis[2] * axis[2]);
+  var squared = f32(f32(x + y) + z), length = 0;
+  if (squared) {
+    var inverse = ultimateInverseLength(squared);
+    length = f32(1 / inverse);
+    axis = axis.map(function (v) { return f32(v * inverse); });
+  }
+  var traceCosine = f32((relative[10] + relative[5] + relative[0] - 1) * 0.5);
+  var angle = atanRadians(f32(0.5 * length), traceCosine);
+  var sc = sineCosine(f32(angle * weight));
+  var rotation = wristAxisRotation(axis, sc[0], sc[1], f32(1 - sc[1]), false);
+  var result = wristProduct(rotation, first);
+  for (var i = 0; i < 3; i++) result[12 + i] = f32(first[12 + i] + f32(weight * f32(second[12 + i] - first[12 + i])));
+  return result;
+}
+function fightPoseMatrices(prepared, pose, splitWrists) {
+  var offsets = prepared[0], limbs = prepared[1];
+  var bones = [];
+  for (var i = 0; i < 32; i++) bones.push(identity());
+  var torso = fightTorso(pose, offsets);
+  bones[2] = torso[0]; bones[0] = torso[1]; bones[1] = torso[2];
+  [16, 20].forEach(function (i) { bones[i] = moveMatrix(bones[0], offsets[i]); });
+  [17, 21].forEach(function (i) { bones[i] = moveMatrix(bones[1], offsets[i]); });
+  limbs.forEach(function (limb) { placeLimb(limb, offsets, pose, bones); });
+  [[4, 5, 24, 28], [10, 11, 25, 29]].forEach(function (w) {
+    var forearm = w[0], hand = w[1], inner = w[2], wrist = w[3];
+    var aligned = matMultiply(bones[hand], swing(bones[hand], bones[forearm]));
+    aligned[12] = bones[forearm][12]; aligned[13] = bones[forearm][13]; aligned[14] = bones[forearm][14];
+    bones[wrist] = aligned.slice();
+    bones[wrist][12] = bones[hand][12]; bones[wrist][13] = bones[hand][13]; bones[wrist][14] = bones[hand][14];
+    bones[forearm] = matBlend(bones[forearm], aligned, 0.5);
+    bones[inner] = splitWrists ? matBlend(bones[forearm], aligned, 0.5) : bones[forearm].slice();
+  });
+  return bones;
+}
+
+/* ================= fighting titles: tools/doa3_motion.py pose_matrices (DOA3) ================= */
+function doa3PoseMatrices(rig, offsets, pose, wrists) {
+  /* In-place playback, in the verified form of the original's
+     tools/doa3_motion.py pose_matrices (DOA2U / DOAX play in place
+     the same way): solve on a copy of the pose whose root horizontal
+     channels are zeroed, and use that copy for everything below —
+     the pelvis placement puts the pelvis at (0, pose[1], 0), and
+     the limb-target restoration further down adds the copy's root
+     components back into the targets, which are zero, so the
+     recorded targets stand exactly as authored. Every other
+     channel is untouched, so the pelvis-relative pose is identical
+     to the traveling solve; only the actor's horizontal travel
+     across the scene is removed. The caller's pose is never
+     modified. */
+  pose = pose.slice();
+  pose[0] = 0.0;
+  pose[2] = 0.0;
+  var bones = [];
+  for (var i = 0; i < 17; i++) bones.push(identity());
+  bones[2] = matJoint(identity(), pose.slice(0, 3), pose.slice(3, 6));
+  bones[0] = matJoint(bones[2], offsets[0], pose.slice(6, 9));
+  bones[1] = matJoint(bones[0], offsets[1], pose.slice(9, 12));
+  var limbs = [], lengths = [], targets = [], d = DV(rig.data);
+  for (var index = 0; index < 4; index++) {
+    var lp = rig.pos(0x2da7c4 + 5 * index);
+    var end = d.getUint8(lp), upper = d.getUint8(lp + 1), lower = d.getUint8(lp + 2), parent = d.getUint8(lp + 3), negate = d.getUint8(lp + 4);
+    var tp = rig.pos(0x2da884 + 3 * index);
+    var target = d.getUint8(tp), rotation = d.getUint8(tp + 1), pole = d.getUint8(tp + 2);
+    targets.push(target);
+    if (Math.max(end, upper, lower, parent) >= 15 || negate > 1) err("Unsupported DOA3 limb descriptor");
+    if (target + 3 > pose.length || rotation + 3 > pose.length || pole + 2 > pose.length) err("Missing limb motion channel");
+    var channels = [target, target + 1, target + 2, rotation, rotation + 1, rotation + 2, pole, pole + 1];
+    limbs.push([end, parent, upper, lower, 255].concat(channels, [0, 0, 0, 0, 0, 2, 0, 0, 1 - negate, 0]));
+    var a = Math.hypot(offsets[lower][0], offsets[lower][1], offsets[lower][2]);
+    var b = Math.hypot(offsets[end][0], offsets[end][1], offsets[end][2]);
+    var both = { proximal: a, distal: b, squared_difference: a * a - b * b };
+    both["alternate_proximal"] = a; both["alternate_distal"] = b; both["alternate_squared_difference"] = a * a - b * b;
+    lengths.push(both);
+  }
+  var tables = { limbs: limbs, offsets: offsets, alternate_offsets: offsets };
+  var state = { position: [0, 0, 0], ground_height: 0, terrain_disabled: 1, target_mask: 0,
+    minimum_bend: 0, upper_morph: 0, lower_morph: 0, lengths: lengths };
+  /* In the real game a limb target is local to the actor's ground
+     origin, while the pelvis sits at the root channel: the two
+     frames differ only by the root's horizontal travel (the height
+     difference is pose[1], handled inside the solver). Solving the
+     recorded targets as absolute positions in the pelvis frame
+     therefore shifts every target by the horizontal root
+     displacement, and on motions that travel forward or backward
+     the limbs read as pulled toward the start point. Add the root's
+     horizontal components back into each limb's target channels
+     before solving, on a copy so the caller's pose is untouched;
+     the pelvis placement above keeps using channels 0..2 as-is.
+     (Real target channels are 12/20/28/36 — they never overlap the
+     root channels, so each is adjusted exactly once.) Same fix as
+     tools/doa3_motion.py pose_matrices in the original. Here the
+     pose being read is the in-place copy made at the head of this
+     function, whose root channels are zeroed: the amounts added
+     are 0, the targets keep their recorded values, and the pelvis
+     sits at (0, pose[1], 0), directly over the ground origin the
+     targets are recorded against. */
+  var solvedPose = pose.slice();
+  targets.forEach(function (t) {
+    solvedPose[t] += solvedPose[0];
+    solvedPose[t + 2] += solvedPose[2];
+  });
+  for (var li = 0; li < 4; li++) solveLimb(tables, solvedPose, state, li, bones);
+  [15, 16].forEach(function (i) { bones[i] = matTranslate(bones[1], offsets[i]); });
+  if (wrists) {
+    var uv = munpack(rig.data, rig.pos(0x250f18), "2f"), units = uv[0], radians = uv[1];
+    while (bones.length < 21) bones.push(identity());
+    for (var wi = 0; wi < 2; wi++) {
+      var wp = rig.pos(0x2da7c4 + 5 * wi);
+      var hand = d.getUint8(wp), forearm = d.getUint8(wp + 2), reverse = d.getUint8(wp + 4);
+      var axis = bones[hand].slice(8, 11), basis = bones[forearm];
+      var sums = [0, 4].map(function (j) {
+        var s = 0;
+        for (var k = 0; k < 3; k++) s += axis[k] * basis[j + k];
+        return s;
+      });
+      var angle = (Math.trunc(Math.atan2(sums[1], sums[0]) * units) + reverse * 0x8000) * radians;
+      var sine = f32(Math.sin(angle)), cosine = f32(Math.cos(angle));
+      var result = basis.slice();
+      for (var j2 = 0; j2 < 3; j2++) {
+        result[j2] = f32(cosine * basis[j2] + sine * basis[j2 + 4]);
+        result[j2 + 4] = f32(-sine * basis[j2] + cosine * basis[j2 + 4]);
+      }
+      bones[20 - wi] = result;
+    }
+  }
+  return bones;
+}
+
+/* ================= fighting titles: tools/doa3_neck.py ================= */
+function normalizeCompanion(companion) {
+  if (companion.length < 20) err("Truncated DOA3 CAT");
+  var hdr = munpack(companion, 0, "5I"), tag = hdr[0], stored = hdr.slice(1);
+  var key = stored[0] === 20 ? 0 : (tag >>> 5);
+  var offsets = stored.map(function (word) {
+    var v = (word ^ key) >>> 0;
+    key = Math.floor(5 * key / 7);
+    return v;
+  });
+  var sorted = offsets.slice().sort(function (a, b) { return a - b; });
+  if (offsets[0] !== 20 || offsets.join() !== sorted.join() || offsets[offsets.length - 1] >= companion.length)
+    err("Invalid DOA3 CAT section offsets");
+  if (tag === 1 && stored.join() === offsets.join()) return companion;
+  var out = new Uint8Array(companion), od = DV(out);
+  od.setUint32(0, 1, true);
+  offsets.forEach(function (v, i) { od.setUint32(4 + i * 4, v, true); });
+  return out;
+}
+function jointRecords(companion, skipEmptySlots, seamSources) {
+  if (companion.length < 20) err("Truncated CAT");
+  var base = u32(DV(companion), 16);
+  var section = companion.subarray(base);
+  if (section.length < 4) err("Missing joint section");
+  var first = u32(DV(section), 0);
+  if (first < 8 || first % 4 || first > section.length) err("Invalid joint directory size");
+  var offsets = [], sd = DV(section);
+  for (var i = 0; i < first; i += 4) offsets.push(u32(sd, i));
+  if (offsets.pop() !== 0) err("Missing joint directory terminator");
+  if (skipEmptySlots) offsets = offsets.filter(function (o) { return o !== 1; });
+  var records = {};
+  /* fighting_playback always passes a seam_sources dict, so the original
+     accepts the seam flags 0x11/0x21/0x31 in both fighting titles. DOA3
+     sessions here pass a real dict too and apply the collected streams
+     with copyJointSeams (the DOA3 seam copy, ported below); DOA2U
+     sessions still pass null — its baked path has no seam copy — but
+     the records must still be accepted and validated, since gating the
+     allowed set on seamSources rejected real DOA3 CATs (e.g. Bass,
+     JP 3.1) whose joints carry seam streams. */
+  var allowed = [1, 0x11, 0x21, 0x31];
+  if (!skipEmptySlots) allowed.push(0);
+  offsets.forEach(function (start, idx) {
+    var end = idx + 1 < offsets.length ? offsets[idx + 1] : section.length;
+    if (!(first <= start && start <= end - 12)) err("Invalid joint record span");
+    var rec = munpack(section, start, "2I4B");
+    var targets = rec[0], frame = rec[1], obj = rec[2], boneA = rec[3], boneB = rec[4], flags = rec[5];
+    if (!skipEmptySlots && flags === 0 && (boneB === 19 || boneB === 20)) boneB = 39 - boneB;
+    var pair = boneA + "," + boneB;
+    if ((pair in records) || allowed.indexOf(flags) < 0 || frame < start + 12 || frame + 160 > targets || targets + 4 > end)
+      err("Unsupported CAT joint record");
+    var streams = [];
+    [0x10, 0x20].forEach(function (flag, side) {
+      if (flags & flag) {
+        var field = start + 12 + side * 4;
+        if (field + 4 > frame) err("Missing seam stream offset");
+        var pointer = u32(sd, field);
+        if (pointer) {
+          if (!(targets < pointer && pointer <= end - 8) || pointer % 4) err("Invalid seam stream offset");
+          streams.push([pointer, side]);
+        }
+      }
+    });
+    streams.sort(function (a, b) { return a[0] - b[0]; });
+    var targetEnd = streams.length ? streams[0][0] : end;
+    if (seamSources) {
+      streams.forEach(function (st, si) {
+        var stop = si + 1 < streams.length ? streams[si + 1][0] : end;
+        var sourceObject = u32(sd, st[0]);
+        (seamSources[pair] = seamSources[pair] || []).push([st[1], sourceObject, section.subarray(st[0] + 4, stop)]);
+      });
+    }
+    records[pair] = { obj: obj, a: boneA, b: boneB, frame: section.subarray(frame, targets), targets: section.subarray(targets, targetEnd) };
+  });
+  return records;
+}
+function bendVertexList(mesh, frameData, targets, allowOverwrite) {
+  if (frameData.length === 160 && targets.length === 4 && u32(DV(targets), 0) === 0) return [];
+  var touched = {}, out = [], sample = 160, cursor = 0, td = DV(targets);
+  function readWord() {
+    if (cursor + 4 > targets.length) err("Truncated neck target stream");
+    var w = u32(td, cursor); cursor += 4; return w;
+  }
+  while (true) {
+    var step = readWord();
+    if (step === 0) break;
+    if (step > 16) err("Invalid joint interpolation step");
+    while (true) {
+      var offset = readWord();
+      if (offset === 0xffffffff) break;
+      if (sample + 32 > frameData.length) err("Truncated joint sample");
+      var data = munpack(frameData, sample, "8f"); sample += 32;
+      while (offset !== 0xffffffff) {
+        var index = Math.floor(offset / 32);
+        if (offset % 32 || index >= mesh.positions.length || (index in touched && !allowOverwrite))
+          err("Invalid neck vertex target");
+        touched[index] = true;
+        out.push([index, step, data.slice(0, 3), data.slice(4, 7)]);
+        offset = readWord();
+      }
+    }
+  }
+  if (sample !== frameData.length || cursor !== targets.length || !out.length) err("Unconsumed neck joint data");
+  return out;
+}
+function bendJoint(mesh, frameData, targets, relative, allowOverwrite) {
+  var axes = jointFrames(relative, munpack(frameData, 0, "40f"));
+  var positions = mesh.positions.map(function (p) { return p.slice(); });
+  var normals = mesh.normals.map(function (n) { return n.slice(); });
+  var transforms = { 16: relative };
+  bendVertexList(mesh, frameData, targets, allowOverwrite).forEach(function (item) {
+    var index = item[0], step = item[1], point = item[2], normal = item[3];
+    if (!transforms[step]) transforms[step] = jointBlended(axes, step);
+    var matrix = transforms[step];
+    var p = jxyz(matrix, point, true);
+    var n = jxyz(matrix, normal);
+    if (!p.every(isFinite) || Math.abs(Math.hypot(n[0], n[1], n[2]) - 1) > 0.01) err("Invalid joint vertex data");
+    positions[index] = p; normals[index] = n;
+  });
+  return { positions: positions, normals: normals, uvs: mesh.uvs, weights: mesh.weights, subsets: mesh.subsets };
+}
+/* doa3_neck.seam_vertices: expand a joint record's seam streams into
+   (destination vertex, side, source point, source normal) entries. The
+   source point/normal are read from the neighboring rigid part's mesh
+   (`rigid`, keyed by object ordinal); a source word's low bit suppresses
+   the normal copy. Stream layout and validation follow the original. */
+function seamVertices(mesh, sources, rigid) {
+  var out = [];
+  sources.forEach(function (src) {
+    var side = src[0], ordinal = src[1], stream = src[2];
+    var neighbor = rigid[ordinal];
+    if (!neighbor) err("Missing seam source object");
+    if (stream.length % 4) err("Unaligned seam stream");
+    var sd = DV(stream), words = [];
+    for (var i = 0; i < stream.length; i += 4) words.push(u32(sd, i));
+    var cursor = 0;
+    function nextWord() { return cursor < words.length ? words[cursor++] : null; }
+    while (true) {
+      var source = nextWord();
+      if (source === null) err("Missing seam terminator");
+      if (source === 0xffffffff) {
+        for (var r = cursor; r < words.length; r++) if (words[r] !== 0xffffffff) err("Trailing seam data");
+        break;
+      }
+      var index = Math.floor(source / 32), flag = source % 32;
+      if (flag > 1 || index >= neighbor.positions.length) err("Invalid seam source vertex");
+      var point = neighbor.positions[index], normal = flag ? null : neighbor.normals[index];
+      while (true) {
+        var dest = nextWord();
+        if (dest === null) err("Incomplete seam destination list");
+        if (dest === 0xffffffff) break;
+        var j = Math.floor(dest / 32);
+        if (dest % 32 || j >= mesh.positions.length) err("Invalid seam destination vertex");
+        out.push([j, side, point, normal]);
+      }
+    }
+  });
+  return out;
+}
+/* doa3_neck.copy_joint_seams: DOA3 copies neighboring rigid vertices
+   into the joint before its interior bend. This port's DOA3 meshes are
+   Z-mirrored relative to the original's game space (see the DOA3 branch
+   of posedParts), which collapses the original's mirror juggling for
+   side 1 into a plain transform by `relative`: a side-0 vertex takes
+   the neighbor's (mirrored) position verbatim, a side-1 vertex takes
+   the neighbor's position carried by relative — exactly where bone B's
+   world matrix then places the neighbor's own vertex, so the seam
+   coincides. Verified numerically against the Python original on
+   synthetic data (mirrored-space equivalence). */
+function copyJointSeams(mesh, sources, rigid, relative) {
+  var positions = mesh.positions.map(function (p) { return p.slice(); });
+  var normals = mesh.normals.map(function (n) { return n.slice(); });
+  seamVertices(mesh, sources, rigid).forEach(function (item) {
+    var j = item[0], side = item[1], point = item[2], normal = item[3];
+    if (side) {
+      point = jxyz(relative, point, true);
+      if (normal) normal = jxyz(relative, normal);
+    }
+    positions[j] = point.slice();
+    if (normal) normals[j] = normal.slice();
+  });
+  return { positions: positions, normals: normals, uvs: mesh.uvs, weights: mesh.weights, subsets: mesh.subsets };
+}
+
+/* ================= fighting titles: tools/doa3_object.py ================= */
+function accessoryRecords(companion, disc2Layers) {
+  var start = u32(DV(companion), 8), end = u32(DV(companion), 12);
+  var section = companion.subarray(start, end), sd = DV(section);
+  var result = [], transforms = {};
+  for (var at = 0; at + 7 < section.length; at += 8) {
+    var kind = u32(sd, at), record = u32(sd, at + 4);
+    if (kind === 255) return result;
+    if (kind !== 3) continue;
+    var obj = u16(sd, record), mode = section[record + 2], bone = section[record + 3];
+    if (mode !== 1 && !(disc2Layers && mode === 2)) continue;
+    var transform = [bone, munpack(section, record + 4, "3f")];
+    if (bone >= 17 || munpack(section, record + 20, "3H").some(function (v) { return v !== 0; }))
+      err("Unsupported accessory transform");
+    if ((obj in transforms) && (mode !== 2 || JSON.stringify(transforms[obj]) !== JSON.stringify(transform)))
+      err("Conflicting accessory draws");
+    transforms[obj] = transform;
+    result.push([obj, transform]);
+  }
+  err("Missing end of secondary directory");
+}
+function rigidDraws(companion) {
+  if (companion.length < 20) err("Truncated DOA3 CAT header");
+  var hdr = munpack(companion, 0, "3I"), version = hdr[0], base = hdr[1], end = hdr[2];
+  if (version !== 1 || !(20 <= base && base < end && end <= companion.length)) err("Invalid DOA3 CAT main section");
+  if (base + 4 > end) err("Missing CAT descriptor table");
+  var cursor = base + 4, sections = {}, terminated = false, d = DV(companion);
+  while (cursor + 4 <= end) {
+    var kind = u32(d, cursor);
+    if (kind === 0) { terminated = true; break; }
+    if (cursor + 8 > end || (kind in sections)) err("Invalid CAT descriptor");
+    sections[kind] = base + u32(d, cursor + 4);
+    cursor += 8;
+  }
+  if (!terminated) err("Unterminated CAT descriptor table");
+  var start = sections[1];
+  var bad = Object.keys(sections).some(function (k) {
+    var pos = sections[k];
+    if (Number(k) === 3 && pos === base) return false;
+    return !(cursor + 4 <= pos && pos < end);
+  });
+  if (start === undefined || bad) err("Missing or invalid CAT draw section");
+  var later = Object.keys(sections).map(function (k) { return sections[k]; }).filter(function (pos) { return pos > start; });
+  var stop = later.length ? Math.min.apply(null, later) : end;
+  var script = companion.subarray(start, stop);
+  if (script.length < 20 || script[0] !== 0xfe || Math.max.apply(null, Array.from(script.subarray(1, 16))) >= 0xe0)
+    err("Unsupported rigid-part group");
+  var draws = [];
+  for (var i = 0; i < 15; i++) draws.push([i, script[1 + i]]);
+  cursor = 16;
+  if (script[cursor] === 0xfd) {
+    if (Math.max(script[cursor + 1], script[cursor + 2]) >= 0xe0 || script[cursor + 3] < 0xe0) err("Unsupported DOA3 eye group");
+    draws.push([15, script[cursor + 1]], [16, script[cursor + 2]]);
+    cursor += 3;
+  } else if (script[cursor] !== 0xfb || script[cursor + 3] !== 0xf9) err("Unsupported rigid-part or eye group");
+  if (script[cursor] === 0xfb) {
+    if (cursor + 3 >= script.length || Math.max(script[cursor + 1], script[cursor + 2]) >= 0xe0 || script[cursor + 3] < 0xe0)
+      err("Unsupported DOA3 forearm draw group");
+    draws.push([19, script[cursor + 1]], [20, script[cursor + 2]]);
+  }
+  return draws;
+}
+function usesWristMatrices(parts, joints) {
+  return parts.some(function (pr) { return pr[0] === 19 || pr[0] === 20; }) ||
+    Object.keys(joints).some(function (k) { var r = joints[k]; return r.a === 19 || r.a === 20 || r.b === 19 || r.b === 20; });
+}
+function stripFaces(strip, positions, normals) {
+  var faces = [], alignment = 0;
+  for (var i = 0; i < strip.length - 2; i++) {
+    var a = strip[i], b = strip[i + 1], c = strip[i + 2];
+    if (a === b || a === c || b === c) continue;
+    if (i % 2) { var t = a; a = b; b = t; }
+    faces.push([a, b, c]);
+    var ab = [0, 1, 2].map(function (j) { return positions[b][j] - positions[a][j]; });
+    var ac = [0, 1, 2].map(function (j) { return positions[c][j] - positions[a][j]; });
+    for (var axis = 0; axis < 3; axis++) {
+      var j = (axis + 1) % 3, k = (axis + 2) % 3;
+      alignment += (ab[j] * ac[k] - ab[k] * ac[j]) * (normals[a][axis] + normals[b][axis] + normals[c][axis]);
+    }
+  }
+  var out = [];
+  faces.forEach(function (f) {
+    if (alignment > 0) out.push(f[1], f[0], f[2]); else out.push(f[0], f[1], f[2]);
+  });
+  return out;
+}
+/* Lined garments (doa3_object.py's LINED_SKIRTS /
+   ULTIMATE_LINED_SKIRTS): in these retail objects the exterior and the
+   lining are separate draws over the same surface, each with its own
+   texture. An entry is one spec, or a list of specs when a costume
+   lines more than one object. A spec is [object, [exterior textures],
+   lining texture] for a single exterior/lining pair, or [object,
+   pair, pair, ...] — each pair [[exterior textures], lining texture] —
+   when one object carries several pairs lined with different
+   textures. linedSpecs() below normalizes both forms; every
+   pre-extension entry keeps its legacy form and value. */
+var LINED_SKIRTS = {
+  aya00: [3, [55], 56], aya01: [3, [54], 55],
+  /* aya03 / aya04 (measured on the real ISO): obj 3 is the skirt —
+     aya03's spec is the pre-existing entry, value unchanged; aya04's
+     is the same form with its own textures. Obj 1 is the blazer,
+     whose panels line with two different textures, which the
+     single-pair form cannot express — hence the pair list. These
+     stems' winding is also measured correct in retail (coincident
+     opposite-wound pairs agreeing with the authored normals), so
+     linedSkirtMesh's conditional re-wind is a verified no-op on
+     them and cullSkirtBackfaces' one-sided materials take effect.
+     Obj 1 is also the Disc3Chest target object;
+     bakeFrame's order (chest bake first, culling after) is
+     unchanged. (An earlier absolute orientation pass on the obj-3
+     pair — and a later blanket re-wind of aya04's pair on top of
+     it — are both removed: end-to-end reproduction on the real
+     ISO showed the pass flips every pair triangle and, in this
+     bake chain, that flip lands as a straight inside/out
+     reversal of aya03's skirt, while aya04 only read correctly
+     because the pass and the re-wind cancelled. Both stems' obj-3
+     pairs now take the relative pass only, like every other
+     lined object.) */
+  aya03: [[3, [12, 51], 11], [1, [[32], 33], [[35], 36]]],
+  aya04: [[3, [11, 13], 12], [1, [[33], 34], [[36], 37]]],
+  kor09: [3, [38], 39],
+  /* hik02 (measured on the real ISO): the dress carries three
+     coincident exterior/lining pairs on emitted objects — obj 3
+     tex47 (exterior, authored normals outward 262/262) / tex48
+     (lining, inward 256/262) in 262 coincident pairs, and the two
+     mirrored side panels obj 9 / obj 22 tex52 (outward 54/56) /
+     tex19 (inward 54/56) in 56 pairs each. The pairs' authored
+     normals already read exterior-out / lining-in; in the bake,
+     linedSkirtMesh's conditional re-wind flips only the few
+     lining triangles aligned with the exterior (11 of tex48's
+     286, 7 of tex19's 106 per panel) and the final GLB reads
+     exterior-out / lining-in with positions / normals / UVs
+     unchanged — the one-sided materials are what stop the
+     lining covering the exterior. (Obj 33 carries the same kind of pair,
+     tex68 / tex69 in 61 pairs, but the bake never emits obj 33,
+     so no entry is needed for it; obj 14 / 27 share the tex52 /
+     tex19 textures but overlap in only 4 mixed-facing triangles
+     — a seam, not a lining sheet — and stay out.) */
+  hik02: [[3, [47], 48], [9, [52], 19], [22, [52], 19]],
+  /* hik00 (measured on the real ISO): the same dress as hik02 in
+     the other colorway — the same geometry with the object
+     ordinals shifted by one and its own texture numbers. The
+     obj-4 skirt sheet pairs tex49 (exterior, authored out
+     262/262) with tex50 (lining, in 256/262) in 262 exact
+     coincident pairs (subsets of 286 triangles each, the same
+     counts as hik02's obj 3), and the mirrored side panels
+     obj 10 / obj 23 pair tex54 (out 54/56) with tex19 (in
+     54/56) in 56 pairs each — the hik02 obj 9 / 22 pattern.
+     The pairs' authored normals already read exterior-out /
+     lining-in, so the conditional re-wind is a no-op or flips
+     only the few aligned lining triangles, and the one-sided
+     materials are what stop the lining covering the exterior.
+     (Obj 15 / 28 share the tex54 / tex19 textures but overlap
+     in only 4 mixed-facing triangles — a seam, as on hik02's
+     obj 14 / 27 — and obj 34 carries a tex72 / tex73 pair the
+     bake never emits; both stay out, as on hik02.) */
+  hik00: [[4, [49], 50], [10, [54], 19], [23, [54], 19]],
+  /* kor10 (measured on the real ISO): the obj-1 jacket lines with
+     tex22 — exterior tex33 (authored outward 235/236) in 236
+     coincident pairs and tex32 (outward 94/94) in 94 pairs. One
+     collar panel swaps the roles between tex21 and tex22
+     (subsets 15/7 one way, 16/8 the other, 17 pairs each way,
+     both unanimous), which the texture-keyed form still handles:
+     cullSkirtBackfaces only collects the texture set {21, 22, 32,
+     33} for one-siding and each subset renders from its own wound
+     side. The pairs' authored normals already read
+     exterior-out / lining-in; in the bake, the conditional
+     re-wind flips only 6 of tex22's 724 triangles (the
+     fold-panel ones aligned with the exterior) and the final
+     GLB reads exterior-out / lining-in with positions /
+     normals / UVs unchanged. (Obj 34 carries small tex22 pairs but
+     the bake never emits it, so no entry is needed for it.) */
+  kor10: [1, [21, 32, 33], 22],
+  /* gok01 / gok02 (measured on the real ISO): the obj-0 jacket
+     lines with tex46 — exterior tex24 (outward 76/76) in 76
+     coincident pairs, tex25 (outward 114/121) in 121 and tex26
+     (outward 88/88) in 88; the two stems share identical geometry
+     (color variants). The pairs' authored normals already read
+     exterior-out / lining-in; in the bake, the conditional
+     re-wind flips only 12 of tex46's 389 triangles and the
+     final GLB reads exterior-out / lining-in with positions /
+     normals / UVs unchanged — the one-sided materials are
+     what stop the lining covering the exterior.
+     gok03 / gok04 were first measured the same way and kept
+     out: no coincident pair — exact or offset — was found in
+     those models. That was a measurement miss, corrected
+     2026-12-08 when the user identified the defect as the
+     skirt: see the gok03 / gok04 entry below. */
+  gok01: [0, [24, 25, 26], 46], gok02: [0, [24, 25, 26], 46],
+  /* gok03 / gok04 (measured on the real ISO, corrected
+     2026-12-08): the skirt is obj 3, a Disc3Skirt cloth
+     object. Its main sheet is a coincident exterior/lining
+     pair the exact-triangle census cannot see: tex40 and
+     tex41 draw the SAME sheet — all 98 unique vertex
+     positions shared, 168 triangles each — tessellated along
+     opposite quad diagonals, so no single triangle coincides
+     exactly (triangle centroids sit ~0.019 apart, one quad
+     diagonal's worth) and the ≤0.005 near-pair census missed
+     it too. The winding is unanimous on both sides: tex40
+     exterior-out 168/168 (geometric and authored), tex41
+     inward 168/168 geometric (authored 154/168 in). With both
+     surfaces double-sided the tex41 lining sheet covers the
+     skirt's exterior (the black / grey rectangles on the
+     coat skirt in the bake). linedSkirtMesh's position-keyed
+     conditional re-wind is a no-op on the pair (the lining
+     already faces against the exterior at every shared
+     position), so only cullSkirtBackfaces' one-sided
+     materials take effect. The two stems share identical
+     geometry (color variants). (Obj 38 carries the same pair
+     but the bake never emits it, so no entry is needed for
+     it — the hik02 obj 33 pattern.) */
+  gok03: [3, [40], 41], gok04: [3, [40], 41],
+  kas01: [6, [57, 58], 59], kas04: [6, [59, 60], 61], kas05: [6, [58, 59], 60],
+  /* kas06-08 and kas11-16 (measured on the real ISO): the exterior /
+     lining texture pairs of the obj-6 skirt sheet. Unlike the entries
+     above, these pairs are already wound correctly in retail — the
+     two surfaces are coincident opposite-wound pairs whose winding
+     agrees with the authored vertex normals (kas06: all 832 obj-6
+     triangles agree) — so linedSkirtMesh's re-wind, which flips only
+     a lining triangle whose normal aligns WITH the exterior's at the
+     same positions, is a verified no-op on them; what takes effect
+     is cullSkirtBackfaces' one-sided materials, which is what keeps
+     the lining from covering the exterior. The kas11-16 hem sheet
+     (same texture on both sides) is not expressible in this format
+     and stays out. */
+  kas06: [6, [35], 36], kas07: [6, [37], 38], kas08: [6, [36], 37],
+  kas11: [6, [29], 30], kas14: [6, [29], 30],
+  kas12: [6, [30], 31], kas13: [6, [30], 31],
+  kas15: [6, [30], 31], kas16: [6, [30], 31],
+  lei00: [2, [19, 20], 48], lei01: [2, [17, 18], 46],
+  lei02: [2, [17, 18], 46], lei03: [2, [17, 18], 46],
+  /* sui01-sui04 (measured on the real ISO): Brad Wong's apron.
+     sui03 / sui04 are obj 2 — two panels (tex38+39 exterior on
+     sui03, tex39+40 on sui04) sharing one lining texture (42 /
+     43); sui01 / sui02 are obj 9 — a single sheet, tex39 exterior
+     / tex40 lining, with identical geometry and texture numbers
+     (the colorway differs only in the texture images). The pairs
+     are coincident opposite-wound pairs (sui03: 48/48 + 76/76
+     paired triangles; sui01 / sui02: 185/185), so what takes
+     effect is cullSkirtBackfaces' one-sided materials;
+     linedSkirtMesh's conditional re-wind leaves sui03 / sui04
+     untouched and flips exactly one near-degenerate lining
+     triangle of sui01 / sui02 (1 of 185, radial dot ~0 in
+     retail; it reads inward after the flip). No absolute
+     orientation pass applies to these stems.
+     sui00 stays out: its two panels swap the exterior/lining
+     roles between tex34 and tex35, which the texture-keyed form
+     cannot express. */
+  sui01: [9, [39], 40], sui02: [9, [39], 40],
+  sui03: [2, [38, 39], 42], sui04: [2, [39, 40], 43]
+};
+/* Ultimate already winds the two surfaces in opposite directions. Only
+   the pelvis draw needs one-sided materials there. */
+var ULTIMATE_LINED_SKIRTS = {
+  lei00: [1, [13, 15], 23], lei01: [1, [13, 15], 23], lei17: [1, [13, 15], 23],
+  lei18: [1, [13, 15], 23], lei19: [1, [13, 15], 23], lei20: [1, [13, 15], 23],
+  lei21: [1, [13, 15], 23], lei37: [1, [13, 15], 23], lei38: [1, [13, 15], 23],
+  lei39: [1, [13, 15], 23], lei04: [1, [11, 13], 16], lei24: [1, [11, 13], 16],
+  kor03: [3, [28], 29],
+  /* kor04 (measured on the real ISO): the jacket is obj 2 and
+     lines with a single texture, so it takes the legacy form —
+     exterior 17・18・19 / lining 20 (236 + 94 + 14 + 17
+     coincident pairs, exterior outward / lining inward with the
+     exceptions mirroring each other across each pair — the
+     fold-back panels documented for ein04 / jan00; whole
+     subsets back it: tex18 outward 182/182, tex17 266/282,
+     tex20 inward 264/282 + 182/182). One panel (subsets 12/13)
+     swaps the roles — tex20 wound outward 37/37, tex19 inward
+     37/37, both unanimous — which the texture-keyed form still
+     handles on this table: cullSkirtBackfaces only collects the
+     texture set for one-siding, each subset renders from its
+     own wound side, and no re-wind runs. Its winding is
+     measured correct in retail, so only the one-sided materials
+     take effect. No absolute orientation pass applies to this
+     stem. (The raw model also carries the pair on obj 34, which
+     the bake never emits, so no entry is needed for it — the
+     same pattern as kor03's obj 34.) */
+  kor04: [2, [17, 18, 19], 20],
+  /* jan00 / jan01 / jan04 / jan07 (measured on the real ISO): the
+     jacket is obj 0. jan04 / jan07 line with a single texture, so
+     they take the legacy form; jan00 / jan01 split the lining over
+     three textures paired 1:1 with the exterior (6↔10, 7↔11,
+     8↔12), which the single-pair form cannot express — hence the
+     pair list, normalized by the same linedSpecs() as the DOA3
+     table. These stems' winding is measured correct in retail
+     (exterior outward / lining inward, agreeing with the authored
+     normals), and DOA2U never runs a re-wind on this table, so
+     only cullSkirtBackfaces' one-sided materials take effect. */
+  jan00: [0, [[6], 10], [[7], 11], [[8], 12]],
+  jan01: [0, [[6], 10], [[7], 11], [[8], 12]],
+  jan04: [0, [6, 7, 8], 11], jan07: [0, [10, 11, 12], 15],
+  /* ein04 / ein05 / ein06 (measured on the real ISO): the jacket
+     is obj 4. ein04 / ein05 line with a single texture, so they
+     take the legacy form; ein06 carries two lining systems on
+     the one object (exterior 21・22・23 / lining 26 and exterior
+     38 / lining 40), which the single-pair form cannot express
+     — hence the pair list. These stems' winding is measured
+     correct in retail (exterior outward / lining inward,
+     agreeing with the authored normals), and DOA2U never runs a
+     re-wind on this table, so only cullSkirtBackfaces' one-sided
+     materials take effect. No absolute orientation pass applies
+     to these stems. */
+  ein04: [4, [23, 25], 26], ein05: [4, [26, 28, 29], 35],
+  ein06: [4, [[21, 22, 23], 26], [[38], 40]],
+  /* aya01 / aya04 (measured on the real ISO): aya01's skirt is
+     obj 1 — the Disc2Skirt cloth object — whose main sheet is a
+     coincident exterior/lining pair, exterior tex24 (white) /
+     lining tex26 (dark purple): 304 exact pairs, the exterior
+     unanimously outward and the lining unanimously inward, so
+     it takes the legacy form. aya04's jacket is obj 0 and
+     carries two pairs on the one object (exterior 22 / lining
+     25: 78 coincident pairs of 138, unanimous; exterior 24 /
+     lining 26: 186 coincident pairs of 226, the split sitting
+     on fold-back panels as with ein04), which the single-pair
+     form cannot express — hence the pair list. These stems'
+     winding is measured correct in retail (exterior outward /
+     lining inward, agreeing with the authored normals), and
+     DOA2U never runs a re-wind on this table, so only
+     cullSkirtBackfaces' one-sided materials take effect. No
+     absolute orientation pass applies to these stems. (aya00's
+     same skirt sheet pairs tex24 with itself, and aya04's
+     obj-1 skirt pairs tex34 with itself; same-texture pairs
+     cannot be separated by texture and stay out, as with
+     jan06.) */
+  aya01: [1, [24], 26],
+  aya04: [0, [[22], 25], [[24], 26]],
+  /* leo02 (measured on the real ISO): the long coat is obj 0 and
+     lines with a single texture, so it takes the legacy form —
+     exterior 9・10・11 / lining 18. Its winding is measured
+     correct in retail (exterior outward / lining inward,
+     agreeing with the authored normals), and DOA2U never runs a
+     re-wind on this table, so only cullSkirtBackfaces' one-sided
+     materials take effect. No absolute orientation pass applies
+     to this stem. */
+  leo02: [0, [9, 10, 11], 18],
+  /* tin06 (measured on the real ISO): the jacket is obj 9 and
+     lines with a single texture, so it takes the legacy form —
+     exterior 31・32・34 / lining 35 (71 + 10 + 30 coincident
+     pairs, the exterior unanimously outward and the lining
+     unanimously inward). The whole subsets agree: tex31 is
+     outward 324/324 with winding matching the authored normals
+     throughout, tex35 inward 437/465 — so the retail winding
+     is measured correct, DOA2U never runs a re-wind on this
+     table, and only cullSkirtBackfaces' one-sided materials
+     take effect. No absolute orientation pass applies to
+     this stem. (The other Tina costumes carry no cross-texture
+     pair: tin00's pairs are tex48+ref9 against itself, tin01's
+     tex36↔tex36 and tin09's tex36↔tex36 / tex37↔tex37 are
+     same-texture pairs, which cannot be separated by texture
+     and stay out, as with jan06.) */
+  tin06: [9, [31, 32, 34], 35],
+  /* hel00 / hel03 / hel08 (measured on the real ISO): the skirt
+     is obj 1 and lines with a single texture on each stem, so all
+     three take the legacy form — hel00 exterior 25 / lining 26
+     (128 coincident pairs, whole subsets unanimous: tex25
+     outward 184/184, tex26 inward 184/184); hel03 exterior
+     26・27 (both +ref0) / lining 28 (87 + 56 coincident pairs,
+     the lining drawn as two subsets behind the two exteriors;
+     whole subsets unanimous: 108/108 and 118/118 outward, tex28
+     inward 118/118 + 108/108 — the exteriors are layered
+     [texture, reflection] materials, which cullSkirtBackfaces
+     now matches by base texture; before that matching they
+     alone stayed double-sided); hel08 exterior 12・13 / lining 18
+     (63 + 43 coincident pairs; whole subsets: tex12 outward
+     116/116, tex13 outward 126/126, tex18 inward 242/242 by
+     geometric normals). These stems' winding is measured correct
+     in retail (exterior outward / lining inward, agreeing with
+     the authored normals), and DOA2U never runs a re-wind on
+     this table, so only cullSkirtBackfaces' one-sided materials
+     take effect. No absolute orientation pass applies to these
+     stems. (The raw models also carry the same pairs on obj 41,
+     which the bake never emits, so no entry is needed for it.
+     The census also finds pairs in hel01 obj 1 and hel06 obj 0;
+     they were not reported and stay unlisted, as with leo00.) */
+  hel00: [1, [25], 26],
+  hel03: [1, [26, 27], 28],
+  hel08: [1, [12, 13], 18]
+};
+/* Normalize a LINED_SKIRTS / ULTIMATE_LINED_SKIRTS entry into a list
+   of specs, one per lined object: {obj, pairs}, each pair being
+   [exterior textures, lining texture]. Legacy entries are a single
+   spec in the single-pair form and normalize unchanged. */
+function linedSpecs(table, stem) {
+  var entry = table[stem];
+  if (!entry) return [];
+  var specs = Array.isArray(entry[0]) ? entry : [entry];
+  return specs.map(function (spec) {
+    var pairs = (spec.length === 3 && typeof spec[2] === "number")
+      ? [[spec[1], spec[2]]] : spec.slice(1);
+    return { obj: spec[0], pairs: pairs };
+  });
+}
+/* lined_skirt_mesh: re-wind the DOA3 lining subset so each of its
+   triangles faces against the exterior surface at the same position.
+   The panel has UV seams and can use different diagonals on its two
+   sides, so the comparison is geometric, on the undeformed mesh. */
+function linedSkirtMesh(mesh, stem, obj) {
+  var matched = null;
+  linedSpecs(LINED_SKIRTS, stem).forEach(function (s) {
+    if (s.obj === obj) matched = s;
+  });
+  if (!matched) return mesh;
+  var positions = mesh.positions;
+  function faceNormal(a, b, c) {
+    var u = [0, 1, 2].map(function (k) { return positions[b][k] - positions[a][k]; });
+    var v = [0, 1, 2].map(function (k) { return positions[c][k] - positions[a][k]; });
+    return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  }
+  var subsets = mesh.subsets;
+  matched.pairs.forEach(function (pair) {
+    var exterior = pair[0], lining = pair[1];
+    var outward = {};
+    subsets.forEach(function (sub) {
+      if (exterior.indexOf(sub[0]) < 0) return;
+      var faces = sub[1];
+      for (var j = 0; j < faces.length; j += 3) {
+        var n = faceNormal(faces[j], faces[j + 1], faces[j + 2]);
+        for (var t = 0; t < 3; t++) {
+          var key = positions[faces[j + t]].join(",");
+          var total = outward[key] || (outward[key] = [0, 0, 0]);
+          for (var axis = 0; axis < 3; axis++) total[axis] += n[axis];
+        }
+      }
+    });
+    subsets = subsets.map(function (sub) {
+      if (sub[0] !== lining) return sub;
+      var faces = sub[1], aligned = [];
+      for (var j = 0; j < faces.length; j += 3) {
+        var a = faces[j], b = faces[j + 1], c = faces[j + 2];
+        var n = faceNormal(a, b, c);
+        var tri = [a, b, c], orientation = 0;
+        for (var t = 0; t < 3; t++) {
+          var o = outward[positions[tri[t]].join(",")] || [0, 0, 0];
+          for (var axis = 0; axis < 3; axis++) orientation += n[axis] * o[axis];
+        }
+        if (orientation > 0) aligned.push(a, c, b); else aligned.push(a, b, c);
+      }
+      return [sub[0], aligned];
+    });
+  });
+  return { positions: mesh.positions, normals: mesh.normals, uvs: mesh.uvs,
+    weights: mesh.weights, subsets: subsets };
+}
+/* cull_skirt_backfaces: for the lined object only, point its exterior
+   and lining primitives at one-sided clones of their materials, so each
+   surface renders only from its own side. Other objects sharing the
+   same texture keep the original double-sided material. Without this,
+   both surfaces are double-sided over the same triangles and the
+   lining's color shows through on the outside (the DOA3 mirror itself
+   is not the cause: positions and normals return to native space via
+   gameMesh, and emitMesh's per-triangle reversal already compensates
+   the mirrored winding — what was missing is purely this per-surface
+   culling the original applies). */
+function cullSkirtBackfaces(doc, stem, mats, ultimate) {
+  var specs = linedSpecs(ultimate ? ULTIMATE_LINED_SKIRTS : LINED_SKIRTS, stem.toLowerCase());
+  if (!specs.length) return;
+  var j = doc.json, clones = {};
+  specs.forEach(function (spec) {
+    var textures = [];
+    spec.pairs.forEach(function (pair) {
+      textures = textures.concat(pair[0], [pair[1]]);
+    });
+    var nodeName = stem + "_obj_" + spec.obj, meshIdx = [];
+    j.nodes.forEach(function (n) { if (n.name === nodeName && n.mesh !== undefined) meshIdx.push(n.mesh); });
+    if (!meshIdx.length) return;
+    /* A listed texture matches every material keyed by that base
+       texture: the plain number key, a layered [texture, reflection]
+       key, or a UvOverlay on that base (readMesh keys a subset by
+       its full material, so a plain-number lookup alone misses the
+       layered form — hel03's skirt exteriors are [26, 0] / [27, 0]
+       and stayed double-sided while their plain lining culled).
+       ReflectionTexture / DiffuseMaterial keys carry no base color
+       texture and never match. The clone is still applied only to
+       this spec's meshes, so other objects sharing a matched
+       material keep the original. */
+    function baseTextureOf(key) {
+      if (typeof key === "number") return key;
+      if (Array.isArray(key)) return key[0];
+      if (key instanceof UvOverlay) return key.base;
+      return null;
+    }
+    textures.forEach(function (texture) {
+      mats.forEach(function (source, key) {
+        if (baseTextureOf(key) !== texture) return;
+        if (!(source in clones)) {
+          clones[source] = j.materials.length;
+          j.materials.push(Object.assign({}, j.materials[source], { doubleSided: false }));
+        }
+      });
+    });
+    meshIdx.forEach(function (mi) {
+      j.meshes[mi].primitives.forEach(function (prim) {
+        if (prim.material in clones) prim.material = clones[prim.material];
+      });
+    });
+  });
+}
+function readObject(model, ordinal, baseColorOnly) {
+  var d = DV(model);
+  if (model.length < 40 || !bytesEq(d, 0, "XPR0") || !bytesEq(d, 20, "MDL\0")) err("Missing DOA3 model header");
+  var th = munpack(model, 4, "II"), total = th[0], header = th[1];
+  var ot = munpack(model, 24, "II"), objects = ot[0], textures = ot[1];
+  if (!(40 + 4 * objects <= header && header <= total && total === model.length) || !(0 <= ordinal && ordinal < objects))
+    err("Invalid model size or object ordinal");
+  var obj = munpack(model, 40 + 4 * ordinal, "I")[0];
+  if (obj + 96 > header || !bytesEq(d, obj, "OBJ\0")) err("Invalid object header");
+  if (munpack(model, obj + 4, "II").some(function (v) { return v !== 0; }) ||
+      munpack(model, obj + 32, "12I").some(function (v) { return v !== 0; })) err("Unsupported vertex layout");
+  var vb = munpack(model, obj + 16, "4I"), vertices = vb[0], vertexData = vb[1], count = vb[2], indexData = vb[3];
+  if (!(0 < vertices && vertices <= 65536 && header <= vertexData && vertexData <= total - 32 * vertices &&
+        obj + 104 <= indexData && indexData <= header - 2 * count)) err("Invalid vertex or index buffer");
+  var positions = [], normals = [], uvs = [], zeroNormals = {};
+  for (var pos = vertexData; pos < vertexData + 32 * vertices; pos += 32) {
+    var v = munpack(model, pos, "8f");
+    if (!v.every(isFinite)) err("Unsupported vertex data");
+    var vi = positions.length;
+    if (v[3] === 0 && v[4] === 0 && v[5] === 0) zeroNormals[vi] = true;
+    else if (Math.abs(Math.hypot(v[3], v[4], v[5]) - 1) > 0.01) err("Unsupported vertex data");
+    positions.push([v[0], v[1], -v[2]]);
+    normals.push([v[3], v[4], -v[5]]);
+    uvs.push([v[6], v[7]]);
+  }
+  var indices = munpack(model, indexData, count + "H");
+  if (!indices.length || Math.max.apply(null, indices) >= vertices) err("Invalid vertex index");
+  var cursor = obj + 96, subsets = [], nextIndex = 0, terminated = false;
+  while (cursor + 8 <= indexData) {
+    var tw = munpack(model, cursor, "II"), tag = tw[0], words = tw[1];
+    if (tag === 0) {
+      if (words !== 0x12345678 || cursor + 8 !== indexData) err("Unexpected end of material records");
+      terminated = true; break;
+    }
+    if (tag !== 0x80000000 || words < 33 || cursor + words * 4 > indexData) err("Unsupported material record");
+    var record = munpack(model, cursor, words + "I");
+    var stages = record[26], texture = record[27];
+    var material = texture;
+    if (stages === 3 && baseColorOnly) {
+      if (record.length < 41 || (record[28] !== 0 && record[28] !== 1) || record[29] !== 3 ||
+          (record[30] !== 0x400 && record[30] !== 0x1000400) || record[31] >= textures ||
+          record[32] !== 1 || record[33] !== 4 ||
+          (record[34] !== 0x400 && record[34] !== 0x1000400) ||
+          record[35] !== 0x888 || record[36] !== 0 || record[37] !== 5 || record[38] !== 1024)
+        err("Unsupported three-stage material");
+      if (record[30] === 0x1000400) {
+        if (record[28] !== 0 || record[34] !== 0x1000400) err("Unsupported reflection texture coordinates");
+        material = new ReflectionTexture(texture);
+      }
+    } else if (stages !== 1) err("Requires a single base color texture");
+    if (stages === 1 && record[27] === 0x888 && record[28] === 0 && record[29] === 5 && record[30] === 0x400) {
+      var rgba = munpack(model, cursor + 0x24, "4f");
+      if (rgba[3] !== 1 || !rgba.slice(0, 3).every(function (x) { return 0 <= x && x <= 1; }))
+        err("Unsupported diffuse-only material");
+      material = new DiffuseMaterial(rgba);
+    } else if (texture >= textures) err("Missing base color texture");
+    var drawHeader = 27 + 4 * stages;
+    var draws = record[drawHeader];
+    var firstDraw = drawHeader + 2;
+    if (!draws || words !== firstDraw + 4 * draws || record[drawHeader + 1] !== 0) err("Invalid draw list");
+    var faces = [];
+    for (var j = firstDraw; j < words; j += 4) {
+      var size = record[j], start = record[j + 1], triangles = record[j + 2], mode = record[j + 3];
+      if ([0, 2, 0x900, 0x901].indexOf(mode) < 0 || !triangles || size !== 32 * (triangles + 2) || start !== nextIndex)
+        err("Unsupported strip or index span");
+      if (j !== firstDraw) {
+        if (mode === 2) {
+          if (start + 1 >= count || indices[start] !== indices[start + 1]) err("Invalid strip parity connector");
+          start += 1;
+        }
+        if (start + 2 >= count || indices[start - 1] !== indices[start] || indices[start + 1] !== indices[start + 2])
+          err("Invalid strip connector");
+        start += 2;
+      }
+      nextIndex = start + triangles + 2;
+      if (nextIndex > count) err("Strip outside index buffer");
+      faces = faces.concat(stripFaces(indices.slice(start, nextIndex), positions, normals));
+    }
+    if (faces.length) subsets.push([material, faces]);
+    cursor += words * 4;
+  }
+  if (!terminated) err("Missing material terminator");
+  if (nextIndex !== count) err("Unconsumed index data");
+  if (!subsets.length) err("No drawable triangles");
+  var zeroList = Object.keys(zeroNormals).map(Number);
+  if (zeroList.length) {
+    var candByPos = {};
+    zeroList.forEach(function (i) { candByPos[positions[i].join(",")] = {}; });
+    positions.forEach(function (point, i) {
+      var k = point.join(",");
+      if ((k in candByPos) && !zeroNormals[i]) candByPos[k][normals[i].join(",")] = normals[i];
+    });
+    var surface = {};
+    subsets.forEach(function (sub) {
+      var faces = sub[1];
+      for (var j = 0; j < faces.length; j += 3) {
+        var tri = [faces[j], faces[j + 1], faces[j + 2]];
+        var affected = tri.filter(function (v) { return zeroNormals[v]; });
+        if (!affected.length) continue;
+        var ab = [0, 1, 2].map(function (ax) { return positions[tri[1]][ax] - positions[tri[0]][ax]; });
+        var ac = [0, 1, 2].map(function (ax) { return positions[tri[2]][ax] - positions[tri[0]][ax]; });
+        affected.forEach(function (vertex) {
+          var dir = surface[vertex] || (surface[vertex] = [0, 0, 0]);
+          for (var axis = 0; axis < 3; axis++) {
+            var j1 = (axis + 1) % 3, j2 = (axis + 2) % 3;
+            dir[axis] += ac[j1] * ab[j2] - ac[j2] * ab[j1];
+          }
+        });
+      }
+    });
+    zeroList.forEach(function (i) {
+      var options = Object.keys(candByPos[positions[i].join(",")]).map(function (k) { return candByPos[positions[i].join(",")][k]; });
+      if (!(i in surface)) err("Unresolved zero normal");
+      if (!options.length) err("Missing coincident normal on visible triangle");
+      if (options.length === 1) { normals[i] = options[0]; return; }
+      var ranked = options.map(function (n) {
+        var dot = 0;
+        for (var ax = 0; ax < 3; ax++) dot += n[ax] * surface[i][ax];
+        return [dot, n];
+      }).sort(function (a, b) { return a[0] - b[0]; });
+      if (ranked[ranked.length - 1][0] <= ranked[ranked.length - 2][0]) err("Ambiguous normal at collapsed triangle");
+      normals[i] = ranked[ranked.length - 1][1];
+    });
+  }
+  return { positions: positions, normals: normals, uvs: uvs, weights: [], subsets: subsets };
+}
+
+/* ================= fighting titles: tools/doa2u_head.py (draw lists) ================= */
+function primaryDraws(cat) {
+  if (cat.length < 32) err("Truncated head companion");
+  var hdr = munpack(cat, 0, "3I"), tag = hdr[0], base = hdr[1], end = hdr[2];
+  if (tag !== 0x20 || !(20 <= base && base <= end - 12) || end > cat.length) err("Invalid CAT main section");
+  var scripts = [], pos = base, terminated = false, d = DV(cat);
+  for (pos = base; pos < end - 7; pos += 8) {
+    var value = u32(d, pos), kind = u32(d, pos + 4);
+    if (kind === 0) { terminated = true; break; }
+    if (kind === 1) scripts.push(base + value);
+  }
+  if (!terminated) err("Unterminated CAT descriptor table");
+  if (scripts.length !== 1 || !(pos + 8 <= scripts[0] && scripts[0] < end)) err("Unsupported primary draw list");
+  var draws = [];
+  pos = scripts[0];
+  while (pos < end) {
+    var op = cat[pos];
+    if (op === 0) return draws;
+    if ((op !== 1 && op !== 2) || pos + 3 > end) err("Unsupported primary draw instruction");
+    draws.push([op, cat[pos + 1], cat[pos + 2]]);
+    pos += 3;
+  }
+  err("Unterminated primary draw list");
+}
+function drawBone(rig, selector) {
+  var slot = selector >= 0x80 ? rig.data[rig.pos(0x64c930 + selector)] : selector;
+  if (slot >= 32) err("Invalid rigid bone selector");
+  return slot;
+}
+function primaryBodyDraws(model, cat, rig, joints) {
+  var jointBones = {};
+  Object.keys(joints).forEach(function (k) { jointBones[joints[k].obj] = joints[k].a; });
+  var out = [];
+  primaryDraws(cat).forEach(function (draw) {
+    var op = draw[0], selector = draw[1], obj = draw[2];
+    if (!(obj in jointBones)) { out.push(draw); return; }
+    var bone;
+    if (op === 1) bone = drawBone(rig, selector);
+    else {
+      var at = rig.pos(0x64c8b0 + 16 * selector);
+      var ops = paletteOperations(rig.data.subarray(at, at + 16), 1);
+      bone = ops[0][0];
+      var pointer = munpack(model, 40 + 4 * obj, "I")[0];
+      var weights = munpack(model, pointer + 4, "I")[0];
+      if (weights || ops[0][1].length) err("Shared CAT object uses a distinct primary palette");
+    }
+    if (bone !== jointBones[obj]) err("Shared CAT object uses a distinct primary bone");
+  });
+  return out;
+}
+function usesSplitWrists(joints) { return ("4,28" in joints) || ("10,29" in joints); }
+
+/* ================= fighting titles: viewer_session.py FightingPose ================= */
+var DOA2U_OUTFITS = {"ayane":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19],"bass":[0,1,2,3,4,5,6,7],"bayman":[0,1,2,3,5,6],"ein":[0,1,2,3,4,5,6],"genfu":[0,1,2,3,4,5,6,7],"hika":[0,1,2,3,4,5,6,7,8,10,11,12,13],"hitomi":[0,1,2,3,4,5,6,7,8,9,10,11,14,15],"janlee":[0,1,2,3,4,5,6,7],"kasumi":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79],"leifan":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46],"leon":[0,1,2,3,4,5,6],"ryu":[0,1,2,3,4,5,6,7,8],"tina":[0,1,2,3,4,5,6,7,8,9,10,12,13,14,15,16],"zack":[0,1,2,3,4,5,6,7]};
+var KASUMI_BODY_COSTUMES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16];
+var DOA3_DEFAULT_OUTFITS = { hitomi: 5 };
+function fighterInfo(fighter, ultimate) {
+  var base = {
+    kasumi: [5, "kas"], ayane: [13, "aya"], ryu: [4, "ryu"], zack: [0, "zac"], janlee: [2, "jan"],
+    genfu: [6, "gen"], bass: [9, "bas"], leifan: [12, "lei"], tina: [1, "tin"],
+    ein: [3, ultimate ? "ein" : "kte"], leon: [8, ultimate ? "leo" : "bay"],
+    hika: [7, ultimate ? "hel" : "hik"], bayman: [24, ultimate ? "bay" : "sam"],
+    hitomi: [ultimate ? 21 : 14, "kor"]
+  };
+  if (!ultimate) { base.hayate = [11, "nin"]; base.brad = [19, "sui"]; base.christie = [20, "gok"]; }
+  return base[fighter] || null;
+}
+function outfitLabel(i) { return i === 0 ? "初期衣装" : "衣装" + (i < 10 ? "0" + i : String(i)); }
+/* viewer_session.disc2_hairstyles / disc3_hairstyles: group the
+   wardrobe rows so each row counts as ONE costume, with the row's
+   entries exposed as that costume's hair styles. A (costume, hair)
+   selection resolves to the style's model id, which is the outfit id
+   the rest of the pipeline already loads. Groups are
+   [base, [[modelId, hairLabel], ...]]: for DOA2U the base is the
+   row's first model id, for DOA3 the row number — in both cases
+   outfitLabel(base) names the costume, as in the original app. */
+function disc2Hairstyles(fighter, variants, available) {
+  if (fighter !== "kasumi" && fighter !== "leifan") return [];
+  var rows = {}, order = [];
+  variants.forEach(function (v) {
+    if (!(v.row in rows)) { rows[v.row] = []; order.push(v.row); }
+    rows[v.row].push(v.costume);
+  });
+  var result = [];
+  order.forEach(function (row) {
+    var models = rows[row], styles = [], seen = {};
+    models.forEach(function (model) {
+      if ((model in seen) || !(model in available)) return;
+      seen[model] = true;
+      var label;
+      if (fighter === "kasumi") {
+        label = ["髪を下ろす", "ポニーテール", "低いひとつ結び", "三つ編み"][Math.floor(model / 20)] || "髪を下ろす";
+        if (model === 18) label = "三つ編み";
+        else if (model === 38) label = "低いひとつ結び";
+      } else if ([5, 6, 10].indexOf(model) >= 0) label = "お団子・髪飾り";
+      else if ([3, 44, 45, 46].indexOf(model) >= 0) label = "お団子";
+      else if ([23, 25, 26, 30].indexOf(model) >= 0 || model < 20) label = "左右の編み込み";
+      else label = "髪を下ろす";
+      styles.push([model, label]);
+    });
+    if (styles.length) result.push([models[0], styles]);
+  });
+  return result;
+}
+function disc3Hairstyles(fighter, variants, available) {
+  /* Only Kasumi's Japan 3.1 columns select hair. Other rows include
+     different garments and colors. */
+  if (fighter !== "kasumi") return [];
+  var labels = ["ポニーテール", "三つ編み", "髪を下ろす"];
+  var rows = {}, order = [];
+  variants.forEach(function (v) {
+    var model = v.costume;
+    if (!(model in available)) return;
+    if (!(v.row in rows)) { rows[v.row] = []; order.push(v.row); }
+    rows[v.row].push([model, labels[v.column]]);
+  });
+  return order.map(function (row) { return [row, rows[row]]; });
+}
+function afsMember(disc, archiveData, idx, name, limit) {
+  var base = archiveData[0], entries = archiveData[1];
+  if (!(0 <= idx && idx < entries.length) || entries[idx].name.toLowerCase() !== name || !entries[idx].size)
+    err("ISOに必要な資産がありません (" + name + ")");
+  var item = entries[idx];
+  return disc.read(base + item.offset, limit === undefined ? item.size : Math.min(limit, item.size));
+}
+/* ================= fighting titles: doa2u_chest.py / doa3_chest.py / doa2u_eyelids.py =================
+   Secondary chest and eyelid shapes, baked into a copy of the model
+   bytes each frame before posedParts reads the meshes — the same
+   arrangement as viewer_session.preview() in the original. Chest model
+   stem tables are from viewer_session.py (DOA2U_CHEST_MODELS /
+   DOA3_CHEST_MODELS). */
+function stemRangeList(prefix, nums) {
+  return nums.map(function (n) { return prefix + (n < 10 ? "0" : "") + n; });
+}
+function intRange(a, b) { var o = []; for (var i = a; i <= b; i++) o.push(i); return o; }
+var DOA2U_CHEST_MODELS = [].concat(
+  stemRangeList("aya", intRange(0, 19)),
+  stemRangeList("hel", intRange(0, 8).concat([10, 11, 12, 13])),
+  stemRangeList("kas", intRange(0, 31).concat(intRange(33, 57), intRange(59, 77), [79])),
+  stemRangeList("kor", intRange(0, 11).concat([14, 15])),
+  stemRangeList("lei", intRange(0, 39).concat([43, 45, 46, 50, 65, 66, 70])),
+  stemRangeList("tin", intRange(0, 10).concat([12, 13, 14, 15, 16])));
+/* kas06/07/08 (かすみ衣装2の髪型バリアント) added 2026-12-06: verified
+   against the original's doa3_chest.py Disc3Chest on the real ISO —
+   of all 88 DOA3 models exactly 46 construct successfully, matching
+   the original's list, and these three were the only ones missing
+   here (43 -> 46). */
+var DOA3_CHEST_MODELS = [].concat(
+  stemRangeList("aya", intRange(0, 4)),
+  stemRangeList("gok", intRange(0, 4)),
+  stemRangeList("hik", intRange(0, 3)),
+  stemRangeList("kas", intRange(0, 8).concat(intRange(11, 16))),
+  ["kor02", "kor04", "kor05", "kor09", "kor10", "kor11"],
+  stemRangeList("lei", intRange(0, 6)),
+  stemRangeList("tin", intRange(0, 3)));
+
+function disc2ChestWeights(coefficients, torsos) {
+  var stiffness = coefficients[0], damping = coefficients[1], inertia = coefficients[2], gravity = coefficients[3];
+  var anchor = [0, f32(0.2), f32(0.3)];
+  var halfGravity = f32(gravity * 0.5);
+  var displacement = 0, velocity = 0, position = 0, previousPoint = null;
+  var out = [];
+  torsos.forEach(function (matrix, tick) {
+    var point = [0, 1, 2].map(function (i) { return transformedAxis(anchor, [matrix[i], matrix[i + 4], matrix[i + 8]], matrix[12 + i]); });
+    var tilt = f32(matrix[13] - f32(matrix[13] + matrix[5]));
+    var rest = f32(f32(halfGravity * tilt) + halfGravity);
+    if (tick <= 2) {
+      position = rest;
+    } else {
+      var y = [matrix[4], matrix[5], matrix[6]];
+      var offset = f32(f32(f32(-matrix[13] * y[1]) + f32(-matrix[12] * y[0])) + f32(-matrix[14] * y[2]));
+      var current = f32(anchor[1] - transformedAxis(previousPoint, y, offset));
+      var acceleration = f32(current - displacement);
+      displacement = current;
+      var restoring = f32(stiffness * f32(position - rest));
+      velocity = f32(f32(f32(damping * velocity) - restoring) - f32(inertia * acceleration));
+      position = f32(position + velocity);
+      if (Math.abs(position) > 1) {
+        position = position > 0 ? 1 : -1;
+        if (position * velocity > 0) velocity = 0;
+      }
+    }
+    previousPoint = point;
+    out.push(position);
+  });
+  return out;
+}
+function Disc2Chest(model, cat, rig, offsets) {
+  this.coefficients = munpack(rig.data, rig.pos(0x64c894), "4f");
+  this.offsets = offsets;
+  var base = u32(DV(cat), 12), end = u32(DV(cat), 16);
+  var apv = cat.subarray(base, end), ad = DV(apv);
+  if (!(apv[0] === 0x61 && apv[1] === 0x70 && apv[2] === 0x76 && apv[3] === 0)) err("Unexpected Disc 2 chest APV directory");
+  var dirCount = u32(ad, 4);
+  if (!(5 <= dirCount && dirCount <= 7)) err("Unexpected Disc 2 chest APV directory");
+  var record = u32(ad, 8 + 4 * 4);
+  var hdr = munpack(apv, record, "7I");
+  var count = hdr[0], vertices = hdr[2], normals = hdr[3], table = hdr[4], destinations = hdr[5];
+  this.obj = hdr[1];
+  for (var di = 5; di < dirCount; di++) if (u32(ad, 8 + 4 * di)) err("Unexpected secondary chest set");
+  if (count !== 3 || this.obj > 255 || vertices === 0 || normals !== 0) err("Unsupported Disc 2 chest shape");
+  var md = DV(model), objPtr = u32(md, 40 + 4 * this.obj);
+  var total = u32(md, objPtr + 32);
+  this.start = u32(md, objPtr + 36);
+  if (!(u32(md, objPtr + 4) === 0 && u32(md, objPtr + 8) === 4)) err("Unsupported Disc 2 chest stream");
+  var formWords = munpack(apv, table, "6I");
+  var forms = [formWords[0], formWords[2], formWords[4]];
+  this.shapes = {};
+  for (var i = 0; i < vertices; i++) {
+    var offset = u32(ad, destinations + 4 * i);
+    var vertex = Math.floor(offset / 32);
+    if (offset % 32 || vertex >= total || (vertex in this.shapes)) err("Invalid APV position offset");
+    this.shapes[vertex] = forms.map(function (form) { return munpack(apv, form + 12 * i, "3f"); });
+  }
+  this.clip = null; this.history = null;
+}
+Disc2Chest.position = function (forms, weight) {
+  var amount = Math.abs(weight), remaining = f32(1 - amount), side = weight >= 0 ? 1 : 2;
+  return forms[0].map(function (a, k) { var b = forms[side][k]; return f32(f32(b * amount) + f32(a * remaining)); });
+};
+Disc2Chest.prototype.weight = function (clip, tick) {
+  if (!(0 <= tick && tick < clip.count)) err("Frame outside motion");
+  if (this.clip !== clip) {
+    this.clip = clip;
+    var torsos = [], offsets = this.offsets;
+    for (var i = 0; i < clip.count; i++) torsos.push(fightTorso(clip.sample(i), offsets)[1]);
+    this.history = disc2ChestWeights(this.coefficients, torsos);
+  }
+  return this.history[tick];
+};
+Disc2Chest.prototype.bake = function (model, weight) {
+  var out = new Uint8Array(model), od = DV(out), self = this;
+  Object.keys(this.shapes).forEach(function (key) {
+    var vertex = Number(key), p = Disc2Chest.position(self.shapes[vertex], weight), o = self.start + 32 * vertex;
+    for (var k = 0; k < 3; k++) od.setFloat32(o + 4 * k, p[k], true);
+  });
+  return out;
+};
+
+function disc3ChestWeights(coefficients, torsos) {
+  var stiffness = coefficients[0], damping = coefficients[1], inertia = coefficients[2], gravity = coefficients[3];
+  var anchor = [0, f32(0.2), f32(0.3)];
+  var displacement = 0, velocity = 0, position = 0, previousPoint = null;
+  function project(point, axis, offset) {
+    return f32(point[0] * axis[0] + point[1] * axis[1] + point[2] * axis[2] + offset);
+  }
+  var out = [];
+  torsos.forEach(function (matrix, tick) {
+    var point = [0, 1, 2].map(function (i) { return project(anchor, [matrix[i], matrix[i + 4], matrix[i + 8]], matrix[12 + i]); });
+    var tilt = f32(matrix[13] - f32(matrix[13] + matrix[5]));
+    var rest = gravity * 0.5 * (1 + tilt);
+    var acceleration = 0;
+    if (tick < 2) {
+      position = f32(rest);
+    } else {
+      var axis = [matrix[4], matrix[5], matrix[6]];
+      var offset = f32(-(axis[0] * matrix[12] + axis[1] * matrix[13] + axis[2] * matrix[14]));
+      var current = f32(anchor[1] - project(previousPoint, axis, offset));
+      acceleration = 0.5 * f32(current - displacement);
+      displacement = current;
+    }
+    var advance = velocity * damping - (position - rest) * stiffness - acceleration * inertia;
+    velocity = f32(advance);
+    position = f32(position + advance);
+    if (Math.abs(position) > 1) {
+      position = position > 0 ? 1 : -1;
+      if (velocity * position > 0) velocity = 0;
+    }
+    previousPoint = point;
+    out.push(position);
+  });
+  return out;
+}
+function Disc3Chest(model, cat, rig, offsets) {
+  this.offsets = [offsets[0], offsets[1]];
+  var base = u32(DV(cat), 12), end = u32(DV(cat), 16);
+  var data = cat.subarray(base, end), dd = DV(data);
+  if (![0x4c, 0x4e, 0x4b, 0, 0x30, 0x31, 0x30, 0x30].every(function (b, i) { return data[i] === b; })) err("Missing costume LNK tables");
+  if (u32(dd, 8) < 2) err("Missing costume LNK tables");
+  function word(pos) { return u32(dd, pos); }
+  var table = word(16), parameters = word(20);
+  var record = table + word(table + 16);
+  if (word(table) < 4 || word(record) !== 2) err("Missing signed LNK chest shapes");
+  this.coefficients = munpack(data, parameters + word(parameters + 20), "4f");
+  this.scale = f32r(DV(rig.data), rig.pos(0x25160c));
+  var main = u32(DV(cat), 4);
+  var kind = u32(DV(cat), main + 4), relative = u32(DV(cat), main + 8);
+  if (kind !== 1 || cat[main + relative] !== 0xfe) err("Missing primary chest object");
+  this.obj = cat[main + relative + 1];
+  var md = DV(model), objPtr = u32(md, 40 + 4 * this.obj);
+  var total = u32(md, objPtr + 16);
+  this.start = u32(md, objPtr + 20);
+  var g = munpack(data, record + 4, "4I");
+  var groups = g[0], neutral = g[1], positive = g[2], negative = g[3];
+  var stride = positive - neutral;
+  if (stride <= 0 || stride % 6 || negative - positive !== stride || record + negative + stride > data.length) err("Invalid LNK chest position spans");
+  var cursor = record + groups, scale = this.scale;
+  this.shapes = {}; this.groups = [];
+  for (var i = 0; i < stride / 6; i++) {
+    var count = u16(dd, cursor);
+    if (!count || cursor + 2 * (1 + count) > record + neutral) err("Invalid LNK chest vertex group");
+    var verts = [];
+    for (var j = 0; j < count; j++) verts.push(u16(dd, cursor + 2 + 2 * j));
+    cursor += 2 * (1 + count);
+    var raw = [neutral, positive, negative].map(function (at) {
+      return [i16(dd, record + at + 6 * i), i16(dd, record + at + 6 * i + 2), i16(dd, record + at + 6 * i + 4)];
+    });
+    var forms = [raw[0].map(function (n) { return n * scale; }),
+      raw[0].map(function (n, k) { return (n + raw[1][k]) * scale; }),
+      raw[0].map(function (n, k) { return (n + raw[2][k]) * scale; })];
+    for (var vi = 0; vi < verts.length; vi++) {
+      var v = verts[vi];
+      if (v >= total || (v in this.shapes)) err("Invalid LNK chest vertex index");
+      this.shapes[v] = forms;
+    }
+    this.groups.push([verts, raw]);
+  }
+  if (cursor + 4 !== record + neutral || word(cursor) !== 0) err("Invalid LNK chest group terminator");
+  this.clip = null; this.history = null;
+}
+Disc3Chest.prototype.weight = function (clip, tick) {
+  if (!(0 <= tick && tick < clip.count)) err("Frame outside motion");
+  if (this.clip !== clip) {
+    this.clip = clip;
+    var torsos = [], offsets = this.offsets;
+    for (var i = 0; i < clip.count; i++) {
+      var pose = clip.sample(i);
+      var pelvis = matJoint(identity(), pose.slice(0, 3), pose.slice(3, 6));
+      torsos.push(matJoint(pelvis, offsets[0], pose.slice(6, 9)));
+    }
+    this.history = disc3ChestWeights(this.coefficients, torsos);
+  }
+  return this.history[tick];
+};
+Disc3Chest.prototype.bake = function (model, weight) {
+  var side = weight >= 0 ? 1 : 2, amount = Math.abs(weight);
+  var out = new Uint8Array(model), od = DV(out), self = this;
+  this.groups.forEach(function (gr) {
+    var verts = gr[0], raw = gr[1];
+    var point = [0, 1, 2].map(function (k) { return (raw[0][k] + amount * raw[side][k]) * self.scale; });
+    verts.forEach(function (v) {
+      var o = self.start + 32 * v;
+      for (var k = 0; k < 3; k++) od.setFloat32(o + 4 * k, point[k], true);
+    });
+  });
+  return out;
+};
+Disc3Chest.prototype.surfacePositions = function (vertices, weight) {
+  var result = {}, self = this;
+  vertices.forEach(function (vertex) {
+    if (!(vertex in self.shapes)) return;
+    var forms = self.shapes[vertex], side = weight >= 0 ? forms[1] : forms[2], amount = Math.abs(weight);
+    result[vertex] = forms[0].map(function (a, k) { return f32(a + amount * (side[k] - a)); });
+  });
+  return result;
+};
+
+function Disc2Eyelids(model, cat) {
+  var cd = DV(cat);
+  var mainStart = u32(cd, 4), mainEnd = u32(cd, 8), start = u32(cd, 12), end = u32(cd, 16);
+  var main = cat.subarray(mainStart, mainEnd), apv = cat.subarray(start, end);
+  var md2 = DV(main), rel = 0, found = false;
+  /* The face-mapping entry is the one whose target carries the
+     "apa\0" tag. The original scan stopped at the first entry of
+     kind 0/5, which is the apa entry on most costumes — but not
+     Ryu's: his table holds a kind-5 entry pointing at untagged
+     data ahead of the apa entry (kind 7 there), so the scan
+     stopped early and his eyelids never bound. Scan the whole
+     table for the tag instead; on every costume measured on the
+     real ISO the tagged entry is unique, and for the costumes
+     the old scan already served it is the same entry. */
+  for (var at = 4; at < main.length - 7; at += 8) {
+    var relAt = u32(md2, at + 4);
+    if (relAt + 4 <= main.length && main[relAt] === 0x61 && main[relAt + 1] === 0x70 &&
+        main[relAt + 2] === 0x61 && main[relAt + 3] === 0) { rel = relAt; found = true; break; }
+    if (u32(md2, at) === 0) break;
+  }
+  if (!found || !(apv[0] === 0x61 && apv[1] === 0x70 && apv[2] === 0x76 && apv[3] === 0)) err("Missing Disc 2 face data");
+  var descriptor = u32(md2, rel + 12);
+  var pairs = u32(md2, descriptor), moffset = u32(md2, descriptor + 4);
+  var mapping = {};
+  for (var pi = 0; pi < pairs; pi++) mapping[md2.getInt8(moffset + 2 * pi)] = md2.getInt8(moffset + 2 * pi + 1);
+  var ad = DV(apv), record = u32(ad, 16);
+  var hdr = munpack(apv, record, "7I");
+  var count = hdr[0], vertices = hdr[2], normals = hdr[3], table = hdr[4], dest = hdr[5];
+  this.obj = hdr[1];
+  var formsIdx = [0, 1].map(function (i) { return (i in mapping) ? mapping[i] : -1; });
+  if (!vertices || normals || formsIdx.some(function (f) { return !(0 <= f && f < count); })) err("Unexpected Disc 2 eyelid binding");
+  var md = DV(model), objPtr = u32(md, 40 + 4 * this.obj);
+  if (!(u32(md, objPtr + 4) === 0 && u32(md, objPtr + 8) === 4)) err("Unsupported Disc 2 eyelid stream");
+  var total = u32(md, objPtr + 32);
+  this.start = u32(md, objPtr + 36);
+  var sources = formsIdx.map(function (form) { return u32(ad, table + 8 * form); });
+  this.shapes = {};
+  for (var i = 0; i < vertices; i++) {
+    var offset = u32(ad, dest + 4 * i);
+    var vertex = Math.floor(offset / 32);
+    if (offset % 32 || vertex >= total || (vertex in this.shapes)) err("Invalid Disc 2 eyelid vertex");
+    this.shapes[vertex] = sources.map(function (b) { return munpack(apv, b + 12 * i, "3f"); });
+  }
+}
+Disc2Eyelids.prototype.bake = function (model, weight) {
+  var remaining = f32(1 - weight);
+  var out = new Uint8Array(model), od = DV(out), self = this;
+  Object.keys(this.shapes).forEach(function (key) {
+    var vertex = Number(key), forms = self.shapes[vertex], o = self.start + 32 * vertex;
+    for (var k = 0; k < 3; k++) od.setFloat32(o + 4 * k, f32(f32(forms[0][k] * remaining) + f32(forms[1][k] * weight)), true);
+  });
+  return out;
+};
+
+/* DOA3 eyelids: the LNK section carries a shape record of the same
+   family as Disc3Chest's — a group table whose vertices share one
+   (neutral, delta...) i16 position set per group, scaled by the
+   same rig constant — at directory-table index 1. Its header's
+   first word counts the delta columns (1..3 on the real ISO);
+   column 1 is the blink delta: for kas00 the repo's retail-writer
+   replay (tools/check_fighting_eyelids.py) proves the game writes
+   (neutral + weight * column 1) * scale into the head object's
+   vertex stream, and on every other character measured, column 1
+   is likewise the downward lid travel in the eye band while the
+   later columns carry other expressions. The target object is the
+   second byte of the CAT main section's 0xfe registry block (the
+   chest's Disc3Chest reads the first byte the same way); the
+   constructor verifies it by requiring every shape vertex's
+   neutral position to reproduce that object's authored position,
+   so a costume whose registry disagrees simply gets no eyelids
+   instead of a blink applied to the wrong object. Costumes with
+   no record at index 1 (Zack's four, measured) fail construction
+   the same way. The write itself mirrors Disc3Chest.bake: raw
+   model space, before posedParts reads the meshes. */
+function Disc3Eyelids(model, cat, rig) {
+  var cd = DV(cat);
+  var base = u32(cd, 12), end = u32(cd, 16);
+  var data = cat.subarray(base, end), dd = DV(data);
+  if (![0x4c, 0x4e, 0x4b, 0, 0x30, 0x31, 0x30, 0x30].every(function (b, i) { return data[i] === b; })) err("Missing Disc 3 LNK tables");
+  var table = u32(dd, 16);
+  var recOff = u32(dd, table + 4);
+  if (!recOff || recOff === 0xffffffff) err("Missing Disc 3 eyelid record");
+  var record = table + recOff;
+  var first = u32(dd, record);
+  if (!(1 <= first && first <= 3)) err("Unsupported Disc 3 eyelid record");
+  var hdr = munpack(data, record, (3 + first) + "I");
+  var groups = hdr[1], cols = hdr.slice(2);
+  for (var ci = 1; ci < cols.length; ci++)
+    if (cols[ci] - cols[ci - 1] <= 0 || (cols[ci] - cols[ci - 1]) % 6) err("Invalid Disc 3 eyelid column spans");
+  this.scale = f32r(DV(rig.data), rig.pos(0x25160c));
+  var main = u32(cd, 4);
+  var kind = u32(cd, main + 4), relative = u32(cd, main + 8);
+  if (kind !== 1 || cat[main + relative] !== 0xfe) err("Missing Disc 3 eyelid registry");
+  this.obj = cat[main + relative + 2];
+  var md = DV(model), objPtr = u32(md, 40 + 4 * this.obj);
+  var total = u32(md, objPtr + 16);
+  this.start = u32(md, objPtr + 20);
+  var scale = this.scale, count = (cols[1] - cols[0]) / 6;
+  var cursor = record + groups;
+  this.shapes = {};
+  for (var i = 0; i < count; i++) {
+    var copies = u16(dd, cursor);
+    if (!copies || cursor + 2 * (1 + copies) > record + cols[0]) err("Invalid Disc 3 eyelid vertex group");
+    var rawN = [i16(dd, record + cols[0] + 6 * i), i16(dd, record + cols[0] + 6 * i + 2), i16(dd, record + cols[0] + 6 * i + 4)];
+    var rawD = [i16(dd, record + cols[1] + 6 * i), i16(dd, record + cols[1] + 6 * i + 2), i16(dd, record + cols[1] + 6 * i + 4)];
+    var neutral = rawN.map(function (n) { return n * scale; });
+    var delta = rawD.map(function (n) { return n * scale; });
+    for (var j = 0; j < copies; j++) {
+      var v = u16(dd, cursor + 2 + 2 * j);
+      if (v >= total || (v in this.shapes)) err("Invalid Disc 3 eyelid vertex index");
+      /* The registry byte names the object; prove it: the shape's
+         neutral position must be the object's authored position
+         (i16 quantization leaves at most ~1.6e-5 of slack). */
+      var o = this.start + 32 * v;
+      for (var k = 0; k < 3; k++)
+        if (Math.abs(md.getFloat32(o + 4 * k, true) - neutral[k]) > 1e-4) err("Disc 3 eyelid registry mismatch");
+      this.shapes[v] = [neutral, delta];
+    }
+    cursor += 2 * (1 + copies);
+  }
+  if (cursor + 4 !== record + cols[0] || u32(dd, cursor) !== 0) err("Invalid Disc 3 eyelid group terminator");
+}
+Disc3Eyelids.prototype.bake = function (model, weight) {
+  var out = new Uint8Array(model), od = DV(out), self = this;
+  Object.keys(this.shapes).forEach(function (key) {
+    var vertex = Number(key), forms = self.shapes[vertex], o = self.start + 32 * vertex;
+    for (var k = 0; k < 3; k++) od.setFloat32(o + 4 * k, f32(forms[0][k] + weight * forms[1][k]), true);
+  });
+  return out;
+};
+/* DOA3 blink timing (added 2026-12-07): DOA3's own idle-blink
+   trigger was not identified in the executable, so — per the
+   user's instruction — the timing reuses the other titles': the
+   wait between blinks is app.js's shared BlinkTimeline random
+   (60..600 ticks), and the command sequences below reproduce the
+   three scripts eyeScripts decodes from the DOA2U executable
+   (a fast single blink: 7 open ticks, close over 7, open over 7;
+   the same doubled; and a slow blink: close over 16, a 17-tick
+   hold, open over 21). This is a reuse of DOA2U's sequences, NOT
+   a reading of DOA3's own — the shapes and the write above are
+   DOA3's measured data, the cadence is borrowed. */
+function doa3BlinkScripts() {
+  function ramp(steps, from, to) {
+    var out = [];
+    for (var i = 1; i <= steps; i++) out.push(f32(from + (to - from) * (i / steps)));
+    return out;
+  }
+  var fast = [0, 0, 0, 0, 0, 0, 0].concat(ramp(7, 0, 1), ramp(7, 1, 0).slice(0, 6), [0]);
+  var slow = [0, 0, 0, 0, 0, 0, 0].concat(ramp(16, 0, 1),
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], ramp(21, 1, 0));
+  return [
+    { weights: fast, activeTicks: 19 },
+    { weights: fast.concat([0, 0, 0, 0, 0, 0, 0], fast.slice(7)), activeTicks: 38 },
+    { weights: slow, activeTicks: 59 }
+  ];
+}
+
+/* Attach chest/eyelid/blink secondary data to a fighting session.
+   A costume whose secondary data the pipeline cannot parse keeps the
+   character itself: the failing subsystem is disabled, never the load. */
+/* Report a Disc3Chest construction failure to the server-side error
+   log (the same store the viewer's エラーログ dialog reads back)
+   instead of swallowing it silently: the costume keeps playing with
+   chest = null, but the failure is no longer invisible. Fire-and-
+   forget, mirroring app.js's logError; logging must never break
+   loading, and stems outside DOA3_CHEST_MODELS never reach here. */
+function logDisc3ChestFailure(session, fighter, e) {
+  try {
+    var bridge = window.__DOAX_SERVER_LOG__;
+    if (!bridge) return;
+    var sent = bridge.append({
+      time: new Date().toISOString(),
+      title: "DOA3",
+      char: fighter || "",
+      stage: "胸部二次変形の構築",
+      message: "Disc3Chest の構築に失敗しました (stem: " + session.stem + "): " + (e && e.message ? e.message : String(e)),
+      stack: e && e.stack ? String(e.stack) : ""
+    });
+    if (sent && sent.catch) sent.catch(function () { /* ignore */ });
+  } catch (ignore) { /* logging must never break the app */ }
+}
+
+function attachFightingSecondary(session, rig, select, fighter) {
+  session.chest = null; session.eyelids = null; session.blinks = null;
+  try {
+    if (session.ultimate && DOA2U_CHEST_MODELS.indexOf(session.stem) >= 0)
+      session.chest = new Disc2Chest(session.model, session.cat, rig, session.prepared[0]);
+  } catch (e) { session.chest = null; }
+  if (!session.ultimate && DOA3_CHEST_MODELS.indexOf(session.stem) >= 0) {
+    try {
+      session.chest = new Disc3Chest(session.model, session.cat, rig, session.offsets);
+    } catch (e) {
+      session.chest = null;
+      logDisc3ChestFailure(session, fighter, e);
+    }
+  }
+  if (session.ultimate) {
+    /* Eyelids for every Disc 2 fighter, not just kasumi (extended
+       2026-12-07): the shapes live in each costume's own CAT/APV
+       and the idle scripts in the shared executable, so the same
+       attach serves all — a costume whose data carries no eyelid
+       binding fails construction and simply stays blink-less.
+       Measured on the real ISO across all 261 outfits: every
+       outfit binds except Ryu's nine (fixed by the tag scan in
+       Disc2Eyelids) and Zack's eight, whose APV eyelid record is
+       genuinely empty (0 vertices, a one-entry face mapping) —
+       no shapes exist in his data to bind. */
+    try {
+      session.eyelids = new Disc2Eyelids(session.model, session.cat);
+      session.blinks = eyeScripts(rig, true);
+    } catch (e) { session.eyelids = null; session.blinks = null; }
+  }
+  if (!session.ultimate) {
+    /* DOA3 eyelids (added 2026-12-07): shapes and write are the
+       title's own measured LNK data (Disc3Eyelids); the cadence
+       is borrowed from DOA2U — see doa3BlinkScripts. Measured on
+       the real ISO across all 88 outfits: 84 bind; Zack's four
+       carry no eyelid record and stay blink-less. */
+    try {
+      session.eyelids = new Disc3Eyelids(session.model, session.cat, rig);
+      session.blinks = doa3BlinkScripts();
+    } catch (e) { session.eyelids = null; session.blinks = null; }
+  }
+  initFightingSecondary(session, fighter);
+  /* DOA3 wrist matrices (fighting_playback.FightingSkin.split_wrists):
+     the wrist pose matrices are also required when the hair alone needs
+     them — a strand whose contact volumes sit on the wrist bones (19/20)
+     raises the hair's world count past 17 even on costumes with no
+     wrist rigid draw or joint. Without this, the displayed frame's
+     worlds stop at 17 bones, the hair step reads contact-bone matrices
+     that were never built, and the frame bake fails outright, so the
+     hair's body contacts never run for that costume at all. */
+  if (!session.ultimate && session.hair && session.hair.worldCount > 17)
+    session.wrists = true;
+}
+
+function FightingSession() {
+  this.seams = null;   /* DOA3 joint seam sources, keyed "a,b" (jointRecords) */
+  this.blinks = null;
+  this.chest = null;
+  this.eyelids = null;
+  this.catalog = {};
+  this.hair = null;
+  this.cloths = {};
+  this.clothAnchors = null;
+  this.skirt = null;
+  this.bodyStrands = [];
+  this.hasHair = false;
+  this._frameSim = null;
+  this._frameSimSlot = null;
+  this._frameSimTick = -1;
+  this._simSlot = null;
+  this._simTick = -1;
+}
+/* posedParts(slot, tick, onlyObj): with onlyObj set, only that
+   object's parts are posed and returned — the posing of every other
+   draw is skipped (mesh reads and the seam sources still run, so
+   the result for the kept object is identical). */
+FightingSession.prototype.posedParts = function (slot, tick, onlyObj) {
+  var clip = this.clips.getClip(slot);
+  if (!Number.isInteger(tick) || !(0 <= tick && tick < clip.count)) err("Frame outside motion");
+  var pose = clip.sample(tick);
+  var model = this.model, cat = this.cat, rig = this.rig, parts = [], self = this;
+  /* Secondary-simulation results for this frame (set by bakeFrame):
+     hair vertex overrides and normals, DOA3 cloth surfaces and skirt
+     points — all in the target mesh's local (game) space, applied
+     before the rigid/palette posing below, as in the original's
+     posed_body_glb / body_glb override arguments. */
+  var sim = this._frameSim;
+  /* The secondary simulation works in the model's native space, while
+     DOA3's readObject meshes are Z-mirrored (gameMesh mirrors them back
+     before posing). The originals therefore reflect every simulated
+     value as it is written into a DOA3 mesh: sample_hair_pose returns
+     hair positions and normals reflected, and body_glb applies
+     mirror(...) to cloth surfaces and skirt points. Writing the native
+     values raw lands them Z-flipped after gameMesh, so the hair and
+     cloth face the wrong way (front/back swapped). DOA2U meshes are
+     unmirrored end to end, so its values are written as-is. */
+  var reflect = self.ultimate
+    ? function (v) { return v.slice(); }
+    : function (v) { return [v[0], v[1], -v[2]]; };
+  function applyLocal(mesh, obj) {
+    if (!sim) return;
+    var hp = sim.hairPoints && sim.hairPoints[obj];
+    if (hp) Object.keys(hp).forEach(function (v) { if (mesh.positions[v]) mesh.positions[v] = reflect(hp[v]); });
+    var hn = sim.hairNormals && sim.hairNormals[obj];
+    if (hn) Object.keys(hn).forEach(function (v) { if (mesh.normals[v]) mesh.normals[v] = reflect(hn[v]); });
+    var cs = sim.clothSurfaces && sim.clothSurfaces[obj];
+    if (cs) {
+      Object.keys(cs[0]).forEach(function (v) { if (mesh.positions[v]) mesh.positions[v] = reflect(cs[0][v]); });
+      Object.keys(cs[1]).forEach(function (v) { if (mesh.normals[v]) mesh.normals[v] = reflect(cs[1][v]); });
+    }
+    if (sim.skirtPoints && self.skirt && Number(obj) === self.skirt.obj) {
+      Object.keys(self.skirt.copies).forEach(function (v) {
+        var pt = sim.skirtPoints[self.skirt.copies[v]];
+        if (pt && mesh.positions[v]) mesh.positions[v] = reflect(pt);
+      });
+    }
+  }
+  function rigid(obj, mesh, matrix) {
+    if (onlyObj != null && Number(obj) !== Number(onlyObj)) return;
+    parts.push({ obj: obj, mesh: mesh,
+      positions: mesh.positions.map(function (v) { return applyMatrices([matrix], [1], v, true); }),
+      normals: mesh.normals.map(function (v) { return applyMatrices([matrix], [1], v, false); }),
+      uvs: mesh.uvs });
+  }
+  if (this.ultimate) {
+    var worlds = fightPoseMatrices(this.prepared, pose, this.splitWrists);
+    var offsets = this.prepared[0];
+    primaryBodyDraws(model, cat, rig, this.joints).forEach(function (draw) {
+      var op = draw[0], selector = draw[1], obj = draw[2];
+      var mesh = readMesh(model, obj, true);
+      applyLocal(mesh, obj);
+      if (onlyObj != null && obj !== onlyObj) return;
+      if (op === 1) { rigid(obj, mesh, worlds[drawBone(rig, selector)]); return; }
+      var at = rig.pos(0x64c8b0 + 16 * selector);
+      var ops = paletteOperations(rig.data.subarray(at, at + 16));
+      var matrices = paletteMatrices(ops, offsets, worlds);
+      if (!mesh.weights.length || mesh.weights.some(function (row) { return row.slice(ops.length).some(function (w) { return !!w; }); }))
+        err("Incomplete DOA2U vertex palette");
+      parts.push({ obj: obj, mesh: mesh,
+        positions: mesh.positions.map(function (v, i) { return applyMatrices(matrices, mesh.weights[i], v, true); }),
+        normals: mesh.normals.map(function (v, i) { return applyMatrices(matrices, mesh.weights[i], v, false); }),
+        uvs: mesh.uvs });
+    });
+    accessoryRecords(cat, true).forEach(function (rec) {
+      var obj = rec[0], bone = rec[1][0], offset = rec[1][1];
+      if (onlyObj != null && obj !== onlyObj) return;
+      var mesh = readMesh(model, obj, true);
+      applyLocal(mesh, obj);
+      var matrix = worlds[bone].slice();
+      var t = jxyz(matrix, offset, true);
+      matrix[12] = t[0]; matrix[13] = t[1]; matrix[14] = t[2];
+      rigid(obj, mesh, matrix);
+    });
+    Object.keys(this.joints).forEach(function (k) {
+      var rec = self.joints[k];
+      if (onlyObj != null && rec.obj !== onlyObj) return;
+      var mesh = readMesh(model, rec.obj, true);
+      applyLocal(mesh, rec.obj);
+      var relative = matMultiply(worlds[rec.b], inverseAffine(worlds[rec.a]));
+      var bent = bendJoint(mesh, rec.frame, rec.targets, relative, true);
+      rigid(rec.obj, bent, worlds[rec.a]);
+    });
+    /* Hair direct parts: rigid strand-layer draws (fighting_hair's
+       direct_parts). The matrix is the strand's rigid matrix when the
+       simulation produced one, else the parent bone's world matrix
+       translated to the strand root recorded for the object. */
+    if (sim && this.hair) {
+      this.hair.directParts.forEach(function (part, i) {
+        var parent = part[0], obj = part[1];
+        var matrix = (sim.rigidMats && sim.rigidMats[i]) || null;
+        if (!matrix) {
+          matrix = worlds[parent].slice();
+          var root = self.hair.drawOffsets[obj];
+          if (root) {
+            var t = jxyz(matrix, root, true);
+            matrix[12] = t[0]; matrix[13] = t[1]; matrix[14] = t[2];
+          }
+        }
+        rigid(obj, readMesh(model, obj, true), matrix);
+      });
+    }
+    /* Separate cloth panels are drawn as rigid layers over the
+       cloth-baked model bytes (doa2u_head's strand_layers). */
+    ((Disc2Skirt.separatePanels && Disc2Skirt.separatePanels[this.stem]) || []).forEach(function (entry) {
+      rigid(entry[2], readMesh(model, entry[2], true), worlds[entry[1]]);
+    });
+  } else {
+    var worlds3 = doa3PoseMatrices(rig, this.offsets, pose, this.wrists);
+    function unmirror(v) { return [v[0], v[1], -v[2]]; }
+    function gameMesh(mesh) {
+      return { positions: mesh.positions.map(unmirror), normals: mesh.normals.map(unmirror),
+        uvs: mesh.uvs, weights: [], subsets: mesh.subsets };
+    }
+    function meshOf(obj) {
+      var m = readObject(model, obj, true);
+      m = linedSkirtMesh(m, (self.stem || "").toLowerCase(), obj);
+      applyLocal(m, obj);
+      return gameMesh(m);
+    }
+    this.rigidDraws.forEach(function (draw) {
+      if (onlyObj != null && draw[1] !== onlyObj) return;
+      rigid(draw[1], meshOf(draw[1]), worlds3[draw[0]]);
+    });
+    accessoryRecords(cat, false).forEach(function (rec) {
+      var obj = rec[0], bone = rec[1][0], offset = rec[1][1];
+      if (onlyObj != null && obj !== onlyObj) return;
+      var matrix = worlds3[bone].slice();
+      var t = jxyz(matrix, offset, true);
+      matrix[12] = t[0]; matrix[13] = t[1]; matrix[14] = t[2];
+      rigid(obj, meshOf(obj), matrix);
+    });
+    /* Seam sources read the neighboring rigid parts' authored meshes
+       (body_glb's `rigid` dict): the plain readObject meshes, without
+       this frame's hair/cloth overrides that meshOf applies. */
+    var rigidByObj = {};
+    function rawMeshOf(obj) {
+      if (!rigidByObj[obj]) rigidByObj[obj] = gameMesh(linedSkirtMesh(readObject(model, obj, true), (self.stem || "").toLowerCase(), obj));
+      return rigidByObj[obj];
+    }
+    this.rigidDraws.forEach(function (draw) { rawMeshOf(draw[1]); });
+    accessoryRecords(cat, false).forEach(function (rec) { rawMeshOf(rec[0]); });
+    if (this.hair) this.hair.directParts.forEach(function (part) { rawMeshOf(part[1]); });
+    Object.keys(this.joints).forEach(function (k) {
+      var rec = self.joints[k];
+      if (onlyObj != null && rec.obj !== onlyObj) return;
+      var mesh = meshOf(rec.obj);
+      var relative = matMultiply(worlds3[rec.b], inverseAffine(worlds3[rec.a]));
+      /* The retail joint writer copies the neighboring rigid vertices
+         into the joint's seam vertices before bending the interior;
+         without this copy those vertices keep their raw authored
+         values and every DOA3 joint renders distorted. */
+      var seamSrc = self.seams && self.seams[k];
+      if (seamSrc) mesh = copyJointSeams(mesh, seamSrc, rigidByObj, relative);
+      var bent = bendJoint(mesh, rec.frame, rec.targets, relative, false);
+      rigid(rec.obj, bent, worlds3[rec.a]);
+    });
+    /* Hair direct parts and head layer draws, appended after the body
+       draws as in doa3_object.body_glb's hair arguments. */
+    if (sim && this.hair) {
+      this.hair.directParts.forEach(function (part, i) {
+        var parent = part[0], obj = part[1];
+        var matrix = (sim.rigidMats && sim.rigidMats[i]) || null;
+        if (!matrix) {
+          /* Separate-draw vertex strands emit positions relative to
+             the strand root (KasumiHair.step's zero origin); body_glb
+             anchors such a part by translating the parent world to
+             the root recorded for it (its draw_offsets entry). Without
+             the translation the part hangs off the bone origin and
+             swings around the wrong pivot. */
+          matrix = worlds3[parent].slice();
+          var root = part[2];
+          if (root) {
+            var t = jxyz(matrix, root, true);
+            matrix[12] = t[0]; matrix[13] = t[1]; matrix[14] = t[2];
+          }
+        }
+        rigid(obj, meshOf(obj), matrix);
+      });
+      var layered = {};
+      parts.forEach(function (pt) { layered[pt.obj] = true; });
+      hairLayerDraws(cat).forEach(function (layer) {
+        if (layered[layer[1]]) return;
+        rigid(layer[1], meshOf(layer[1]), worlds3[layer[0]]);
+      });
+    }
+  }
+  return parts;
+};
+FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
+  var self = this;
+  var parts = step("モデル変換", function () {
+    /* Secondary simulation first: hair / cloth / skirt advance to this
+       frame (histories persist across frames on the session). DOA2U
+       cloth is baked into a copy of the model bytes — before the chest
+       bake, as in posed_body_glb — and hair overrides on the chest
+       object are dropped because the chest bake owns those vertices.
+       DOA3 cloth surfaces are computed after the chest weight is known
+       so the chest-deformed positions can precede them. Chest spring +
+       eyelid shapes are baked into the same copy; posedParts then reads
+       the baked meshes. The session's own model is restored before
+       returning, so the bake never accumulates. */
+    var sim = self.advanceSecondary(slot, tick);
+    if (self.ultimate && sim.hairPoints && self.chest) {
+      var hp = Object.assign({}, sim.hairPoints);
+      delete hp[self.chest.obj];
+      sim = Object.assign({}, sim, { hairPoints: hp });
+    }
+    var model = self.model;
+    if (self.ultimate) Object.keys(self.cloths).forEach(function (obj) {
+      model = self.cloths[obj].bake(model, sim.worlds);
+    });
+    var weight = self.chest ? self.chest.weight(self.clips.getClip(slot), tick) : 0;
+    if (!self.ultimate) sim.clothSurfaces = self.clothSurfacesAt(sim, weight);
+    if (self.chest) model = self.chest.bake(model, weight);
+    if (self.eyelids && blink) model = self.eyelids.bake(model, blink);
+    self._frameSim = sim;
+    self._frameSimSlot = slot;
+    self._frameSimTick = tick;
+    if (model === self.model) return self.posedParts(slot, tick);
+    var original = self.model;
+    self.model = model;
+    try { return self.posedParts(slot, tick); } finally { self.model = original; }
+  });
+  if (collect) return parts.map(function (p) { return { positions: p.positions, normals: p.normals, obj: p.obj }; });
+  var doc = new Document();
+  delete doc.json.skins;
+  var mats = new Map();
+  parts.forEach(function (p) {
+    var attrs = { POSITION: doc.accessor(p.positions, "VEC3", 5126, 34962, true),
+      NORMAL: doc.accessor(p.normals, "VEC3", 5126, 34962),
+      TEXCOORD_0: doc.accessor(p.uvs, "VEC2", 5126, 34962) };
+    emitMesh(doc, self.stem, p.obj, p.mesh, attrs, mats);
+  });
+  return addMaterials(doc, self.stem, self.model, mats).then(function () {
+    cullSkirtBackfaces(doc, self.stem, mats, self.ultimate);
+    return packGlb(doc);
+  });
+};
+/* Parsed fighting motion banks, shared per character (speedup,
+   2026-12-08): the personal / common bank parse — directory walk,
+   per-slot track layouts and, for DOA3, every personal clip's root
+   travel — depends only on the bank bytes, never on the outfit, so
+   sessions of the same character reuse one parse instead of
+   redoing it on every costume switch and every lazy cache restore.
+   The memo key is the two banks' lengths plus an FNV-1a hash of
+   three sampled spans (head / middle / tail) of each: enough to
+   tell two characters' banks apart, at a fraction of a full parse's
+   cost. Bounded to the last few characters; eviction is harmless
+   (the next session of that character simply re-parses). */
+var fightBankMemo = new Map();
+function bankSampleHash(bytes) {
+  if (!bytes) return "0:0";
+  var h = 0x811c9dc5, len = bytes.length;
+  var spans = [[0, Math.min(4096, len)],
+    [Math.max(0, (len >> 1) - 2048), Math.min(len, (len >> 1) + 2048)],
+    [Math.max(0, len - 4096), len]];
+  for (var s = 0; s < spans.length; s++) {
+    for (var i = spans[s][0]; i < spans[s][1]; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
+  }
+  return len + ":" + (h >>> 0).toString(16);
+}
+function parsedFightBanks(ultimate, personalBytes, commonBytes) {
+  var key = (ultimate ? "u" : "3") + "|" + bankSampleHash(personalBytes) + "|" + bankSampleHash(commonBytes);
+  var hit = fightBankMemo.get(key);
+  if (hit) return hit;
+  var personal = new PersonalMotionBank(personalBytes, ultimate);
+  var common = commonBytes ? new PersonalMotionBank(commonBytes, ultimate, []) : null;
+  var parsed = { personal: personal, common: common, clips: new FighterMotions(personal, common) };
+  fightBankMemo.set(key, parsed);
+  if (fightBankMemo.size > 8) fightBankMemo.delete(fightBankMemo.keys().next().value);
+  return parsed;
+}
+function finishFightingSession(disc, session, motArchive, fighter) {
+  var entries = motArchive[1];
+  var banks = personalBankEntries(entries, session.ultimate);
+  var filename = personalBankName(fighter);
+  if (!(filename in banks)) err("ISOに必要な資産がありません (" + filename + ")");
+  return afsMember(disc, motArchive, banks[filename], filename).then(function (bankBytes) {
+    /* Keep the raw bank bytes on the session so the app layer can cache
+       the converted session (model/cat are already restored by then)
+       and rebuild it later without touching the ISO again. */
+    session._personalBank = bankBytes;
+    session._commonBank = null;
+    var jobs = Promise.resolve(null);
+    if ("comon.mot" in banks) {
+      jobs = afsMember(disc, motArchive, banks["comon.mot"], "comon.mot").then(function (data) {
+        session._commonBank = data;
+        return data;
+      });
+    }
+    return jobs.then(function (commonBytes) {
+      session.clips = parsedFightBanks(session.ultimate, bankBytes, commonBytes).clips;
+      session.catalog = session.clips.frameCounts;
+      return session;
+    });
+  });
+}
+function buildFightingSession(disc, paths, exe, opts) {
+  var rig = new Rig(exe);
+  var info = fighterInfo(opts.fighter, opts.ultimate);
+  if (!info) err("このキャラクターには対応していません。");
+  var select = info[0], prefix = info[1];
+  function archive(path) {
+    var ent = paths[path];
+    if (!ent) err("ISOに必要な資産がありません (" + path + ")");
+    return afsEntries(disc, ent[0], ent[1]).then(function (entries) { return [ent[0], entries]; });
+  }
+  if (opts.ultimate) {
+    return Promise.all([archive("doa2/datadvd.afs"), archive("doa2/datahdd2.afs"), archive("doa2/datahdd.afs")]).then(function (ars) {
+      var dvd = ars[0], hdd = ars[1], motArchive = ars[2];
+      var archives = { "doa2/datadvd.afs": dvd, "doa2/datahdd2.afs": hdd };
+      var names = {};
+      Object.keys(archives).forEach(function (path) {
+        var m = {};
+        archives[path][1].forEach(function (e, i) { m[i] = { name: e.name }; });
+        names[path] = m;
+      });
+      var actor = fightingWardrobe(rig, names, opts.edition, select)[0];
+      if (!actor) err("このキャラクターには対応していません。");
+      var choices = {};
+      actor.variants.forEach(function (variant) {
+        var idx = variant.costume;
+        if (DOA2U_OUTFITS[opts.fighter].indexOf(idx) < 0 || (idx in choices)) return;
+        var path = variant.archive, xpr = variant.xpr, cat = variant.cat;
+        if (!archives[path]) return;
+        var entries = archives[path][1];
+        if (Math.max(xpr, cat) >= entries.length) return;
+        if (opts.fighter === "kasumi" && idx === 0 && (entries[xpr].size < 40 || entries[cat].size < 20)) {
+          path = "doa2/datadvd.afs"; xpr = 24; cat = 25;
+          entries = archives[path][1];
+          if (cat >= entries.length) return;
+        }
+        var modelEntry = entries[xpr], companionEntry = entries[cat];
+        var name = modelEntry.name.toLowerCase();
+        if (modelEntry.size >= 40 && companionEntry.size >= 20 && name.indexOf(prefix) === 0 &&
+            name.slice(-4) === ".xpr" && companionEntry.name.toLowerCase() === name.slice(0, -4) + ".cat")
+          choices[idx] = { archive: path, xpr: xpr, cat: cat, stem: name.slice(0, -4) };
+      });
+      var outfit = opts.outfitId;
+      if (outfit === undefined || outfit === null || outfit < 0) outfit = 0;
+      var outfits = Object.keys(choices).map(Number).sort(function (a, b) { return a - b; })
+        .map(function (i) { return [i, outfitLabel(i)]; });
+      if (!(outfit in choices)) err("この衣装はまだ表示できません。");
+      var chosen = choices[outfit];
+      var archiveData = archives[chosen.archive];
+      return Promise.all([
+        afsMember(disc, archiveData, chosen.xpr, chosen.stem + ".xpr"),
+        afsMember(disc, archiveData, chosen.cat, chosen.stem + ".cat")
+      ]).then(function (pair) {
+        var session = new FightingSession();
+        session._exe = exe;
+        session.ultimate = true; session.rig = rig; session.select = select; session.stem = chosen.stem;
+        session.model = restoreMember(pair[0], false);
+        session.cat = restoreMember(pair[1], true);
+        session.joints = jointRecords(session.cat, true, null);
+        session.splitWrists = usesSplitWrists(session.joints);
+        session.prepared = fightPrepare(rig, select);
+        session.charRecord = { stem: chosen.stem, title: outfitLabel(outfit), outfit_id: outfit, outfits: outfits,
+          hairGroups: disc2Hairstyles(opts.fighter, actor.variants, choices) };
+        attachFightingSecondary(session, rig, select, opts.fighter);
+        return finishFightingSession(disc, session, motArchive, opts.fighter);
+      });
+    });
+  }
+  return archive("loadfile.afs").then(function (dvd) {
+    var members = {};
+    dvd[1].forEach(function (e, i) { members[i] = { name: e.name }; });
+    var catalog = fightingWardrobe(rig, { "loadfile.afs": members }, opts.edition, null);
+    var bySelect = {};
+    catalog.forEach(function (a) { bySelect[a.select] = a; });
+    var actor = bySelect[select];
+    if (!actor) err("このキャラクターには対応していません。");
+    var choices = {}, order = [];
+    actor.variants.forEach(function (v) {
+      if (!(v.costume in choices)) order.push(v.costume);
+      choices[v.costume] = v;
+    });
+    var allowed = opts.fighter === "kasumi" ? KASUMI_BODY_COSTUMES : null;
+    var outfits = order.filter(function (i) {
+      var v = choices[i];
+      return (!allowed || allowed.indexOf(i) >= 0) && dvd[1][v.xpr].size >= 40 && dvd[1][v.cat].size >= 20;
+    }).map(function (i) { return [i, outfitLabel(i)]; });
+    var outfit = opts.outfitId;
+    if (outfit === undefined || outfit === null || outfit < 0) outfit = DOA3_DEFAULT_OUTFITS[opts.fighter] || 0;
+    var available = {};
+    outfits.forEach(function (pr) { available[pr[0]] = true; });
+    if (!available[outfit]) err("この衣装はまだ表示できません。");
+    var chosen = choices[outfit];
+    var stem = chosen.stem.toLowerCase();
+    return Promise.all([
+      afsMember(disc, dvd, chosen.xpr, stem + ".xpr"),
+      afsMember(disc, dvd, chosen.cat, stem + ".cat")
+    ]).then(function (pair) {
+      var session = new FightingSession();
+      session._exe = exe;
+      session.ultimate = false; session.rig = rig; session.select = select; session.stem = stem;
+      session.model = pair[0];
+      session.cat = normalizeCompanion(pair[1]);
+      var table = rig.word(rig.pos(0x2dc578 + select * 4));
+      session.offsets = [];
+      for (var i = 0; i < 17; i++) session.offsets.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+      var seamSources3 = {};
+      session.joints = jointRecords(session.cat, false, seamSources3);
+      session.seams = seamSources3;
+      session.rigidDraws = rigidDraws(session.cat);
+      session.wrists = usesWristMatrices(session.rigidDraws, session.joints);
+      session.charRecord = { stem: stem, title: outfitLabel(outfit), outfit_id: outfit, outfits: outfits,
+        hairGroups: disc3Hairstyles(opts.fighter, actor.variants, available) };
+      attachFightingSecondary(session, rig, select, opts.fighter);
+      return finishFightingSession(disc, session, dvd, opts.fighter);
+    });
+  });
+}
+FightingSession.load = function (disc, titleId, fighter, outfitId) {
+  var ultimate = titleId === "doa2u";
+  var edition = ultimate ? "DOA2 Ultimate Disc 2" : "DOA3 Japan 3.1";
+  return discFiles(disc).then(function (files) {
+    var paths = {};
+    files.forEach(function (f) { paths[f[0]] = [f[1], f[2]]; });
+    var executable = ultimate ? ("doa2.xbe" in disc.root ? "doa2.xbe" : "default.xbe") : "default.xbe";
+    if (!disc.root[executable]) err("ISOに必要な資産がありません (" + executable + ")");
+    return discExeBytes(disc, executable).then(function (exe) {
+      return buildFightingSession(disc, paths, exe, { ultimate: ultimate, edition: edition, fighter: fighter, outfitId: outfitId });
+    });
+  });
+};
+/* Rebuild a fighting session from cached converted data (see app.js's
+   IndexedDB cache): the executable bytes, the already-restored model and
+   companion bytes, and the raw personal/common motion-bank bytes. This
+   performs no ISO reads, no AFS traversal and no XPR restoration — the
+   expensive conversion steps of FightingSession.load — it only re-runs
+   the in-memory parse of those finished bytes. data: {exe, model, cat,
+   personalBank, commonBank, ultimate, stem, select, charRecord}. */
+FightingSession.fromCacheData = function (data) {
+  if (!data || !data.exe || !data.model || !data.cat || !data.personalBank || !data.charRecord)
+    err("キャッシュデータが不完全です。");
+  var session = new FightingSession();
+  var rig = new Rig(data.exe);
+  session._exe = data.exe;
+  session._personalBank = data.personalBank;
+  session._commonBank = data.commonBank || null;
+  session.ultimate = !!data.ultimate;
+  session.rig = rig;
+  session.select = data.select;
+  session.stem = data.stem;
+  session.model = data.model;
+  session.cat = data.cat;
+  session.charRecord = data.charRecord;
+  if (session.ultimate) {
+    session.joints = jointRecords(session.cat, true, null);
+    session.splitWrists = usesSplitWrists(session.joints);
+    session.prepared = fightPrepare(rig, data.select);
+  } else {
+    var table = rig.word(rig.pos(0x2dc578 + data.select * 4));
+    session.offsets = [];
+    for (var i = 0; i < 17; i++) session.offsets.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+    var seamSourcesC = {};
+    session.joints = jointRecords(session.cat, false, seamSourcesC);
+    session.seams = seamSourcesC;
+    session.rigidDraws = rigidDraws(session.cat);
+    session.wrists = usesWristMatrices(session.rigidDraws, session.joints);
+  }
+  session.clips = parsedFightBanks(session.ultimate, data.personalBank, data.commonBank || null).clips;
+  session.catalog = session.clips.frameCounts;
+  attachFightingSecondary(session, rig, data.select, data.fighter);
+  return session;
+};
+
+
+/* ================= fighting titles: doa2u_hair_normals.py =================
+   Disc 2 contact frames and strip normals for hair and garments, plus the
+   fighting_hair.py strand simulation shared by DOA2U and DOA3. Ported from
+   the repo originals (fighting_hair.py, doa2u_hair_normals.py,
+   doa3_cloth.py's Disc3Surface, doa2u_pose.py's rigid strand matrices). */
+var CONTACT_FRAMES = {
+  130: [6, [16384, 0, 16384]], 131: [7, [16384, -32768, -16384]],
+  132: [8, [0, 16384, 0]], 133: [4, [0, -16384, 0]],
+  134: [12, [16384, 0, -16384]], 135: [13, [16384, -32768, 16384]],
+  136: [14, [0, -16384, 0]], 137: [10, [0, 16384, 0]]
+};
+/* Port of fighting_hair.vec32: f32-rounds EVERY element of the sequence.
+   It is applied both to 3-vectors and to 4x4 matrices (KasumiHair.step's
+   worlds/inverses, the skirt solvers' poses/inverses, PelvisCloth's
+   parent inverse). An earlier version rounded only the first three
+   elements, truncating matrices to [m0, m1, m2]; every transform through
+   them then read undefined elements and produced NaN positions in all
+   three titles (hair points, DOA3 cloth surfaces, DOAX beach cloth). */
+function fhVec(v) { return v.map(f32); }
+function fhAdd(a, b) { return [f32(a[0] + b[0]), f32(a[1] + b[1]), f32(a[2] + b[2])]; }
+function fhSub(a, b) { return [f32(a[0] - b[0]), f32(a[1] - b[1]), f32(a[2] - b[2])]; }
+function fhScale(a, s) { return [f32(a[0] * s), f32(a[1] * s), f32(a[2] * s)]; }
+function ultimateLength(delta) {
+  var x = f32(delta[0] * delta[0]), y = f32(delta[1] * delta[1]), z = f32(delta[2] * delta[2]);
+  var squared = f32(f32(z + y) + x);
+  return f32(squared * ultimateInverseLength(squared));
+}
+function fhUnitNormal(v) {
+  var x = f32(v[0] * v[0]), y = f32(v[1] * v[1]), z = f32(v[2] * v[2]);
+  var factor = ultimateInverseLength(f32(f32(x + y) + z));
+  return v.map(function (c) { return f32(c * factor); });
+}
+function contactInverse(matrix, x87) {
+  var intermediate = x87 ? function (v) { return v; } : f32;
+  var rows = [0, 1, 2, 3].map(function (i) { return [matrix[i], matrix[4 + i], matrix[8 + i], matrix[12 + i]]; });
+  var scales = rows.map(function (row) { return f32(1 / Math.max.apply(null, row.map(Math.abs))); });
+  var order = [0, 1, 2, 3];
+  for (var column = 0; column < 4; column++) {
+    var pivot = column, best = -Infinity;
+    for (var pi = column; pi < 4; pi++) {
+      var score = f32(Math.abs(rows[order[pi]][column]) * scales[order[pi]]);
+      if (score > best) { best = score; pivot = pi; }
+    }
+    var tmp = order[column]; order[column] = order[pivot]; order[pivot] = tmp;
+    var top = rows[order[column]];
+    var inverse = intermediate(1 / top[column]);
+    for (var oi = column + 1; oi < 4; oi++) {
+      var row = rows[order[oi]];
+      var factor = row[column] = f32(row[column] * inverse);
+      for (var j = column + 1; j < 4; j++) row[j] = f32(row[j] - intermediate(factor * top[j]));
+    }
+  }
+  var result = [];
+  for (var col = 0; col < 4; col++) {
+    var solution = [];
+    for (var i = 0; i < 4; i++) {
+      var index = order[i];
+      var value = (index === col) ? 1 : 0;
+      for (var j2 = 0; j2 < i; j2++) value = intermediate(value - intermediate(rows[index][j2] * solution[j2]));
+      solution.push(f32(value));
+    }
+    for (var i2 = 3; i2 >= 0; i2--) {
+      var row2 = rows[order[i2]];
+      var value2 = solution[i2];
+      for (var j3 = i2 + 1; j3 < 4; j3++) value2 = intermediate(value2 - intermediate(row2[j3] * solution[j3]));
+      solution[i2] = f32(value2 / row2[i2]);
+    }
+    result = result.concat(solution);
+  }
+  return result;
+}
+/* SecondarySurface.read / normals (doa2u_hair_normals.py). `data` is the
+   CAT secondary section (a Uint8Array view); offsets are section-local. */
+function SecondarySurface(sources, faces, destinations, rest, seeds) {
+  this.sources = sources; this.faces = faces; this.destinations = destinations;
+  this.rest = rest; this.seeds = seeds;
+}
+SecondarySurface.read = function (data, at, model, stream, vertexCount, opts) {
+  opts = opts || {};
+  var soloScratch = !!opts.soloScratch, particleCount = opts.particleCount || 0;
+  var hdr = munpack(data, at, "6I");
+  var count = hdr[0], sourcesOff = hdr[1], constants = hdr[2], strips = hdr[3], front = hdr[4], back = hdr[5];
+  if (!sourcesOff || !(0 < count && count <= Math.floor((data.length - sourcesOff) / 4)))
+    err("Unsupported secondary normal source table");
+  var offsets = munpack(data, sourcesOff, count + "I");
+  if (offsets.some(function (o) { return o % 32 || Math.floor(o / 32) >= vertexCount; }))
+    err("Invalid secondary surface position");
+  var ids = offsets.map(function (o) { return o ? Math.floor(o / 32) : null; });
+  var seeds = {};
+  if (constants) {
+    while (true) {
+      var point = u16(DV(data), constants);
+      if (point === 0xffff) break;
+      if (point >= count || (point in seeds)) err("Invalid initial secondary normal");
+      seeds[point] = munpack(data, constants + 4, "3f");
+      constants += 20;
+    }
+  }
+  var faces = [], previous = null;
+  while (true) {
+    var length = u32(DV(data), strips);
+    if (!length) break;
+    var parity = u32(DV(data), strips + 4);
+    strips += 8;
+    var a, b;
+    if (parity === 0xffffffff && previous !== null) { a = previous[0]; parity = previous[1]; b = a; }
+    else if (parity === 0 || parity === 1) {
+      var ab = munpack(data, strips, "2I"); a = ab[0]; b = ab[1]; strips += 8;
+    } else err("Invalid secondary strip restart");
+    if (length > count) err("Invalid secondary strip length");
+    for (var j = 0; j < length; j++) {
+      var c = u32(DV(data), strips);
+      if (Math.max(a, b, c) >= count || (!soloScratch && [a, b, c].some(function (i) { return ids[i] === null && i >= particleCount; })))
+        err("Invalid secondary surface triangle");
+      faces.push([a, b, c, (parity + j) % 2]);
+      a = b; b = c; strips += 4;
+    }
+    previous = [a, (parity + length + 1) % 2];
+  }
+  var dest = {};
+  [[1, front], [-1, back]].forEach(function (pr) {
+    var sign = pr[0], cursor = pr[1];
+    if (!cursor) return;
+    for (var point2 = 0; point2 < count; point2++) {
+      var copies = u32(DV(data), cursor); cursor += 4;
+      if (copies > vertexCount) err("Invalid secondary surface normal count");
+      for (var k = 0; k < copies; k++) {
+        var off = u32(DV(data), cursor);
+        var v = Math.floor(off / 32), component = off % 32;
+        if (component !== 12 || v >= vertexCount || (v in dest)) err("Invalid secondary surface normal destination");
+        dest[v] = [point2, sign];
+        cursor += 4;
+      }
+    }
+  });
+  var rest = {};
+  var restKeys = {};
+  ids.forEach(function (id) { if (id !== null) restKeys[id] = true; });
+  Object.keys(dest).forEach(function (v) { restKeys[v] = true; });
+  Object.keys(restKeys).forEach(function (v) { rest[v] = munpack(model, stream + 32 * Number(v), "3f"); });
+  return new SecondarySurface(ids, faces, dest, rest, seeds);
+};
+SecondarySurface.prototype.normals = function (positions, particles) {
+  particles = particles || [];
+  var self = this;
+  var points = this.sources.map(function (v, i) {
+    if (v !== null) return (v in positions) ? positions[v] : self.rest[v];
+    return i < particles.length ? particles[i] : null;
+  });
+  var accum = points.map(function (_, i) { return (i in self.seeds) ? self.seeds[i].slice() : [0, 0, 0]; });
+  this.faces.forEach(function (face) {
+    var a = face[0], b = face[1], c = face[2], flipped = face[3];
+    var pa = points[a], pb = points[b], pc = points[c];
+    var u = [0, 1, 2].map(function (i) { return f32(pb[i] - pa[i]); });
+    var v = [0, 1, 2].map(function (i) { return f32(pc[i] - pb[i]); });
+    var cross = [[1, 2], [2, 0], [0, 1]].map(function (pr) { return f32(f32(u[pr[0]] * v[pr[1]]) - f32(u[pr[1]] * v[pr[0]])); });
+    var direction = fhUnitNormal(flipped ? cross.map(function (n) { return -n; }) : cross);
+    [a, b, c].forEach(function (p) { accum[p] = accum[p].map(function (x, i) { return f32(x + direction[i]); }); });
+  });
+  accum = accum.map(fhUnitNormal);
+  var out = {};
+  Object.keys(this.destinations).forEach(function (v) {
+    var pr = self.destinations[v];
+    out[v] = accum[pr[0]].map(function (x) { return x * pr[1]; });
+  });
+  return out;
+};
+/* Disc3Surface (doa3_cloth.py): DOA3's normal writer. */
+function Disc3Surface(sources, faces, destinations, rest, seeds) {
+  SecondarySurface.call(this, sources, faces, destinations, rest, seeds);
+}
+Disc3Surface.prototype = Object.create(SecondarySurface.prototype);
+Disc3Surface.read = function (data, at, model, stream, vertexCount, opts) {
+  var s = SecondarySurface.read(data, at, model, stream, vertexCount, opts);
+  return new Disc3Surface(s.sources, s.faces, s.destinations, s.rest, s.seeds);
+};
+Disc3Surface.prototype.normals = function (positions, particles) {
+  particles = particles || [];
+  var self = this;
+  var points = this.sources.map(function (v, i) {
+    if (v !== null) return (v in positions) ? positions[v] : self.rest[v];
+    return i < particles.length ? particles[i] : [0, 0, 0];
+  });
+  var accum = points.map(function (_, i) { return (i in self.seeds) ? self.seeds[i].slice() : [0, 0, 0]; });
+  this.faces.forEach(function (face) {
+    var a = face[0], b = face[1], c = face[2], flipped = face[3];
+    var u = points[b].map(function (x, i) { return f32(x - points[a][i]); });
+    var v = points[c].map(function (x, i) { return f32(x - points[b][i]); });
+    if (flipped) { var t = u; u = v; v = t; }
+    var x = u[1] * v[2] - u[2] * v[1], y = u[2] * v[0] - u[0] * v[2], z = u[0] * v[1] - u[1] * v[0];
+    var length = Math.sqrt(x * x + y * y + z * f32(z));
+    var inv = length ? 1 / length : 0;
+    var fn = [x * inv, y * inv, f32(f32(z) * inv)];
+    [a, b, c].forEach(function (p) { accum[p] = accum[p].map(function (old, i) { return f32(old + fn[i]); }); });
+  });
+  accum = accum.map(function (vector) {
+    var length = Math.hypot(vector[0], vector[1], vector[2]);
+    return length ? vector.map(function (c) { return f32(c / length); }) : vector;
+  });
+  var out = {};
+  Object.keys(this.destinations).forEach(function (v) {
+    var pr = self.destinations[v];
+    out[v] = accum[pr[0]].map(function (x) { return x * pr[1]; });
+  });
+  return out;
+};
+
+/* ================= fighting titles: fighting_hair.py ================= */
+function fhBoneTransform(matrix, v, point, ultimate) {
+  if (!ultimate) return jxyz(matrix, v, point).map(f32);
+  var x = v[0], y = v[1], z = v[2], result = [];
+  for (var i = 0; i < 3; i++) {
+    var a = f32(x * matrix[i]), b = f32(y * matrix[4 + i]), c = f32(z * matrix[8 + i]);
+    result.push(point ? f32(f32(a + b) + f32(c + matrix[12 + i])) : f32(a + f32(b + c)));
+  }
+  return result;
+}
+function fhNormalized(v, length, ultimate) {
+  if (ultimate) {
+    var x = f32(v[0] * v[0]), y = f32(v[1] * v[1]), z = f32(v[2] * v[2]);
+    var squared = f32(f32(x + y) + z);
+    var factor = length * ultimateInverseLength(squared);
+    return v.map(function (c) { return f32(c * factor); });
+  }
+  var size = Math.hypot(v[0], v[1], v[2]);
+  var f = size ? length / size : 0;
+  return fhVec(fhScale(v, f));
+}
+function capsuleProfile(height, low, high, bottom, top) {
+  if (height > high) return [height - high, top];
+  if (height <= low) return [height - low, bottom];
+  return [0, f32(bottom + (height - low) / (high - low) * (top - bottom))];
+}
+function projectContact(kind, args, point, ultimate) {
+  var i;
+  if (kind === 6 && !ultimate) {
+    var axis = Math.trunc(args[0]);
+    var su = [[2, 1], [0, 2], [0, 1]][axis];
+    var side = su[0], up = su[1];
+    var delta = point.slice();
+    delta[side] = f32(point[side] - args[1]);
+    delta[up] = point[up] - args[2];
+    delta[axis] = f32(point[axis] - Math.max(args[4], Math.min(args[5], point[axis])));
+    var size6 = f32(Math.hypot(delta[0], delta[1], delta[2]));
+    if (size6 <= args[3]) return [point, false];
+    var factor6 = (args[3] - size6) / size6;
+    return [point.map(function (a, k) { return f32(a + delta[k] * factor6); }), true];
+  }
+  if (ultimate && kind === 8) return [point, false];
+  var center, radius;
+  if (kind === 0) {
+    var distances = [];
+    for (i = 0; i < 3; i++) { distances.push(f32(point[i] - args[2 * i])); distances.push(f32(args[2 * i + 1] - point[i])); }
+    var face = 0;
+    for (i = 1; i < 6; i++) if (distances[i] < distances[face]) face = i;
+    var distance0 = distances[face];
+    if (distance0 < 0) return [point, false];
+    var axis0 = Math.floor(face / 2);
+    var projected = point.slice();
+    projected[axis0] = f32(point[axis0] + (face % 2 ? distance0 : -distance0));
+    return [projected, true];
+  }
+  if (kind === 5) {
+    var clamped = point.map(function (value, k) { return Math.max(args[2 * k], Math.min(args[2 * k + 1], value)); });
+    return [clamped, clamped.some(function (value, k) { return value !== point[k]; })];
+  }
+  if (kind === 1) {
+    var inside = true;
+    for (i = 0; i < 3; i++) if (!(args[2 * i] < point[i] && point[i] < args[2 * i + 1])) inside = false;
+    if (!inside) return [point, false];
+    radius = f32((args[5] - args[4]) * 0.5);
+    center = [];
+    for (i = 0; i < 2; i++) {
+      var hi = args[2 * i + 1] - radius, lo = args[2 * i] + radius;
+      if (ultimate) { hi = f32(hi); lo = f32(lo); }
+      center.push(point[i] > hi ? hi : Math.max(point[i], lo));
+    }
+    var centerZ = args[4] + radius;
+    center.push(ultimate ? f32(centerZ) : centerZ);
+  } else if (kind === 2) {
+    if (args[0] === 1) center = [args[1], Math.max(args[4], Math.min(args[5], point[1])), args[2]];
+    else if (args[0] === 0) center = [Math.max(args[4], Math.min(args[5], point[0])), args[2], args[1]];
+    else if (args[0] === 2) center = [args[1], args[2], Math.max(args[4], Math.min(args[5], point[2]))];
+    else err("Unsupported hair capsule axis");
+    radius = args[3];
+  } else if (kind === 7 && !ultimate) {
+    var pr7 = capsuleProfile(point[2], args[4], args[5], args[2], args[3]);
+    var axial7 = pr7[0], radius7 = pr7[1];
+    var delta7 = [f32(point[0] - args[0]), point[1] - args[1], axial7];
+    var distance7 = Math.hypot(delta7[0], delta7[1], delta7[2]);
+    if (distance7 >= radius7) return [point, false];
+    var size7 = f32(distance7);
+    var factor7 = size7 ? f32((radius7 - size7) / size7) : 1;
+    return [point.map(function (value, k) { return f32(value + delta7[k] * factor7); }), true];
+  } else if (ultimate && kind === 7) {
+    var height7 = point[2];
+    center = [args[0], args[1], Math.max(args[4], Math.min(height7, args[5]))];
+    if (height7 < args[4]) radius = args[2];
+    else if (height7 > args[5]) radius = args[3];
+    else {
+      var fraction7 = f32(f32(height7 - args[4]) / f32(args[5] - args[4]));
+      radius = f32(args[2] + f32(fraction7 * f32(args[3] - args[2])));
+    }
+  } else if (kind === 3) {
+    center = args.slice(0, 3); radius = args[3];
+  } else if (kind === 4) {
+    var radii = args.slice(3, 6);
+    if (!ultimate) {
+      var local4 = point.map(function (v, k) { return (v - args[k]) / radii[k]; });
+      local4[0] = f32(local4[0]); local4[1] = f32(local4[1]);
+      var distance4 = Math.hypot(local4[0], local4[1], local4[2]);
+      if (distance4 >= 1) return [point, false];
+      var distance4f = f32(distance4);
+      var scale4 = distance4f ? (1 - distance4f) / distance4f : 1;
+      return [point.map(function (v, k) { return f32(v + local4[k] * scale4 * radii[k]); }), true];
+    }
+    var local4u = point.map(function (v, k) { return f32(f32(v - args[k]) / radii[k]); });
+    var distance4u = ultimateLength(local4u);
+    if (distance4u >= 1) return [point, false];
+    var scale4u = distance4u ? f32(f32(1 - distance4u) / distance4u) : 1;
+    return [point.map(function (v, k) { return f32(v + f32(f32(local4u[k] * scale4u) * radii[k])); }), true];
+  } else {
+    err("Unsupported fighting-game hair contact");
+  }
+  var deltaC = point.map(function (v, k) { return v - center[k]; });
+  if (ultimate) {
+    deltaC = deltaC.map(f32);
+    var distU = ultimateLength((kind === 2 && args[0] === 0) ? deltaC.slice().reverse() : deltaC);
+    if (distU >= radius) return [point, false];
+    var scaleU = distU ? f32(f32(radius - distU) / distU) : 1;
+    return [point.map(function (v, k) { return f32(v + f32(deltaC[k] * scaleU)); }), true];
+  }
+  var retained = (kind === 2 && (args[0] === 0 || args[0] === 2)) ? 1 : 2;
+  var deltaN = deltaC.map(function (value, ax) { return ax === retained ? value : f32(value); });
+  var lengthN = Math.hypot(deltaN[0], deltaN[1], deltaN[2]);
+  var distanceN = f32(lengthN);
+  if ((kind === 3 ? lengthN : distanceN) >= radius) return [point, false];
+  if (distanceN === 0) return [point, true];
+  var scaleN = (radius - distanceN) / distanceN;
+  return [point.map(function (v, k) { return v + deltaN[k] * scaleN; }), true];
+}
+function strandVertices(data, pointsOff, copiesOff, links, vertexCount) {
+  var rings = [], points = pointsOff, copies = copiesOff;
+  for (var li = 0; li < links; li++) {
+    var ring = {};
+    while (true) {
+      var point = munpack(data, points, "3f"); points += 16;
+      if (point[0] === 999) break;
+      if (!point.every(isFinite)) err("Non-finite hair coordinate");
+      while (true) {
+        var dest = u32(DV(data), copies); copies += 4;
+        if (dest === 0xffffffff) break;
+        var vertex = Math.floor((dest & ~1) / 32), remainder = (dest & ~1) % 32;
+        if (remainder || vertex >= vertexCount) err("Hair vertex outside its rigid stream");
+        ring[vertex] = point;
+        if (!(dest & 1)) break;
+      }
+    }
+    rings.push(ring);
+  }
+  return rings;
+}
+function garmentBinding(selector, obj, parent) {
+  if (selector === 0xfffe) return [parent, obj];
+  return (selector === 0xfffd || selector === 0xffff) ? obj : selector;
+}
+function HeadAttachment(parent, obj, offset) { this.parent = parent; this.obj = obj; this.offset = offset; }
+HeadAttachment.read = function (cat) {
+  var se = munpack(cat, 8, "2I"), start = se[0], end = se[1];
+  var data = cat.subarray(start, end);
+  var props = [];
+  for (var index = 0; index + 7 < data.length; index += 8) {
+    var kp = munpack(data, index, "2I"), kind = kp[0], pos = kp[1];
+    if (kind === 255) break;
+    if (kind === 0 && data[pos + 2]) {
+      var mode = data[pos], parent = data[pos + 1], publish = data[pos + 2];
+      if (mode !== 1 || parent !== 1 || publish !== 1 || munpack(data, pos + 44, "3H").some(function (v) { return v !== 0; }))
+        err("Unsupported accessory parent transform");
+      props.push(new HeadAttachment(parent, u16(DV(data), pos + 50), munpack(data, pos + 28, "3f")));
+    }
+  }
+  if (props.length !== 1) err("Missing unique accessory parent");
+  return props[0];
+};
+HeadAttachment.prototype.matrix = function (worlds, ultimate) {
+  var parent = worlds[this.parent].slice();
+  if (ultimate) return moveMatrix(parent, this.offset);
+  var t = jxyz(parent, this.offset, true);
+  parent[12] = t[0]; parent[13] = t[1]; parent[14] = t[2];
+  return parent;
+};
+/* One CAT strand record (fighting_hair.Strand). copies: {obj: [ring,...]};
+   contacts: [[bone, [[_,kind,args],...]], ...] grouped by bone. */
+function FhStrand(o) { Object.assign(this, o); }
+Object.defineProperty(FhStrand.prototype, "drawObjects", { get: function () {
+  if (this.rigidObjects.length) return this.rigidObjects;
+  return this.separateDraw ? Object.keys(this.copies).map(Number) : [];
+} });
+function readHeadStrands(model, cat, ultimate, bodyObjects) {
+  bodyObjects = bodyObjects || [];
+  var se = munpack(cat, 8, "2I"), start = se[0], end = se[1];
+  if (!(0 < start && start < end && end <= cat.length)) err("Invalid secondary section");
+  var data = cat.subarray(start, end);
+  var bones = ultimate ? range(17).concat(Object.keys(CONTACT_FRAMES).map(Number)) : range(17).concat([19, 20]);
+  var shapesSupported = ultimate ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6];
+  var out = [];
+  for (var offset = 0; offset + 7 < data.length; offset += 8) {
+    var kp = munpack(data, offset, "2I"), kind = kp[0], p = kp[1];
+    if (kind === 255) return out;
+    if (kind !== 1) continue;
+    var head4 = munpack(data, p, "4B"), count = head4[0], parent = head4[1], source = head4[2], mode = head4[3];
+    if (parent !== 1) {
+      if (!bodyObjects.length) continue;
+      var target = u32(DV(data), p + 76);
+      var sel = munpack(data, target, "2H");
+      var selected = garmentBinding(sel[0], sel[1], parent);
+      if (!bodyContains(bodyObjects, selected)) continue;
+    }
+    var anchorOffset = u32(DV(data), p + 68);
+    var fixedRoot = !anchorOffset;
+    var anchor = null;
+    if (anchorOffset && ultimate && parent !== 1) {
+      if (source >= u32(DV(model), 24) || anchorOffset % 32) err("Invalid strand anchor");
+      var meshPtr = u32(DV(model), 40 + 4 * source);
+      if (!bytesEq(DV(model), meshPtr, "OBJ\0")) err("Unsupported strand anchor mesh");
+      var vs = munpack(model, meshPtr + 32, "2I"), vertices = vs[0], stream = vs[1];
+      if (Math.floor(anchorOffset / 32) >= vertices || stream + 32 * vertices > model.length) err("Invalid strand anchor vertex");
+      anchor = munpack(model, stream + anchorOffset, "3f");
+    }
+    var fixedDraw = (!ultimate && mode === 0 && count === 1 && fixedRoot &&
+      f32r(DV(data), p + 4) === 0 && munpack(data, p + 36, "3f").join() === "0,0,0");
+    if (!(1 <= count && count <= 16) || (parent >= 17 && parent !== (ultimate ? 128 : 255)) ||
+        ((mode !== 1 && mode !== 3) && !fixedDraw) || (!fixedRoot && anchor === null))
+      err("Unsupported strand binding");
+    var contact = u32(DV(data), p + 72);
+    var shapes = [];
+    while (contact && data[contact + 1] !== 255) {
+      var bone = data[contact], typ = data[contact + 1];
+      var args = munpack(data, contact + 4, "6f");
+      if (bones.indexOf(bone) < 0 || shapesSupported.indexOf(typ) < 0) err("Unsupported head-chain contact");
+      shapes.push([bone, typ, args]);
+      contact += 28;
+    }
+    var groups = [];
+    shapes.forEach(function (s) {
+      var last = groups[groups.length - 1];
+      if (last && last[0] === s[0]) last[1].push(s); else groups.push([s[0], [s]]);
+    });
+    var sibling = u32(DV(data), p + 96);
+    var copies = {}, surfaces = {}, rigidObjects = [];
+    var blocks = [p + 76, sibling];
+    var head = null, separateDraw = false;
+    for (var bi = 0; bi < blocks.length; bi++) {
+      var block = blocks[bi];
+      if (!block) continue;
+      var rp = munpack(data, block, "3I"), resource = rp[0], positions = rp[1], destinations = rp[2];
+      var rs = munpack(data, resource, "2H"), selector = rs[0], oid = rs[1];
+      var publishesFrame = !ultimate && selector === 0xfffd;
+      var rigidDraw = (selector < 0x1000 || publishesFrame) && fixedRoot && !sibling;
+      if (!ultimate) rigidDraw = rigidDraw && !(positions || destinations);
+      if (rigidDraw) {
+        rigidObjects = munpack(data, resource + (publishesFrame ? 2 : 0), count + "H");
+        rigidObjects.forEach(function (obj) {
+          if (obj >= u32(DV(model), 24)) err("Invalid rigid chain object");
+          var mp = u32(DV(model), 40 + 4 * obj);
+          if (!bytesEq(DV(model), mp, "OBJ\0")) err("Expected a rigid chain object");
+          copies[obj] = range(count).map(function () { return {}; });
+        });
+        head = rigidObjects[0]; separateDraw = true;
+        continue;
+      }
+      var direct = selector === 0xffff && (ultimate || (block === p + 76 && !sibling));
+      if (block === sibling && direct !== separateDraw) err("Mixed coordinate spaces in a paired strand");
+      if (((selector !== 0xfffe && !direct) || oid >= u32(DV(model), 24) || (oid in copies)))
+        err("Unexpected hair mesh selector");
+      if (block === p + 76) { head = oid; separateDraw = direct; }
+      var objPtr = u32(DV(model), 40 + 4 * oid);
+      if (!bytesEq(DV(model), objPtr, "OBJ\0")) err("Expected a rigid hair mesh");
+      var ss = munpack(model, objPtr + (ultimate ? 32 : 16), "2I"), size = ss[0], stream2 = ss[1];
+      if (size > 65536 || stream2 + 32 * size > model.length) err("Invalid hair vertex stream");
+      var relation = u32(DV(data), block + 16);
+      if (relation) {
+        surfaces[oid] = ultimate
+          ? SecondarySurface.read(data, relation, model, stream2, size)
+          : Disc3Surface.read(data, relation, model, stream2, size, { soloScratch: true });
+      }
+      copies[oid] = strandVertices(data, positions, destinations, count, size);
+    }
+    var a = munpack(data, p + 4, "16f");
+    out.push(new FhStrand({
+      length: a[0], gravity: a[1], follow: a[2], damping: a[3],
+      root: anchor !== null ? anchor : a.slice(4, 7), bias: a.slice(8, 11),
+      decay: a[12], bend: a[13], limit: a[15], contacts: groups,
+      head: head, copies: copies, separateDraw: separateDraw, rigidObjects: rigidObjects,
+      surfaces: surfaces, parent: parent, mode: mode,
+      anchorSource: anchor !== null ? [source, Math.floor(anchorOffset / 32)] : null
+    }));
+  }
+  err("Missing end of secondary directory");
+}
+function bodyContains(list, selected) {
+  return list.some(function (item) {
+    if (Array.isArray(selected)) return Array.isArray(item) && item[0] === selected[0] && item[1] === selected[1];
+    return item === selected;
+  });
+}
+function fhConstrainContact(contacts, anchor, direction, length, worlds, inverses, ultimate) {
+  var end = fhVec(fhAdd(anchor, direction));
+  contacts.forEach(function (group, i) {
+    var bone = group[0], shapes = group[1];
+    var local = fhBoneTransform(inverses[bone], end, true, ultimate);
+    var changed = false;
+    shapes.forEach(function (s) {
+      var res = projectContact(s[1], s[2], local, ultimate);
+      local = fhVec(res[0]);
+      changed = changed || res[1];
+    });
+    if (changed || i === contacts.length - 1) end = fhBoneTransform(worlds[bone], local, true, ultimate);
+  });
+  if (contacts.length) {
+    direction = fhVec(fhSub(end, anchor));
+    if (!ultimate) direction = fhNormalized(direction, length, false);
+  }
+  return direction;
+}
+function fhConstrain(strand, anchor, direction, worlds, inverses, ultimate) {
+  var length = strand.length;
+  direction = fhConstrainContact(strand.contacts, anchor, direction, length, worlds, inverses, ultimate);
+  var x = direction[0], y = direction[1], z = direction[2];
+  if (ultimate) y = Math.max(-length, Math.min(length, y));
+  var floor = f32(0.003);
+  var endpointY = ultimate ? f32(anchor[1] + y) : anchor[1] + y;
+  if (endpointY < floor) {
+    y = Math.min(f32(floor - anchor[1]), length);
+    var radius;
+    if (ultimate) {
+      var squared = Math.abs(f32(f32(length * length) - f32(y * y)));
+      radius = f32(squared * ultimateInverseLength(squared));
+    } else {
+      radius = f32(Math.sqrt(Math.max(0, length * length - y * y)));
+    }
+    var n = fhNormalized([(x || z) ? x : 1, 0, z], radius, ultimate);
+    x = n[0]; z = n[2];
+  }
+  return [x, y, z];
+}
+function fhNextLinks(strand, last, worlds, inverses, ultimate) {
+  if (strand.mode === 0 && last && !ultimate) return last;
+  var anchor = fhBoneTransform(worlds[strand.parent], strand.root, true, ultimate);
+  var bias = fhBoneTransform(worlds[strand.parent], strand.bias, false, ultimate);
+  var gravity = strand.gravity * 0.5;
+  var updated = [];
+  var linkCount = strand.copies[strand.head].length;
+  for (var i = 0; i < linkCount; i++) {
+    var nextBias = fhVec(fhScale(bias, strand.decay));
+    var shift, velocity, candidate;
+    if (!last) {
+      shift = [0, 0, 0];
+      var denom = ultimate ? f32(1 - strand.damping) : 1 - strand.damping;
+      var vy = (0 <= strand.damping && strand.damping < 1) ? -gravity / denom : -gravity;
+      velocity = [0, f32(vy), 0];
+      var initial = fhAdd(bias, velocity);
+      var prior = i ? updated[i - 1][1] : bias;
+      if (ultimate) {
+        initial = fhVec(initial);
+        var bendU = fhVec(fhScale(fhVec(fhSub(prior, initial)), strand.bend));
+        candidate = fhVec(fhAdd(initial, bendU));
+      } else {
+        var d0 = fhSub(prior, initial);
+        var bendN = [f32(d0[0] * strand.bend), d0[1] * strand.bend, f32(f32(d0[2]) * strand.bend)];
+        candidate = fhVec(fhAdd(initial, bendN));
+      }
+    } else {
+      var old = last[i];
+      shift = fhVec(fhSub(old[0], anchor));
+      velocity = fhVec(fhScale(fhVec(fhSub(fhVec(fhAdd(old[2], shift)), old[3])), strand.damping));
+      velocity = [velocity[0], f32(velocity[1] - gravity), velocity[2]];
+      var prior2 = i ? updated[i - 1][1] : nextBias;
+      if (ultimate) {
+        var accel = fhVec(fhAdd(velocity, fhVec(fhScale(shift, strand.follow))));
+        accel = fhVec(fhAdd(bias, accel));
+        var bendU2 = fhVec(fhScale(fhVec(fhSub(prior2, old[1])), strand.bend));
+        accel = fhVec(fhAdd(accel, bendU2));
+        var sizeU = ultimateLength(accel.slice().reverse());
+        if (sizeU > strand.limit) accel = fhVec(fhScale(accel, f32(strand.limit / sizeU)));
+      } else {
+        var sc = fhScale(shift, strand.follow);
+        var bd = fhSub(prior2, old[1]);
+        var ax = f32(bias[0] + (sc[0] + velocity[0]));
+        var ay = bias[1] + (f32(sc[1]) + velocity[1]);
+        var az = bias[2] + f32(f32(sc[2]) + velocity[2]);
+        var accelN = fhVec([f32(ax + f32(bd[0] * strand.bend)), ay + bd[1] * strand.bend, f32(az + f32(f32(bd[2]) * strand.bend))]);
+        var sizeN = Math.hypot(accelN[0], accelN[1], accelN[2]);
+        if (sizeN > strand.limit) { var sn = fhScale(accelN, strand.limit / sizeN); accelN = [sn[0], sn[1], f32(sn[2])]; }
+        accel = accelN;
+      }
+      candidate = fhVec(fhAdd(old[1], accel));
+    }
+    var direction = fhNormalized(candidate, strand.length, ultimate);
+    direction = fhConstrain(strand, anchor, direction, worlds, inverses, ultimate);
+    updated.push([anchor, direction, velocity, shift]);
+    anchor = fhVec(fhAdd(anchor, direction));
+    bias = nextBias;
+  }
+  return updated;
+}
+function disc3StrandAxes(direction) {
+  var tx = direction[0], ty = direction[1], tz = direction[2];
+  var units = f32(65536 / (Math.PI * 2)), radians = f32((Math.PI * 2) / 65536);
+  var pitch = (32768 - Math.trunc(-units * Math.atan2(tz, ty))) * radians;
+  var roll = Math.trunc(units * Math.atan2(tx, Math.hypot(ty, tz))) * radians;
+  var sx = f32(Math.sin(pitch)), cx = f32(Math.cos(pitch)), sz = f32(Math.sin(roll)), cz = f32(Math.cos(roll));
+  return [[cz, f32(sz * cx), f32(sz * sx)], [-sz, f32(cz * cx), f32(cz * sx)], [0, -sx, cx]];
+}
+function fhVertexFrames(root, links, inverse, ultimate) {
+  var directions = links.map(function (state) { return fhBoneTransform(inverse, state[1], false, ultimate); });
+  var origin = root, frames = [];
+  directions.forEach(function (direction, i) {
+    origin = fhVec(fhAdd(origin, direction));
+    var tangent = (i + 1 < directions.length) ? fhVec(fhAdd(direction, directions[i + 1])) : direction;
+    var x, y, z;
+    if (ultimate) {
+      y = fhNormalized(tangent, -1, true);
+      z = fhNormalized([0, -y[2], y[1]], 1, true);
+      x = [f32(f32(y[1] * z[2]) - f32(y[2] * z[1])), f32(-y[0] * z[2]), f32(y[0] * z[1])];
+    } else {
+      var axes = disc3StrandAxes(tangent); x = axes[0]; y = axes[1]; z = axes[2];
+    }
+    frames.push(x.concat([0], y, [0], z, [0], origin, [1]));
+  });
+  return frames;
+}
+function disc2ContactFrame(parent, angles) {
+  var matrix = parent.slice();
+  for (var axis = 0; axis < 3; axis++) {
+    if (angles[axis]) matrix = rotateUnits(matrix, axis, angles[axis], false);
+  }
+  return [matrix, contactInverse(matrix, false)];
+}
+function strandAngleUnits(y, x) { return Math.trunc(atanRadians(y, x) * ANGLE_UNITS); }
+function rigidStrandMatrices(head, inverse, strand, links) {
+  var posM = moveMatrix(head, strand.root);
+  var position = posM.slice(12, 15), out = [];
+  links.forEach(function (link) {
+    var direction = link[1];
+    var bv = fhBoneTransform(inverse, direction, false, true);
+    var x = bv[0], y = bv[1], z = bv[2], matrix;
+    if (strand.mode === 3) {
+      matrix = rotateUnits(head, 1, strandAngleUnits(x, z) - 16384, false);
+      matrix = rotateUnits(matrix, 2, strandAngleUnits(y, ultimateLength([x, 0, z])) + 16384, false);
+    } else {
+      matrix = rotateUnits(head, 0, 32768 + strandAngleUnits(z, y), false);
+      matrix = rotateUnits(matrix, 2, strandAngleUnits(x, ultimateLength([0, y, z])), false);
+    }
+    matrix[12] = position[0]; matrix[13] = position[1]; matrix[14] = position[2];
+    out.push(matrix);
+    var next = moveMatrix(matrix, [0, -strand.length, 0]);
+    position = next.slice(12, 15);
+  });
+  return out;
+}
+function disc3RigidMatrices(parent, inverse, strand, links) {
+  var t = jxyz(parent, strand.root, true);
+  var position = [t[0], t[1], t[2]], out = [];
+  if (strand.mode === 0) {
+    var m0 = parent.slice(); m0[12] = position[0]; m0[13] = position[1]; m0[14] = position[2];
+    out.push(m0);
+    return out;
+  }
+  links.forEach(function (link) {
+    var axes = disc3StrandAxes(fhBoneTransform(inverse, link[1], false, false));
+    var local = axes[0].concat([0], axes[1], [0], axes[2], [0], [0, 0, 0], [1]);
+    var matrix = matMultiply(local, parent);
+    matrix[12] = position[0]; matrix[13] = position[1]; matrix[14] = position[2];
+    out.push(matrix);
+    var np = jxyz(matrix, [0, -strand.length, 0], true);
+    position = [np[0], np[1], np[2]];
+  });
+  return out;
+}
+function StrandSurfaces(tables) {
+  this.tables = tables;
+  this.rest = {}; this.destinations = {};
+  var self = this;
+  tables.forEach(function (table) {
+    Object.keys(table.rest).forEach(function (v) { self.rest[v] = table.rest[v]; });
+    Object.keys(table.destinations).forEach(function (v) { self.destinations[v] = true; });
+  });
+}
+StrandSurfaces.prototype.normals = function (positions) {
+  var out = {};
+  this.tables.forEach(function (table) {
+    var n = table.normals(positions);
+    Object.keys(n).forEach(function (v) { out[v] = n[v]; });
+  });
+  return out;
+};
+/* KasumiHair (fighting_hair.py): one independent history per actor. */
+function KasumiHair(model, cat, ultimate, bodyObjects) {
+  this.ultimate = ultimate;
+  this.strands = readHeadStrands(model, cat, ultimate, bodyObjects || []);
+  if (!this.strands.length) err("Missing head chain");
+  var self = this;
+  this.wristStrand = this.strands.some(function (s) { return s.parent === 4 || s.parent === 10; });
+  var primary = this.strands.filter(function (s) { return s.parent === 1 && !s.separateDraw; });
+  this.head = primary.length ? primary[0].head : this.strands[0].head;
+  if (primary.some(function (s) { return s.head !== self.head; })) err("Inconsistent primary hair target");
+  this.propSlot = ultimate ? 128 : 255;
+  this.prop = this.strands.some(function (s) { return s.parent === self.propSlot; }) ? HeadAttachment.read(cat) : null;
+  this.directParts = this.prop ? [[this.prop.parent, this.prop.obj, this.prop.offset]] : [];
+  this.rigidIndices = {};
+  if (this.prop) this.rigidIndices[0] = true;
+  this.strands.forEach(function (strand) {
+    strand.drawObjects.forEach(function (obj) {
+      if (strand.rigidObjects.length) self.rigidIndices[self.directParts.length] = true;
+      var parent = strand.parent, root = strand.root;
+      if (parent === self.propSlot) { parent = self.prop.parent; root = root.map(function (v, i) { return v + self.prop.offset[i]; }); }
+      self.directParts.push([parent, obj, root]);
+    });
+  });
+  this.directObjects = this.directParts.map(function (p) { return p[1]; });
+  var vertexStrands = this.strands.filter(function (s) { return !s.rigidObjects.length; });
+  this.targetBones = {};
+  vertexStrands.forEach(function (s) { Object.keys(s.copies).forEach(function (obj) { self.targetBones[obj] = s.parent; }); });
+  this.drawOffsets = {};
+  vertexStrands.forEach(function (s) {
+    if (s.separateDraw) Object.keys(s.copies).forEach(function (obj) { self.drawOffsets[obj] = s.root; });
+  });
+  this.targets = {};
+  this.strands.forEach(function (s) { Object.keys(s.copies).forEach(function (obj) { self.targets[obj] = true; }); });
+  if (this.prop) this.targets[this.prop.obj] = true;
+  if (vertexStrands.some(function (s) { return Object.keys(s.copies).some(function (obj) { return self.targetBones[obj] !== s.parent; }); }))
+    err("Conflicting vertex update coordinate spaces");
+  if (this.prop) {
+    this.directParts.forEach(function (part) {
+      var obj = part[1];
+      if (self.targetBones[obj] === self.propSlot) { self.targetBones[obj] = part[0]; self.drawOffsets[obj] = part[2]; }
+    });
+  }
+  var contactBones = {};
+  this.strands.forEach(function (s) { s.contacts.forEach(function (g) { contactBones[g[0]] = true; }); });
+  this.extended = {};
+  Object.keys(contactBones).forEach(function (k) { if (Number(k) >= 128) self.extended[k] = CONTACT_FRAMES[k]; });
+  var parents = {};
+  Object.keys(this.extended).forEach(function (k) { parents[self.extended[k][0]] = true; });
+  var wc = {};
+  this.strands.forEach(function (s) { wc[s.parent === self.propSlot ? self.prop.parent : s.parent] = true; });
+  Object.keys(contactBones).forEach(function (k) { if (Number(k) < 128) wc[k] = true; });
+  Object.keys(parents).forEach(function (k) { wc[k] = true; });
+  this.worldCount = 1 + Math.max.apply(null, Object.keys(wc).map(Number));
+  var tables = {};
+  this.strands.forEach(function (s) {
+    Object.keys(s.surfaces).forEach(function (obj) { (tables[obj] = tables[obj] || []).push(s.surfaces[obj]); });
+  });
+  this.surfaces = {};
+  Object.keys(tables).forEach(function (obj) {
+    self.surfaces[obj] = tables[obj].length === 1 ? tables[obj][0] : new StrandSurfaces(tables[obj]);
+  });
+  this.links = this.strands.map(function () { return null; });
+  this.attached = [];
+  this.strands.forEach(function (s) { if (s.anchorSource) self.attached.push([s, s.root]); });
+}
+KasumiHair.prototype.updateAnchors = function (chest, clip, tick) {
+  if (!chest) return;
+  this.attached.forEach(function (pair) {
+    var strand = pair[0], rest = pair[1];
+    var obj = strand.anchorSource[0], vertex = strand.anchorSource[1];
+    if (obj !== chest.obj || !(vertex in chest.shapes)) return;
+    strand.root = tick ? Disc2Chest.position(chest.shapes[vertex], chest.weight(clip, tick - 1)) : rest;
+    if (strand.separateDraw) {
+      var self = this;
+      strand.drawObjects.forEach(function (oid) { self.drawOffsets[oid] = strand.root; });
+    }
+  }, this);
+};
+KasumiHair.prototype.step = function (worldsIn, emitVertices) {
+  if (emitVertices === undefined) emitVertices = true;
+  var worlds = worldsIn.slice(0, this.worldCount);
+  var inverses = worlds.map(function (m) { return fhVec(inverseAffine(m)); });
+  worlds = worlds.map(function (m) { return fhVec(m); });
+  var self = this;
+  var useDict = Object.keys(this.extended).length || this.prop;
+  var wMap = worlds, iMap = inverses;
+  if (useDict) {
+    wMap = {}; iMap = {};
+    worlds.forEach(function (m, i) { wMap[i] = m; });
+    inverses.forEach(function (m, i) { iMap[i] = m; });
+    if (this.prop) {
+      var pm = this.prop.matrix(wMap, this.ultimate);
+      wMap[this.propSlot] = pm;
+      iMap[this.propSlot] = contactInverse(pm, !this.ultimate);
+    }
+    var self = this;
+    Object.keys(this.extended).forEach(function (slot) {
+      var pr = self.extended[slot];
+      var frame = disc2ContactFrame(wMap[pr[0]], pr[1]);
+      wMap[slot] = frame[0]; iMap[slot] = frame[1];
+    });
+  }
+  var self2 = this;
+  this.links = this.strands.map(function (s, i) { return fhNextLinks(s, self2.links[i], wMap, iMap, self2.ultimate); });
+  if (!emitVertices) return undefined;
+  var positions = {};
+  Object.keys(this.targets).forEach(function (oid) { positions[oid] = {}; });
+  this.strands.forEach(function (strand, si) {
+    if (strand.rigidObjects.length) return;
+    var links = self2.links[si];
+    var origin = strand.separateDraw ? [0, 0, 0] : strand.root;
+    var frames = fhVertexFrames(origin, links, iMap[strand.parent], self2.ultimate);
+    frames.forEach(function (matrix, i) {
+      Object.keys(strand.copies).forEach(function (oid) {
+        var rings = strand.copies[oid];
+        var ring = rings[i];
+        if (!ring) return;
+        Object.keys(ring).forEach(function (vertex) {
+          positions[oid][vertex] = fhBoneTransform(matrix, ring[vertex], true, self2.ultimate);
+        });
+      });
+    });
+  });
+  return positions;
+};
+KasumiHair.prototype.rigidMatrices = function (worlds) {
+  if (!Object.keys(this.rigidIndices).length) return {};
+  var result = {}, self = this;
+  var propMatrix = this.prop ? this.prop.matrix(worlds, this.ultimate) : null;
+  if (this.prop) result[0] = propMatrix;
+  var drawIndex = this.prop ? 1 : 0;
+  this.strands.forEach(function (strand) {
+    if (strand.rigidObjects.length) {
+      var parent = strand.parent === self.propSlot ? propMatrix : worlds[strand.parent];
+      var inverse = strand.parent === self.propSlot
+        ? contactInverse(parent, !self.ultimate)
+        : fhVec(inverseAffine(parent));
+      var matrices = self.ultimate
+        ? rigidStrandMatrices(parent, inverse, strand, self.links[self.strands.indexOf(strand)])
+        : disc3RigidMatrices(parent, inverse, strand, self.links[self.strands.indexOf(strand)]);
+      matrices.forEach(function (matrix, k) { result[drawIndex + k] = matrix; });
+    }
+    drawIndex += strand.drawObjects.length;
+  });
+  return result;
+};
+function fhUpperOffsets(rig, ultimate, count, select) {
+  if (select === undefined) select = 5;
+  var table = rig.word(rig.pos((ultimate ? 0x6978e0 : 0x2dc578) + select * 4));
+  var out = [];
+  for (var i = 0; i < count; i++) out.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+  return out;
+}
+
+
+/* ================= fighting titles: fighting_cloth.py =================
+   CAT bindings, particle surfaces and cloth meshes shared by the fighting
+   games, plus doa2u_skirt.py (Disc 2 cloth) and doa3_cloth.py /
+   doa3_skirt.py (DOA3 cloth and skirt contact). Ported from the repo
+   originals. Class-level panel tables are attached after the classes. */
+function SkirtBinding(levels, targets, copies, offsetDraw, tangentOffsets) {
+  this.levels = levels; this.targets = targets; this.copies = copies;
+  this.offsetDraw = offsetDraw; this.tangentOffsets = tangentOffsets;
+  this.turnColumns = null;
+}
+SkirtBinding.read = function (section, pos, vertexCount, stride) {
+  stride = stride || 32;
+  var columns = section[pos + 5], levels = section[pos + 6];
+  if (!columns || !levels) err("Empty cloth particle grid");
+  var dest = u32(DV(section), pos + 0x44);
+  var flags = u32(DV(section), pos + 8);
+  var offsets = u32(DV(section), pos + 0x58);
+  var offsetDraw = !!(flags & 0x180 && offsets);
+  var tangentOffsets = offsetDraw && !!(flags & 0x100);
+  var targets = {}, copiesByPoint = [], seamVertices = {};
+  for (var particle = 0; particle < columns * levels; particle++) {
+    var displacements = [];
+    if (offsetDraw) {
+      while (true) {
+        var xyzv = munpack(section, offsets, "3f"); offsets += 16;
+        if (xyzv[0] === 999) break;
+        if (!xyzv.every(isFinite)) err("Invalid cloth vertex offset");
+        displacements.push(xyzv);
+      }
+    } else displacements.push([0, 0, 0]);
+    var copies = [];
+    for (var di = 0; di < displacements.length; di++) {
+      var delta = displacements[di], vertices = [];
+      while (true) {
+        var entry = u32(DV(section), dest);
+        if (entry === 0xffffffff) break;
+        dest += 4;
+        var vertex = Math.floor(entry / stride), more = entry % stride;
+        if (vertex >= vertexCount || more > 1) err("Unexpected cloth vertex list");
+        if (vertex in targets) {
+          var level = particle - (columns - 1) * levels;
+          if (seamVertices[vertex] !== level) err("Unexpected overlapping cloth vertex");
+          delete seamVertices[vertex];
+        } else if (section[pos] === 1 && (flags & 2) && !offsetDraw && particle < levels) {
+          seamVertices[vertex] = particle;
+        }
+        targets[vertex] = true;
+        vertices.push(vertex);
+        if (!more) break;
+      }
+      if (vertices.length) copies.push([delta, vertices]);
+    }
+    copiesByPoint.push(copies);
+  }
+  if (tangentOffsets && levels < 2) err("Tangent-based skirt requires at least two levels");
+  return new SkirtBinding(levels, targets, copiesByPoint, offsetDraw, tangentOffsets);
+};
+SkirtBinding.prototype.positions = function (points) {
+  if (points.length !== this.copies.length) err("Incorrect cloth particle count");
+  var positions = {}, tangent = null, segment = null;
+  for (var i = 0; i < this.copies.length; i++) {
+    var groups = this.copies[i], local = points[i];
+    var xaxis, yaxis, zaxis;
+    if (this.tangentOffsets) {
+      var level = i % this.levels;
+      if (level < this.levels - 1) {
+        segment = fhSub(points[i + 1], local);
+        tangent = level ? fhAdd(tangent, segment) : segment;
+      } else {
+        tangent = segment;
+      }
+      yaxis = fhNormalized(tangent.map(function (v) { return -v; }), 1, true);
+      zaxis = fhNormalized([0, tangent[2], -tangent[1]], 1, true);
+      xaxis = [f32(f32(yaxis[1] * zaxis[2]) - f32(yaxis[2] * zaxis[1])), f32(-yaxis[0] * zaxis[2]), f32(yaxis[0] * zaxis[1])];
+    }
+    for (var gi = 0; gi < groups.length; gi++) {
+      var delta = groups[gi][0], vertices = groups[gi][1], point = local;
+      if (this.offsetDraw && !this.tangentOffsets) point = fhAdd(local, delta);
+      else if (delta.some(function (v) { return !!v; })) {
+        point = fhAdd(local, fhAdd(fhScale(xaxis, delta[0]), fhAdd(fhScale(yaxis, delta[1]), fhScale(zaxis, delta[2]))));
+      }
+      vertices.forEach(function (v) { positions[v] = point; });
+    }
+  }
+  return positions;
+};
+/* Disc3Binding (doa3_cloth.py). */
+function Disc3Binding(levels, targets, copies, offsetDraw, tangentOffsets) {
+  SkirtBinding.call(this, levels, targets, copies, offsetDraw, tangentOffsets);
+}
+Disc3Binding.prototype = Object.create(SkirtBinding.prototype);
+Disc3Binding.read = function (section, pos, vertexCount, stride) {
+  var binding = SkirtBinding.read(section, pos, vertexCount, stride);
+  var out = new Disc3Binding(binding.levels, binding.targets, binding.copies, binding.offsetDraw, binding.tangentOffsets);
+  out.turnColumns = null;
+  if (section[pos + 1] === 2 && binding.offsetDraw && u32(DV(section), pos + 0x54)) {
+    var start = u32(DV(section), pos + 0x40);
+    var xs = [];
+    for (var i = 0; i < section[pos + 5]; i++) xs.push(f32r(DV(section), start + 16 * i));
+    out.turnColumns = [xs.indexOf(Math.min.apply(null, xs)), xs.indexOf(Math.max.apply(null, xs))];
+  }
+  return out;
+};
+Disc3Binding.prototype.positions = function (points) {
+  if (this.turnColumns === null) return SkirtBinding.prototype.positions.call(this, points);
+  var left = this.turnColumns[0] * this.levels, right = this.turnColumns[1] * this.levels;
+  var turns = [];
+  for (var level = 0; level < this.levels; level++) {
+    var a = points[left + level], b = points[right + level];
+    var phase = Math.trunc(Math.atan2(b[0] - a[0], b[2] - a[2]) * f32(-65536 / (Math.PI * 2)));
+    var theta = (-16384 - phase) * f32((Math.PI * 2) / 65536);
+    turns.push([f32(Math.sin(theta)), f32(Math.cos(theta))]);
+  }
+  var positions = {}, cursor = 0;
+  for (var pi = 0; pi < points.length; pi++) {
+    var point = points[pi], groups = this.copies[pi];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var delta = groups[gi][0], vertices = groups[gi][1];
+      var sn = turns[cursor][0], cs = turns[cursor][1];
+      cursor = (cursor + 1) % this.levels;
+      var displacement = [delta[0] * cs + delta[2] * sn, delta[1], delta[2] * cs - delta[0] * sn];
+      var current = fhAdd(point, displacement);
+      vertices.forEach(function (v) { positions[v] = current; });
+    }
+  }
+  return positions;
+};
+function ClothMesh(pieces) {
+  this.pieces = pieces;
+  this.obj = pieces[0].obj; this.parent = pieces[0].parent;
+  this.worldCount = Math.max.apply(null, pieces.map(function (p) { return p.worldCount; }));
+  this.representatives = {}; this.restNormals = {}; this.restPositions = {};
+  var sources = {}, targets = {}, splitJoints = {}, self = this;
+  pieces.forEach(function (piece) {
+    var reads = {};
+    if (piece.surface) Object.keys(piece.surface.sources).forEach(function (k) { var v = piece.surface.sources[k]; if (v !== null) reads[v] = true; });
+    var shared = Object.keys(self.representatives).filter(function (v) { return v in piece.representatives; });
+    var sharedReadsTargets = Object.keys(sources).some(function (v) { return v in piece.binding.targets; }) ||
+      Object.keys(targets).some(function (v) { return v in reads; });
+    if (piece.parent !== self.parent || piece.obj !== self.obj ||
+        (shared.length && piece.ultimate) || sharedReadsTargets ||
+        shared.some(function (v) { return !(v in self.restNormals && v in piece.restNormals); }) ||
+        shared.some(function (v) { return (v in targets) || (v in piece.binding.targets); }))
+      err("Cloth simulations on this mesh depend on each other");
+    var previous = {}, following = {};
+    shared.forEach(function (v) { previous[self.representatives[v]] = true; following[piece.representatives[v]] = true; });
+    Object.keys(self.representatives).forEach(function (v) { if (self.representatives[v] in previous) splitJoints[v] = true; });
+    Object.keys(piece.representatives).forEach(function (v) { if (piece.representatives[v] in following) splitJoints[v] = true; });
+    Object.keys(piece.representatives).forEach(function (v) { self.representatives[v] = piece.representatives[v]; });
+    Object.keys(piece.restNormals).forEach(function (v) { self.restNormals[v] = piece.restNormals[v]; });
+    Object.keys(piece.restPositions).forEach(function (v) { self.restPositions[v] = piece.restPositions[v]; });
+    Object.keys(piece.binding.targets).forEach(function (v) { targets[v] = true; });
+    Object.keys(reads).forEach(function (v) { sources[v] = true; });
+  });
+  Object.keys(splitJoints).forEach(function (v) { self.representatives[v] = Number(v); });
+  var ns = Object.keys(sources).filter(function (v) { return !(v in targets) && v !== "null"; });
+  this.normalSources = ns.map(Number);
+}
+ClothMesh.prototype.reset = function () { this.pieces.forEach(function (p) { p.reset(); }); };
+ClothMesh.prototype.step = function (worlds) { this.pieces.forEach(function (p) { p.step(worlds); }); };
+ClothMesh.prototype.vertices = function (worlds, preceding) {
+  var positions = {}, normals = {};
+  this.pieces.forEach(function (piece) {
+    var r = piece.vertices(worlds, preceding);
+    Object.keys(r[0]).forEach(function (v) { positions[v] = r[0][v]; });
+    Object.keys(r[1]).forEach(function (v) { normals[v] = r[1][v]; });
+  });
+  return [positions, normals];
+};
+ClothMesh.prototype.bake = function (model, worlds) {
+  var out = model;
+  this.pieces.forEach(function (piece) { out = piece.bake(out, worlds); });
+  return out;
+};
+/* PelvisCloth (fighting_cloth.py). Subclass statics (stems, panels, ...)
+   are attached to Disc2Skirt / Disc3Skirt below the class definitions. */
+function PelvisCloth(model, section, pos, opts) {
+  opts = opts || {};
+  var objectMask = opts.objectMask !== undefined ? opts.objectMask : 255;
+  var stride = opts.stride || 32;
+  var cls = this.constructor;
+  this.parent = section[pos + 2];
+  var colsLevels = [section[pos + 4], section[pos + 5], section[pos + 6]];
+  this.obj = colsLevels[0] & objectMask;
+  var columns = colsLevels[1], levels = colsLevels[2];
+  this.columns = columns; this.levels = levels;
+  this.openStrip = section[pos] === 1;
+  var i;
+  if (this.openStrip) {
+    var pivot = section[pos + 7];
+    pivot = pivot === 255 ? Math.floor(columns / 2) : pivot;
+    if (pivot >= columns) err("Invalid open cloth center column");
+    this.edges = [];
+    for (i = 0; i < pivot; i++) this.edges.push([i, i + 1]);
+    for (i = columns - 1; i > pivot; i--) this.edges.push([i, i - 1]);
+  } else {
+    this.edges = [];
+    for (i = 0; i < columns; i++) this.edges.push([i, i - 1]);
+  }
+  this.flags = u32(DV(section), pos + 8);
+  this.joinedLevels = 0; this.joinedEdges = [];
+  if (this.openStrip && (this.flags & 2)) {
+    this.joinedLevels = 1 + (this.ultimate ? (this.flags >>> 28) : 0);
+    if (columns < 3 || this.joinedLevels >= levels) err("Invalid joined cloth dimensions");
+    this.joinedEdges = [];
+    for (i = 0; i < columns - 1; i++) this.joinedEdges.push([i, i - 1]);
+  }
+  var prm = munpack(section, pos + 12, "10f");
+  var defaultLen = prm[0], gravity = prm[1];
+  this.follow = prm[2]; this.damping = prm[3];
+  var radial = prm[4], vertical = prm[5];
+  this.decay = prm[6]; this.bend = prm[7]; this.limit = prm[9];
+  this.gravity = f32(gravity * 0.5);
+  var ptrs = munpack(section, pos + 0x34, "7I");
+  var horizontal = ptrs[0], lengthsP = ptrs[1], anglesP = ptrs[2], rootsP = ptrs[3], contactsP = ptrs[5], normalsP = ptrs[6];
+  this.rings = horizontal ? munpack(section, horizontal, levels + "f") : range(levels).map(function () { return defaultLen; });
+  this.lengths = lengthsP ? munpack(section, lengthsP, columns + "f") : range(columns).map(function () { return defaultLen; });
+  this.roots = [];
+  for (i = 0; i < columns; i++) this.roots.push(munpack(section, rootsP + 16 * i, "3f"));
+  this.lengths = this.lengths.map(function (l) { return l === 99 ? defaultLen : l; });
+  this.bias = this.roots.map(function (root, ci) {
+    var angle = anglesP ? i32(DV(section), anglesP + 4 * ci) : -1;
+    return cls.prototype.columnBias.call(this, angle, root, radial, vertical);
+  }, this);
+  this.contacts = [];
+  var contacts = contactsP;
+  while (contacts && section[contacts + 1] !== 255) {
+    var bone = section[contacts], kind = section[contacts + 1];
+    var args = munpack(section, contacts + 4, "6f");
+    this.contacts.push([bone, kind, args]);
+    contacts += 28;
+  }
+  this.pointContacts = [];
+  this.contacts.forEach(function (c) {
+    var last = this.pointContacts[this.pointContacts.length - 1];
+    if (last && last[0] === c[0]) last[1].push(c); else this.pointContacts.push([c[0], [c]]);
+  }, this);
+  var bonesSet = {};
+  this.contacts.forEach(function (c) { bonesSet[c[0]] = true; });
+  this.bones = Object.keys(bonesSet).map(Number);
+  var frames = cls.contactFrames || {};
+  this.extended = {};
+  this.bones.forEach(function (bone) { if (bone >= 128 && frames[bone]) this.extended[bone] = frames[bone]; }, this);
+  var ordinary = this.bones.filter(function (b) { return b < 128; });
+  var extParents = Object.keys(this.extended).map(function (k) { return this.extended[k][0]; }, this);
+  this.worldCount = Math.max.apply(null, ordinary.concat(extParents, [this.parent])) + 1;
+  var headerPtr = u32(DV(model), 40 + 4 * this.obj);
+  var hs = munpack(model, headerPtr + this.vertexHeader, "2I");
+  var count = hs[0]; this.stream = hs[1];
+  this.recordOffset = pos;
+  this.binding = cls.bindingType.read(section, pos, count, stride);
+  this.particleNormals = this.ultimate
+    ? (!!section[pos + 3] && !(this.flags & 0x180))
+    : section[pos + 1] === 2;
+  if (normalsP && this.particleNormals) {
+    this.surface = cls.surfaceType.read(section, normalsP, model, this.stream, count, { particleCount: this.binding.copies.length });
+  } else {
+    this.surface = normalsP ? cls.surfaceType.read(section, normalsP, model, this.stream, count) : null;
+  }
+  var self = this;
+  this.restNormals = {};
+  if (this.surface) Object.keys(this.surface.destinations).forEach(function (v) {
+    self.restNormals[v] = munpack(model, self.stream + 32 * Number(v) + 12, "3f");
+  });
+  var keys = {};
+  this.binding.copies.forEach(function (groups, gi) {
+    groups.forEach(function (g) {
+      g[1].forEach(function (v) { keys[v] = [gi, g[0]]; });
+    });
+  });
+  this.representatives = {};
+  var seen = {};
+  var allVerts = Object.keys(keys).concat(Object.keys(this.restNormals)).map(Number).sort(function (a, b) { return a - b; });
+  var seenKeys = {};
+  allVerts.forEach(function (v) {
+    var origin = (v in keys) ? keys[v] : self.surface.rest[v];
+    var normal = (v in self.restNormals) ? [self.surface.destinations[v], self.restNormals[v]] : null;
+    var key = JSON.stringify([origin, normal]);
+    if (!(key in seenKeys)) seenKeys[key] = v;
+    self.representatives[v] = seenKeys[key];
+  });
+  this.restPositions = this.surface ? this.surface.rest : {};
+  this.normalSources = this.surface
+    ? Object.keys(this.surface.sources).map(function (k) { return self.surface.sources[k]; })
+        .filter(function (v, idx, arr) { return v !== null && !(v in self.binding.targets) && arr.indexOf(v) === idx; })
+    : [];
+  this.reset();
+}
+PelvisCloth.prototype.columnBias = function (angle, root, radial, vertical) {
+  /* Overridden per title (Disc 2 below, Disc 3 on the subclass). */
+  return [radial, -vertical, 0];
+};
+PelvisCloth.prototype.keepCollapsedNormals = function (model) {
+  this.fixedZeroNormals = {};
+  var self = this;
+  Object.keys(this.binding.targets).forEach(function (v) {
+    if (v in self.restNormals) return;
+    var normal = munpack(model, self.stream + 32 * Number(v) + 12, "3f");
+    if (normal[0] === 0 && normal[1] === 0 && normal[2] === 0) {
+      self.fixedZeroNormals[v] = normal;
+      self.restNormals[v] = normal;
+      self.representatives[v] = Number(v);
+    }
+  });
+};
+PelvisCloth.prototype.reset = function () { this.history = null; this.hem = null; this.initial = true; };
+PelvisCloth.prototype.storeLevel = function (updated, root, ring, velocities, shifts, bias, joined) {
+  var nextBias = bias.slice(0, ring.length).map(function (p) { return fhScale(p, this.decay); }, this);
+  if (joined) {
+    root = root.concat([root[0]]);
+    ring = ring.concat([ring[0]]);
+    velocities = velocities.concat([[0, 0, 0]]);
+    shifts = shifts.concat([[0, 0, 0]]);
+    nextBias = nextBias.concat([bias[bias.length - 1]]);
+  }
+  updated.push(root.map(function (r, i) { return [r, ring[i], velocities[i], shifts[i]]; }));
+  return [root.map(function (r, i) { return fhAdd(r, ring[i]); }), nextBias];
+};
+PelvisCloth.prototype.vertices = function (worlds, preceding) {
+  var inverse = fhVec(inverseAffine(worlds[this.parent]));
+  var points = [];
+  for (var i = 0; i < this.hem.length; i++) {
+    for (var ri = 1; ri < this.history.length; ri++) points.push(fhBoneTransform(inverse, this.history[ri][i][0], true, this.ultimate));
+    points.push(fhBoneTransform(inverse, this.hem[i], true, this.ultimate));
+  }
+  var positions = this.binding.positions(points);
+  var normals = this.restNormals;
+  if (this.surface && !this.initial) {
+    var inputs = preceding ? Object.assign({}, preceding, positions) : positions;
+    normals = this.particleNormals ? this.surface.normals(inputs, points) : this.surface.normals(inputs);
+  }
+  if (this.fixedZeroNormals) normals = Object.assign({}, this.fixedZeroNormals, normals);
+  return [positions, normals];
+};
+PelvisCloth.prototype.bake = function (model, worlds) {
+  var r = this.vertices(worlds);
+  var positions = r[0], normals = r[1];
+  var result = new Uint8Array(model), rd = DV(result), self = this;
+  Object.keys(positions).forEach(function (v) {
+    var o = self.stream + 32 * Number(v), p = positions[v];
+    for (var k = 0; k < 3; k++) rd.setFloat32(o + 4 * k, p[k], true);
+  });
+  Object.keys(normals).forEach(function (v) {
+    var o = self.stream + 32 * Number(v) + 12, n = normals[v];
+    for (var k = 0; k < 3; k++) rd.setFloat32(o + 4 * k, n[k], true);
+  });
+  return result;
+};
+PelvisCloth.forActor = function (model, cat, stem) {
+  var cls = this;
+  var skirt = cls.forCostume(model, cat, stem);
+  var result = skirt ? (function () { var o = {}; o[skirt.obj] = skirt; return o; })() : {};
+  var stemL = stem.toLowerCase();
+  var required = (cls.panels && cls.panels[stemL]) || [];
+  var requiredSet = {};
+  required.forEach(function (pr) { requiredSet[pr[0] + "," + pr[1]] = true; });
+  var opened = {};
+  ((cls.openPanels && cls.openPanels[stemL]) || []).forEach(function (t) { opened[t.join(",")] = true; });
+  var axisPanels = {};
+  ((cls.axisPanels && cls.axisPanels[stemL]) || []).forEach(function (t) { axisPanels[t.join(",")] = true; });
+  var separatePanels = {};
+  ((cls.separatePanels && cls.separatePanels[stemL]) || []).forEach(function (t) { separatePanels[t.join(",")] = true; });
+  ((cls.opaquePrimaryPanels && cls.opaquePrimaryPanels[stemL]) || []).forEach(function (t) { separatePanels[t.join(",")] = true; });
+  if (!Object.keys(requiredSet).length && !Object.keys(opened).length && !Object.keys(axisPanels).length && !Object.keys(separatePanels).length)
+    return result;
+  var se = munpack(cat, 8, "2I"), start = se[0], end = se[1];
+  var section = cat.subarray(start, end);
+  var matched = {}, parts = {};
+  Object.keys(result).forEach(function (obj) { parts[obj] = [result[obj]]; });
+  var terminated = false;
+  for (var at = 0; at + 7 < section.length; at += 8) {
+    var kp = munpack(section, at, "2I"), kind = kp[0], pos = kp[1];
+    if (kind === 255) { terminated = true; break; }
+    if (kind !== 2) continue;
+    var mode = section[pos], space = section[pos + 1], parent = section[pos + 2], separate = section[pos + 3], obj = section[pos + 4];
+    var slotKey = Math.floor(at / 8) + "," + parent + "," + obj;
+    if ((mode === 0 && space === 1 && separate === 0) && (parent + "," + obj) in requiredSet) {
+      if ((parent + "," + obj) in matched || (obj in result)) err("Unexpected duplicate closed garment record");
+      matched[parent + "," + obj] = true;
+    } else if ((mode === 1 && space === 1 && separate === 0) && (slotKey in opened)) {
+      delete opened[slotKey];
+    } else if ((mode === 1 && space === 1 && separate === 1) && (slotKey in separatePanels)) {
+      delete separatePanels[slotKey];
+    } else if (space === 2 && (mode === 0 || mode === 1) && !separate && (slotKey in axisPanels)) {
+      delete axisPanels[slotKey];
+    } else continue;
+    var piece = new cls(model, section, pos);
+    if (((cls.collapsedNormalPanels && cls.collapsedNormalPanels[stemL]) || []).indexOf(Math.floor(at / 8)) >= 0)
+      piece.keepCollapsedNormals(model);
+    (parts[obj] = parts[obj] || []).push(piece);
+  }
+  if (!terminated) err("Unterminated secondary directory");
+  if (Object.keys(matched).length !== Object.keys(requiredSet).length ||
+      Object.keys(opened).length || Object.keys(axisPanels).length || Object.keys(separatePanels).length)
+    err("Missing garment record");
+  var out = {};
+  Object.keys(parts).forEach(function (obj) {
+    out[obj] = parts[obj].length === 1 ? parts[obj][0] : new ClothMesh(parts[obj]);
+  });
+  return out;
+};
+PelvisCloth.forCostume = function (model, cat, stem) {
+  var cls = this;
+  if (!cls.stems || cls.stems.indexOf(stem.toLowerCase()) < 0) return null;
+  var se = munpack(cat, 8, "2I"), start = se[0], end = se[1];
+  var section = cat.subarray(start, end);
+  var records = [], terminated = false;
+  for (var at = 0; at + 7 < section.length; at += 8) {
+    var kp = munpack(section, at, "2I"), kind = kp[0], pos = kp[1];
+    if (kind === 255) { terminated = true; break; }
+    if (kind === 2 && section[pos] === 0 && section[pos + 1] === 1 && section[pos + 2] === 2 && section[pos + 3] === 0)
+      records.push(pos);
+  }
+  if (!terminated) err("Unterminated cloth directory");
+  if (records.length !== 1) err("Expected one pelvis-attached skirt");
+  return new cls(model, section, records[0]);
+};
+
+/* ================= fighting titles: doa2u_skirt.py ================= */
+function dotReversed(a, b) {
+  var total = f32(a[a.length - 1] * b[b.length - 1]);
+  for (var i = a.length - 2; i >= 0; i--) total = f32(total + f32(a[i] * b[i]));
+  return total;
+}
+function closestOnEdge(origin, edge) {
+  var squared = dotReversed(edge, edge);
+  if (!squared) return null;
+  return Math.max(0, Math.min(1, f32(-dotReversed(origin, edge) / squared)));
+}
+function projectEdge(kind, args, a, b) {
+  if (kind === 8) return [a, b, false];
+  var delta = a.map(function (x, i) { return f32(b[i] - x); });
+  var outward, order, radii, radius, t;
+  if (kind === 4) {
+    var center = args.slice(0, 3); radii = args.slice(3, 6);
+    var inv = radii.map(function (r) { return f32(1 / r); });
+    var origin = a.map(function (x, i) { return f32(f32(x - center[i]) * inv[i]); });
+    var edge = delta.map(function (d, i) { return f32(d * inv[i]); });
+    t = closestOnEdge(origin, edge);
+    if (t === null) return [a, b, false];
+    outward = origin.map(function (x, i) { return f32(x + f32(t * edge[i])); });
+    radius = 1; order = outward;
+  } else if (kind === 3) {
+    radius = args[3];
+    var origin3 = fhSub(a, args.slice(0, 3));
+    t = closestOnEdge(origin3, delta);
+    if (t === null) return [a, b, false];
+    outward = fhAdd(origin3, fhScale(delta, t));
+    order = outward; radii = [1, 1, 1];
+  } else if (kind === 2 || kind === 7) {
+    var i2, j2, k2, centerI, centerJ, bottom, top, low, high;
+    if (kind === 7) { i2 = 0; j2 = 1; k2 = 2; centerI = args[0]; centerJ = args[1]; bottom = args[2]; top = args[3]; low = args[4]; high = args[5]; }
+    else {
+      var axm = [[2, 1, 0], [0, 2, 1], [0, 1, 2]][Math.trunc(args[0])];
+      i2 = axm[0]; j2 = axm[1]; k2 = axm[2];
+      centerI = args[1]; centerJ = args[2]; bottom = top = radius = args[3]; low = args[4]; high = args[5];
+    }
+    var origin2 = [0, 0];
+    origin2[0] = f32(a[i2] - centerI); origin2[1] = f32(a[j2] - centerJ);
+    t = closestOnEdge(origin2, [delta[i2], delta[j2]]);
+    if (t === null) return [a, b, false];
+    var height = f32(a[k2] + f32(t * delta[k2]));
+    outward = [0, 0, 0];
+    outward[i2] = f32(origin2[0] + f32(t * delta[i2]));
+    outward[j2] = f32(origin2[1] + f32(t * delta[j2]));
+    var cap = height > high ? high : Math.max(low, height);
+    outward[k2] = f32(height - cap);
+    if (kind === 7 && low <= height && height <= high) {
+      var fraction = f32(f32(height - low) / f32(high - low));
+      radius = f32(bottom + f32(fraction * f32(top - bottom)));
+    } else {
+      radius = height > high ? top : bottom;
+    }
+    order = [outward[i2], outward[j2], outward[k2]];
+    radii = [1, 1, 1];
+  } else {
+    err("Unsupported Disc 2 skirt contact " + kind);
+  }
+  var distance = ultimateLength(order);
+  if (distance >= radius) return [a, b, false];
+  var factor = distance ? f32(f32(radius - distance) / distance) : 1;
+  var correction = outward.map(function (d, i) { return f32(f32(d * factor) * radii[i]); });
+  return [a.map(function (x, i) { return f32(x + correction[i]); }),
+          b.map(function (x, i) { return f32(x + correction[i]); }), true];
+}
+function limitFloor(direction, anchorY, length, floor) {
+  var x = direction[0], y = direction[1], z = direction[2];
+  y = Math.max(-length, Math.min(length, y));
+  if (f32(anchorY + y) < floor) {
+    y = Math.min(f32(floor - anchorY), length);
+    if (y === length) return [0, y, 0];
+    var squared = Math.abs(f32(f32(length * length) - f32(y * y)));
+    var horizontal = f32(squared * ultimateInverseLength(squared));
+    var n = fhNormalized([(x || z) ? x : 1, 0, z], horizontal, true);
+    x = n[0]; z = n[2];
+  }
+  return [x, y, z];
+}
+function columnAngle(angle, root) {
+  return angle === -1 ? strandAngleUnits(root[2], root[0]) : angle + 16384;
+}
+function ColumnLimit(section, pos, levels) {
+  var hdr = [u32(DV(section), pos), f32r(DV(section), pos + 4), f32r(DV(section), pos + 8),
+             i32(DV(section), pos + 12), f32r(DV(section), pos + 16), f32r(DV(section), pos + 20)];
+  this.angleLimit = hdr[3];
+  var inner = hdr[4], outer = hdr[5];
+  var tail = munpack(section, pos + 0x20, "3f");
+  var twistStart = tail[0];
+  this.advance = tail[2];
+  if (hdr[0] !== 1 || Math.abs(f32(levels * this.advance)) > twistStart) err("Unsupported rotating cloth constraint");
+  this.radius = f32(outer - inner);
+  this.center = [hdr[1], hdr[2]];
+  this.inner = inner;
+}
+ColumnLimit.prototype.column = function (angle, root) {
+  var a = columnAngle(angle, root);
+  var sc = sineCosineUnits(a);
+  return [a, f32(this.center[0] + sc[1] * this.inner), f32(this.center[1] + sc[0] * this.inner)];
+};
+ColumnLimit.prototype.direction = function (column, root, direction, height) {
+  var x = direction[0], dy = direction[1], z = direction[2];
+  var endHeight = f32(height + dy);
+  var bound = f32(height + this.advance);
+  if ((this.advance > 0 && endHeight < bound) || (this.advance < 0 && endHeight > bound)) {
+    dy = f32(f32(bound - endHeight) + dy);
+    endHeight = bound;
+  }
+  var angle = column[0], cx = column[1], cz = column[2];
+  var rx = f32(x + root[0] - cx), rz = f32(z + root[2] - cz);
+  var delta = (strandAngleUnits(rz, rx) - angle) & 0xffff;
+  if (delta > 32768) delta -= 65536;
+  var correction = Math.max(-this.angleLimit, Math.min(this.angleLimit, delta)) - delta;
+  if (correction) {
+    var sc = sineCosineUnits(correction);
+    var nrx = f32(f32(sc[1] * rx) - sc[0] * rz), nrz = f32(f32(sc[0] * rx) + sc[1] * rz);
+    rx = nrx; rz = nrz;
+  }
+  var distance = ultimateLength([rx, 0, rz]);
+  if (distance > this.radius) {
+    var factor = f32(this.radius / distance);
+    rx = f32(rx * factor); rz = f32(rz * factor);
+  }
+  if (correction || distance > this.radius) {
+    x = f32(f32(rx - root[0]) + cx); z = f32(f32(rz - root[2]) + cz);
+  }
+  return [[x, dy, z], endHeight];
+};
+function Disc2ClothAnchors(cloths, chest, model, cat) {
+  this.chest = chest;
+  this.columns = [];
+  if (!chest || !(chest.obj in cloths)) return;
+  var cloth = cloths[chest.obj];
+  var se = munpack(cat, 8, "2I");
+  var section = cat.subarray(se[0], se[1]);
+  var pieces = cloth.pieces || [cloth];
+  var self = this;
+  pieces.forEach(function (piece) {
+    if (!(piece.flags & 8)) return;
+    var table = u32(DV(section), piece.recordOffset + 0x50);
+    var offsets = munpack(section, table, piece.roots.length + "I");
+    offsets.forEach(function (offset, column) {
+      if (offset === 0xffffffff) return;
+      var vertex = Math.floor(offset / 32), remainder = offset % 32;
+      if (remainder) err("Unaligned Disc 2 cloth anchor");
+      var forms = chest.shapes[vertex];
+      if (forms !== undefined) {
+        var rest = munpack(model, piece.stream + offset, "3f");
+        self.columns.push([piece, column, rest, forms]);
+      }
+    });
+  });
+}
+Disc2ClothAnchors.prototype.update = function (clip, frame) {
+  if (!this.columns.length) return;
+  var weight = frame ? this.chest.weight(clip, frame - 1) : null;
+  this.columns.forEach(function (col) {
+    var piece = col[0], column = col[1], rest = col[2], forms = col[3];
+    piece.particleRoots[column] = weight === null ? rest : Disc2Chest.position(forms, weight);
+  });
+};
+function Disc2Skirt(model, section, pos, opts) {
+  PelvisCloth.call(this, model, section, pos, opts);
+  this.particleRoots = this.roots.slice();
+  var offset = u32(DV(section), pos + 0x54);
+  this.limitColumns = null;
+  if (offset) {
+    this.columnLimit = new ColumnLimit(section, offset, this.rings.length);
+    var start = u32(DV(section), pos + 0x3c);
+    var angles = start ? munpackI(section, start, this.roots.length) : this.roots.map(function () { return -1; });
+    var self = this;
+    this.limitColumns = angles.map(function (angle, i) { return self.columnLimit.column(angle, self.roots[i]); });
+  }
+}
+Disc2Skirt.prototype = Object.create(PelvisCloth.prototype);
+Disc2Skirt.prototype.constructor = Disc2Skirt;
+Disc2Skirt.ultimate = true;
+Disc2Skirt.vertexHeader = 32;
+Disc2Skirt.contactFrames = CONTACT_FRAMES;
+Disc2Skirt.surfaceType = SecondarySurface;
+Disc2Skirt.bindingType = SkirtBinding;
+Object.defineProperties(Disc2Skirt.prototype, {
+  ultimate: { value: true }, vertexHeader: { value: 32 }
+});
+Disc2Skirt.prototype.columnBias = function (angle, root, radial, vertical) {
+  var sc = sineCosineUnits(columnAngle(angle, root));
+  return [f32(sc[1] * radial), -vertical, f32(sc[0] * radial)];
+};
+Disc2Skirt.prototype.applyContacts = function (ends, worlds, inverses, openLevel) {
+  this.contacts.forEach(function (c) {
+    var bone = c[0], kind = c[1], args = c[2];
+    var local = ends.map(function (p) { return fhBoneTransform(inverses[bone], p, true, true); });
+    for (var i = Math.trunc(openLevel); i < local.length; i++) {
+      /* i === 0 (closed strip) pairs the first point with the last:
+         the Python original's local[-1] wrap. */
+      var prev = i === 0 ? local.length - 1 : i - 1;
+      var r = projectEdge(kind, args, local[prev], local[i]);
+      local[prev] = r[0]; local[i] = r[1];
+    }
+    ends = local.map(function (p) { return fhBoneTransform(worlds[bone], p, true, true); });
+  });
+  return ends;
+};
+Disc2Skirt.prototype.step = function (worlds) {
+  this.initial = this.history === null;
+  var poses = {}, inverse = {}, self = this;
+  this.bones.forEach(function (bone) { if (bone < 128) { poses[bone] = worlds[bone]; inverse[bone] = fhVec(inverseAffine(worlds[bone])); } });
+  Object.keys(this.extended).forEach(function (slot) {
+    var pr = self.extended[slot];
+    var m = worlds[pr[0]].slice();
+    for (var axis = 0; axis < 3; axis++) if (pr[1][axis]) m = rotateUnits(m, axis, pr[1][axis], false);
+    poses[slot] = m;
+    inverse[slot] = contactInverse(m, false);
+  });
+  var root = this.particleRoots.map(function (p) { return fhBoneTransform(worlds[self.parent], p, true, true); });
+  var bias = this.bias.map(function (p) { return fhBoneTransform(worlds[self.parent], p, false, true); });
+  var heights = null, inverseParent = null;
+  if (this.limitColumns && !this.initial) {
+    heights = this.roots.map(function (r) { return r[1]; });
+    inverseParent = fhVec(inverseAffine(worlds[this.parent]));
+  }
+  var updated = [], floor = f32(0.002);
+  for (var level = 0; level < this.rings.length; level++) {
+    var restWidth = this.rings[level];
+    var joined = level < this.joinedLevels;
+    var openLevel = this.openStrip && !joined;
+    var edges = joined ? this.joinedEdges : this.edges;
+    if (joined) root = root.slice(0, -1);
+    var ring = [], velocities = [], shifts = [];
+    for (var i = 0; i < Math.min(this.lengths.length, root.length); i++) {
+      var length = this.lengths[i], velocity, shift, candidate;
+      if (this.initial) {
+        shift = [0, 0, 0];
+        var vy = (0 <= this.damping && this.damping < 1) ? -this.gravity / f32(1 - this.damping) : -this.gravity;
+        velocity = [0, f32(vy), 0];
+        candidate = fhAdd(bias[i], velocity);
+        var priorI = level ? updated[level - 1][i][1] : bias[i];
+        candidate = fhAdd(candidate, fhScale(fhSub(priorI, candidate), this.bend));
+      } else {
+        var old = this.history[level][i];
+        shift = fhSub(old[0], root[i]);
+        var vel = fhScale(fhSub(fhAdd(old[2], shift), old[3]), this.damping);
+        velocity = [vel[0], f32(vel[1] - this.gravity), vel[2]];
+        var accel = fhAdd(fhAdd(velocity, fhScale(shift, this.follow)), bias[i]);
+        if (this.bend) {
+          var priorD = level ? updated[level - 1][i][1] : fhScale(bias[i], this.decay);
+          accel = fhAdd(accel, fhScale(fhSub(priorD, old[1]), this.bend));
+        }
+        var sizeA = ultimateLength(accel.slice().reverse());
+        if (sizeA > this.limit) accel = fhScale(accel, f32(this.limit / sizeA));
+        candidate = fhAdd(old[1], accel);
+      }
+      var d = fhNormalized(candidate, length, true);
+      ring.push(limitFloor(d, root[i][1], length, floor));
+      velocities.push(velocity);
+      shifts.push(shift);
+    }
+    for (var ei = 0; ei < edges.length; ei++) {
+      /* Negative edge endpoints wrap to the last column (Python
+         indexing in the original), as in constrainRing. */
+      var ii = edges[ei][0] < 0 ? root.length + edges[ei][0] : edges[ei][0];
+      var jj = edges[ei][1] < 0 ? root.length + edges[ei][1] : edges[ei][1];
+      var deltaE = fhSub(fhAdd(root[ii], ring[ii]), fhAdd(root[jj], ring[jj]));
+      var distanceE = ultimateLength(deltaE);
+      if ((this.flags & 0x10) || distanceE > restWidth) {
+        var divisor = distanceE || 1;
+        var amount = f32(f32(f32(divisor - restWidth) * 0.5) / divisor);
+        var correctionE = fhScale(deltaE, amount);
+        ring[ii] = fhSub(ring[ii], correctionE);
+        ring[jj] = fhAdd(ring[jj], correctionE);
+      }
+    }
+    if (heights !== null) {
+      for (var ci = 0; ci < Math.min(this.limitColumns.length, root.length); ci++) {
+        var local = fhBoneTransform(inverseParent, root[ci], true, true);
+        var direction = fhBoneTransform(inverseParent, ring[ci], false, true);
+        var res = this.columnLimit.direction(this.limitColumns[ci], local, direction, heights[ci]);
+        direction = res[0]; heights[ci] = res[1];
+        root[ci] = fhBoneTransform(worlds[this.parent], local, true, true);
+        ring[ci] = fhBoneTransform(worlds[this.parent], direction, false, true);
+      }
+    }
+    if (openLevel && (this.flags & 4) && this.pointContacts.length) {
+      [0, ring.length - 1].forEach(function (ci2) {
+        ring[ci2] = fhConstrainContact(self.pointContacts, root[ci2], ring[ci2], self.lengths[ci2], poses, inverse, true);
+      });
+    }
+    var ends = root.map(function (r, k) { return fhAdd(r, ring[k]); });
+    ends = this.applyContacts(ends, poses, inverse, openLevel);
+    ring = ends.map(function (p, k) { return fhSub(p, root[k]); });
+    var stored = this.storeLevel(updated, root, ring, velocities, shifts, bias, joined);
+    root = stored[0]; bias = stored[1];
+    if (!this.initial) floor = f32(floor - f32(0.001));
+  }
+  this.history = updated;
+  this.hem = root;
+};
+
+/* ================= fighting titles: doa3_cloth.py ================= */
+function closestParameter(origin, edge) {
+  var square = edge.reduce(function (s, v) { return s + v * v; }, 0);
+  if (square === 0) return null;
+  var dot = origin.reduce(function (s, o, i) { return s + o * edge[i]; }, 0);
+  return Math.min(1, Math.max(0, -dot / square));
+}
+function projectCapsule(args, a, b, tapered) {
+  var ci, cj, bottom, top, low, high, i2, j2, k2;
+  if (tapered) { ci = args[0]; cj = args[1]; bottom = args[2]; top = args[3]; low = args[4]; high = args[5]; i2 = 0; j2 = 1; k2 = 2; }
+  else {
+    var axis = Math.trunc(args[0]); ci = args[1]; cj = args[2]; bottom = args[3]; top = bottom; low = args[4]; high = args[5];
+    var m = [[2, 1, 0], [0, 2, 1], [0, 1, 2]][axis]; i2 = m[0]; j2 = m[1]; k2 = m[2];
+  }
+  var origin = [f32(a[i2] - ci), f32(a[j2] - cj)];
+  var edge = [f32(b[i2] - a[i2]), f32(b[j2] - a[j2])];
+  var t = closestParameter(origin, edge);
+  if (t === null) return [a, b];
+  var oi = f32(origin[0] + t * edge[0]), oj = f32(origin[1] + t * edge[1]);
+  var height = a[k2] + t * (b[k2] - a[k2]);
+  var pr = capsuleProfile(height, low, high, bottom, top);
+  var axial = pr[0], radius = pr[1];
+  var distance = Math.sqrt(oi * oi + oj * oj + axial * axial);
+  if (distance >= radius) return [a, b];
+  var size = f32(distance);
+  var factor = size ? f32((radius - size) / size) : 1;
+  var correction = [0, 0, 0];
+  correction[i2] = oi * factor; correction[j2] = oj * factor; correction[k2] = axial * factor;
+  var first = fhAdd(a, correction);
+  correction[i2] = f32(correction[i2]);
+  return [first, fhAdd(b, correction)];
+}
+function projectSphere(args, a, b) {
+  var origin = a.map(function (v, i) { return v - args[i]; });
+  var edge = a.map(function (u, i) { return b[i] - u; });
+  origin[0] = f32(origin[0]); origin[1] = f32(origin[1]);
+  edge[0] = f32(edge[0]); edge[1] = f32(edge[1]);
+  var t = closestParameter(origin, edge);
+  if (t === null) return [a, b];
+  var x = origin[0] + t * edge[0], y = origin[1] + t * edge[1], z = origin[2] + t * edge[2];
+  x = f32(x); y = f32(y);
+  var dist = Math.sqrt(x * x + y * y + z * z);
+  if (dist >= args[3]) return [a, b];
+  var size = f32(dist);
+  var factor = size ? (args[3] - size) / size : 1;
+  var correction = [x * factor, y * factor, z * factor];
+  return [fhAdd(a, correction), fhAdd(b, correction)];
+}
+function projectEllipsoid(args, a, b) {
+  var center = args.slice(0, 3), radii = args.slice(3, 6);
+  var origin = a.map(function (x, i) { return f32((x - center[i]) / radii[i]); });
+  var edge = a.map(function (x, i) { return f32((b[i] - x) / radii[i]); });
+  var t = closestParameter(origin, edge);
+  if (t === null) return [a, b];
+  var x = origin[0] + t * edge[0], y = origin[1] + t * edge[1], z = origin[2] + t * edge[2];
+  x = f32(x); y = f32(y);
+  var distance = Math.sqrt(x * x + y * y + z * f32(z));
+  if (distance >= 1) return [a, b];
+  var size = f32(distance);
+  var factor = size ? (1 - size) / size : 1;
+  var correction = [x * factor * radii[0], y * factor * radii[1], f32(z) * factor * radii[2]];
+  return [fhAdd(a, correction), fhAdd(b, correction)];
+}
+var CLOTH_PROJECTIONS = { 2: function (args, a, b) { return projectCapsule(args, a, b, false); },
+  3: projectSphere, 4: projectEllipsoid, 7: function (args, a, b) { return projectCapsule(args, a, b, true); } };
+function constrainRing(root, ring, width, both, edges) {
+  edges.forEach(function (e) {
+    /* The Python original indexes root/ring with -1 for the closed
+       strip's seam edge, which wraps to the last column; resolve the
+       wrap against the current (possibly joined-truncated) length
+       instead of reading undefined. */
+    var i = e[0] < 0 ? root.length + e[0] : e[0];
+    var j = e[1] < 0 ? root.length + e[1] : e[1];
+    var d = [0, 1, 2].map(function (k) { return (root[i][k] + ring[i][k]) - (root[j][k] + ring[j][k]); });
+    var x = f32(d[0]);
+    var distance = Math.sqrt(x * x + d[1] * d[1] + d[2] * f32(d[2]));
+    if (both || distance > width) {
+      var size = distance || 1;
+      var factor = (size - width) * 0.5 / size;
+      var correction = [x * factor, f32(d[1] * factor), f32(f32(d[2]) * factor)];
+      ring[i] = fhSub(ring[i], correction);
+      ring[j] = fhAdd(ring[j], correction);
+    }
+  });
+}
+function Disc3ColumnLimit(section, pos, roots, angles) {
+  var hdr = [u32(DV(section), pos), f32r(DV(section), pos + 4), f32r(DV(section), pos + 8),
+             i32(DV(section), pos + 12), f32r(DV(section), pos + 16), f32r(DV(section), pos + 20)];
+  this.cx = hdr[1]; this.cy = hdr[2]; this.arc = hdr[3]; this.inner = hdr[4]; this.outer = hdr[5];
+  var fl = munpack(section, pos + 0x18, "2B");
+  this.first = fl[0]; this.last = fl[1];
+  var tw = munpack(section, pos + 0x20, "3f");
+  this.twistStart = tw[0]; this.twistEnd = tw[1]; this.advance = tw[2];
+  this.flex = f32r(DV(section), pos + 0x30);
+  if (hdr[0] !== 2 || [this.first, this.last].some(function (i) { return i >= 19 && i !== 255; }))
+    err("Unsupported cloth guide");
+  this.columns = roots.map(function (root, i) {
+    var angle = angles[i];
+    return angle === -1 ? Math.trunc(Math.atan2(root[1], root[0]) * f32(65536 / (Math.PI * 2))) : angle + 16384;
+  });
+}
+Disc3ColumnLimit.guides = [[5, [0.2, 0, 0]], [11, [-0.2, 0, 0]], [3, [0, 0, 0.2]], [9, [0, 0, 0.2]]];
+Disc3ColumnLimit.signed = function (angle) {
+  angle = angle & 65535;
+  return angle > 32768 ? angle - 65536 : angle;
+};
+Disc3ColumnLimit.prototype.guidePoint = function (worlds, index) {
+  if (index === 255) return [0, 0, 0];
+  if (index < 15) return worlds[index].slice(12, 15);
+  var g = Disc3ColumnLimit.guides[index - 15];
+  return fhBoneTransform(worlds[g[0]], fhVec(g[1]), true, false);
+};
+Disc3ColumnLimit.prototype.setFrame = function (worlds, inverse, roots, bend) {
+  var first = this.guidePoint(worlds, this.first);
+  var last = this.guidePoint(worlds, this.last);
+  var d = fhBoneTransform(inverse, fhSub(last, first), false, false);
+  var rotation = Math.trunc(Math.atan2(d[0], d[2]) * f32(65536 / (Math.PI * 2)));
+  var reverse = this.advance < 0 ? 32768 : 0;
+  this.turn = Disc3ColumnLimit.signed(rotation - reverse);
+  var angle = Disc3ColumnLimit.signed(this.turn - reverse);
+  var tilt = Math.tan(Math.max(-10922, Math.min(10922, angle)) * f32((Math.PI * 2) / 65536)) * this.flex;
+  this.bends = roots.map(function (root) {
+    var x = root[0];
+    return ((angle >= 0 && x > 0) || (angle < 0 && x < 0)) ? f32(bend - tilt * x) : bend;
+  });
+};
+Disc3ColumnLimit.rotate = function (root, vector, pivot, sn, cs) {
+  var x = root[0], y = root[1], z = root[2];
+  var dx = vector[0], dy = vector[1], dz = vector[2];
+  return [[f32(x * cs - (z - pivot) * sn), y, f32(x * sn + (z - pivot) * cs + pivot)],
+          [f32(dx * cs - dz * sn), dy, f32(dx * sn + dz * cs)]];
+};
+Disc3ColumnLimit.prototype.constrain = function (column, root, vector, heights) {
+  var height = heights[column], twist = 0, pivot = 0;
+  if (Math.abs(height) > this.twistStart) {
+    pivot = Math.min(Math.abs(height), this.twistEnd);
+    if (this.advance < 0) pivot = -pivot;
+    twist = this.turn;
+    if (Math.abs(height) < this.twistEnd)
+      twist = Math.trunc((Math.abs(height) - this.twistStart) / (this.twistEnd - this.twistStart) * twist);
+    var theta = twist * f32((Math.PI * 2) / 65536);
+    var r = Disc3ColumnLimit.rotate(root, vector, pivot, f32(Math.sin(theta)), f32(Math.cos(theta)));
+    root = r[0]; vector = r[1];
+  }
+  var x = vector[0], y = vector[1], z = vector[2];
+  var bound = height + this.advance;
+  var end = f32(height + z);
+  if ((this.advance > 0 && end < bound) || (this.advance < 0 && end > bound)) {
+    z = f32(bound - end + z);
+    end = f32(bound);
+  }
+  heights[column] = end;
+  var rx = root[0] + x - this.cx, ry = f32(root[1] + y - this.cy);
+  var angle = Math.trunc(Math.atan2(ry, rx) * f32(-65536 / (Math.PI * 2)));
+  var delta = Disc3ColumnLimit.signed(-this.columns[column] - angle);
+  var correction = Math.max(-this.arc, Math.min(this.arc, delta)) - delta;
+  if (correction) {
+    var theta2 = correction * f32((Math.PI * 2) / 65536);
+    var sn = Math.sin(theta2), cs = f32(Math.cos(theta2));
+    var nrx = rx * cs - ry * sn, nry = f32(rx * sn + ry * cs);
+    rx = nrx; ry = nry;
+  }
+  var radius = f32(Math.sqrt(rx * rx + ry * ry));
+  var clamped = Math.max(this.inner, Math.min(this.outer, radius));
+  if (radius && clamped !== radius) {
+    var factor = clamped / radius;
+    rx = rx * factor; ry = f32(ry * factor);
+  }
+  if (correction || (radius && clamped !== radius)) {
+    x = f32(rx - root[0] + this.cx); y = f32(ry - root[1] + this.cy);
+  }
+  if (twist) {
+    var theta3 = -twist * f32((Math.PI * 2) / 65536);
+    return Disc3ColumnLimit.rotate(root, [x, y, z], pivot, Math.sin(theta3), f32(Math.cos(theta3)));
+  }
+  return [root, [x, y, z]];
+};
+function Disc3Skirt(model, section, pos, opts) {
+  this.radialAxis = section[pos + 1] === 2 ? 1 : 2;
+  PelvisCloth.call(this, model, section, pos, opts);
+  this.columnLimit = null;
+  var offset = u32(DV(section), pos + 0x54);
+  if (offset && this.radialAxis === 1) {
+    var at = u32(DV(section), pos + 0x3c);
+    var count = this.roots.length;
+    var angles = at ? munpackI(section, at, count) : range(count).map(function () { return -1; });
+    this.columnLimit = new Disc3ColumnLimit(section, offset, this.roots, angles);
+    this.worldCount = Math.max(15, this.worldCount);
+  }
+  this.hasContactTable = !!u32(DV(section), pos + 0x48);
+  this.volumes = this.contacts.map(function (c) { return [c[0], CLOTH_PROJECTIONS[c[1]], c[2]]; });
+}
+Disc3Skirt.prototype = Object.create(PelvisCloth.prototype);
+Disc3Skirt.prototype.constructor = Disc3Skirt;
+Disc3Skirt.ultimate = false;
+Disc3Skirt.vertexHeader = 16;
+Disc3Skirt.contactFrames = {};
+Disc3Skirt.surfaceType = Disc3Surface;
+Disc3Skirt.bindingType = Disc3Binding;
+Object.defineProperties(Disc3Skirt.prototype, {
+  ultimate: { value: false }, vertexHeader: { value: 16 }
+});
+Disc3Skirt.prototype.columnBias = function (angle, root, radial, vertical) {
+  var a = angle;
+  if (a === -1) a = Math.trunc(Math.atan2(root[this.radialAxis], root[0]) * f32(65536 / (Math.PI * 2)));
+  else a += 16384;
+  var theta = a * f32((Math.PI * 2) / 65536);
+  var x = f32(Math.cos(theta) * radial), lateral = f32(Math.sin(theta) * radial);
+  return this.radialAxis === 1 ? [x, lateral, -vertical] : [x, -vertical, lateral];
+};
+Disc3Skirt.prototype.advanceParticle = function (level, i, root, bias, updated) {
+  var old = this.history[level][i];
+  var previous = old[0], direction = old[1], oldVelocity = old[2], oldShift = old[3];
+  var shift = fhSub(previous, root);
+  var vel = fhScale(fhSub(fhAdd(oldVelocity, shift), oldShift), this.damping);
+  var velocity = [vel[0], f32(vel[1] - this.gravity), vel[2]];
+  var x = f32(shift[0] * this.follow + velocity[0] + bias[0]);
+  var y = f32(shift[1] * this.follow) + velocity[1] + bias[1];
+  var z = f32(f32(shift[2] * this.follow) + velocity[2]) + bias[2];
+  var prior = level ? updated[level - 1][i][1] : fhScale(bias, this.decay);
+  var bend = this.columnLimit ? this.columnLimit.bends[i] : this.bend;
+  x = f32(x + f32((prior[0] - direction[0]) * bend));
+  y = f32(y + (prior[1] - direction[1]) * bend);
+  z = f32(z + f32((prior[2] - direction[2]) * bend));
+  var size = Math.sqrt(x * x + y * y + z * z);
+  if (size > this.limit) {
+    var f = this.limit / size;
+    x = x * f; y = y * f; z = f32(z * f);
+  }
+  return [fhAdd(direction, [x, y, z]), velocity, shift];
+};
+Disc3Skirt.prototype.step = function (worlds) {
+  this.initial = this.history === null;
+  var poses = {}, inverses = {}, self = this;
+  var boneSet = {};
+  this.bones.forEach(function (b) { boneSet[b] = true; });
+  boneSet[this.parent] = true;
+  Object.keys(boneSet).forEach(function (b) { poses[b] = fhVec(worlds[b]); });
+  this.bones.forEach(function (b) { inverses[b] = fhVec(inverseAffine(worlds[b])); });
+  var root = this.roots.map(function (p) { return fhBoneTransform(poses[self.parent], p, true, false); });
+  var bias = this.bias.map(function (p) { return fhBoneTransform(poses[self.parent], p, false, false); });
+  var heights = (this.columnLimit && !this.initial) ? this.roots.map(function (p) { return p[2]; }) : null;
+  var localParent = null;
+  if (heights !== null) {
+    localParent = fhVec(inverseAffine(worlds[this.parent]));
+    this.columnLimit.setFrame(worlds, localParent, this.roots, this.bend);
+  }
+  var updated = [], floor = f32(0.002);
+  for (var level = 0; level < this.rings.length; level++) {
+    var width = this.rings[level];
+    var joined = level < this.joinedLevels;
+    var openLevel = this.openStrip && !joined;
+    var edges = joined ? this.joinedEdges : this.edges;
+    if (joined) root = root.slice(0, -1);
+    var ring = [], velocities = [], shifts = [];
+    for (var i = 0; i < Math.min(this.lengths.length, root.length); i++) {
+      var length = this.lengths[i], velocity, shift, candidate;
+      if (this.initial) {
+        var vy = (0 <= this.damping && this.damping < 1) ? -this.gravity / (1 - this.damping) : -this.gravity;
+        velocity = [0, f32(vy), 0]; shift = [0, 0, 0];
+        var init = fhAdd(bias[i], velocity);
+        var priorB = level ? updated[level - 1][i][1] : bias[i];
+        candidate = [f32(init[0] + f32((priorB[0] - init[0]) * this.bend)),
+                     f32(init[1] + (priorB[1] - init[1]) * this.bend),
+                     f32(init[2] + f32((priorB[2] - init[2]) * this.bend))];
+      } else {
+        var adv = this.advanceParticle(level, i, root[i], bias[i], updated);
+        candidate = adv[0]; velocity = adv[1]; shift = adv[2];
+      }
+      var n = fhNormalized(candidate, length, false);
+      var nx = n[0], ny = n[1], nz = n[2];
+      if (root[i][1] + ny < floor) {
+        ny = f32(Math.min(floor - root[i][1], length));
+        var horizontal = f32(Math.sqrt(Math.max(0, length * length - ny * ny)));
+        var nn = fhNormalized([(nx || nz) ? nx : 1, 0, nz], horizontal, false);
+        nx = nn[0]; nz = nn[2];
+      }
+      ring.push([nx, ny, nz]);
+      velocities.push(velocity);
+      shifts.push(shift);
+    }
+    constrainRing(root, ring, width, !!(this.flags & 0x10), edges);
+    if (heights !== null) {
+      for (var ci = 0; ci < root.length; ci++) {
+        var local = fhBoneTransform(localParent, root[ci], true, false);
+        var direction = fhBoneTransform(localParent, ring[ci], false, false);
+        var res = this.columnLimit.constrain(ci, local, direction, heights);
+        local = res[0]; direction = res[1];
+        root[ci] = fhBoneTransform(poses[this.parent], local, true, false);
+        ring[ci] = fhBoneTransform(poses[this.parent], direction, false, false);
+      }
+    }
+    if (openLevel && (this.flags & 4) && this.pointContacts.length) {
+      var contactLength = this.lengths[this.lengths.length - 1];
+      [0, ring.length - 1].forEach(function (ci2) {
+        ring[ci2] = fhConstrainContact(self.pointContacts, root[ci2], ring[ci2], contactLength, poses, inverses, false);
+      });
+    }
+    if (this.hasContactTable) {
+      var ends = root.map(function (r, k) { return fhAdd(r, ring[k]); });
+      this.volumes.forEach(function (vol) {
+        var bone = vol[0], project = vol[1], args = vol[2];
+        if (!project) return;
+        var local = ends.map(function (p) { return fhBoneTransform(inverses[bone], p, true, false); });
+        for (var vi = Math.trunc(openLevel); vi < local.length; vi++) {
+          /* vi === 0 (closed strip) pairs the first point with the
+             last: the Python original's local[-1] wrap. */
+          var prev = vi === 0 ? local.length - 1 : vi - 1;
+          var r = project(args, local[prev], local[vi]);
+          local[prev] = r[0]; local[vi] = r[1];
+        }
+        ends = local.map(function (p) { return fhBoneTransform(poses[bone], p, true, false); });
+      });
+      ring = ends.map(function (p, k) { return fhSub(p, root[k]); });
+    }
+    var stored = this.storeLevel(updated, root, ring, velocities, shifts, bias, joined);
+    root = stored[0]; bias = stored[1];
+    if (!this.initial) floor = f32(floor - f32(0.001));
+  }
+  this.history = updated;
+  this.hem = root;
+};
+
+/* ================= fighting titles: doa3_skirt.py (SkirtContact) ================= */
+function SkirtContact(model, cat, draws, select, stem, expectedObject) {
+  this.parent = 2;
+  var se = munpack(cat, 8, "2I");
+  var data = cat.subarray(se[0], se[1]);
+  var found = null;
+  for (var at = 0; at + 7 < data.length; at += 8) {
+    var kp = munpack(data, at, "2I");
+    if (kp[0] === 255) err("Missing skirt");
+    if (kp[0] === 2) { found = kp[1]; break; }
+  }
+  if (found === null) err("Unterminated cloth directory");
+  var pos = found;
+  var hdr = munpack(data, pos, "8B");
+  var mode = hdr[0], space = hdr[1];
+  this.parent = hdr[2];
+  var separate = hdr[3];
+  this.obj = hdr[4];
+  var columns = hdr[5], levels = hdr[6], flags = hdr[7];
+  if (!(mode === 0 && space === 1 && this.parent === 2 && separate === 0 && this.obj === expectedObject && columns === 16 && flags === 255) || (levels !== 5 && levels !== 6))
+    err("Unexpected skirt layout");
+  var ptrs = munpack(data, pos + 64, "3I");
+  var dest = ptrs[1], contacts = ptrs[2];
+  var legs = [];
+  while (data[contacts + 1] !== 255) {
+    var bone = data[contacts], shape = data[contacts + 1];
+    if (shape === 7) legs.push(bone);
+    contacts += 28;
+  }
+  var self = this;
+  if (legs.join() !== "6,12" || !draws.some(function (d) { return d[0] === self.parent && d[1] === self.obj; }))
+    err("Unexpected skirt attachment or thigh contacts");
+  this.thighs = legs.map(function (bone) {
+    var obj = null;
+    draws.forEach(function (d) { if (d[0] === bone) obj = d[1]; });
+    var mesh = readObject(model, obj, true);
+    var points = [], lookup = {};
+    mesh.positions.forEach(function (p) {
+      var key = p.join(",");
+      if (!(key in lookup)) { lookup[key] = points.length; points.push(p); }
+    });
+    var ids = mesh.positions.map(function (p) { return lookup[p.join(",")]; });
+    var edgeSet = {};
+    mesh.subsets.forEach(function (sub) {
+      var indices = sub[1];
+      for (var i = 0; i < indices.length; i += 3) {
+        var tri = [ids[indices[i]], ids[indices[i + 1]], ids[indices[i + 2]]];
+        [[0, 1], [1, 2], [2, 0]].forEach(function (pr) {
+          var a = tri[pr[0]], b = tri[pr[1]];
+          if (a !== b) edgeSet[Math.min(a, b) + "," + Math.max(a, b)] = [Math.min(a, b), Math.max(a, b)];
+        });
+      }
+    });
+    var edges = Object.keys(edgeSet).map(function (k) { return edgeSet[k]; })
+      .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    return [bone, points.map(mirror3), edges];
+  });
+  var mesh2 = readObject(model, this.obj, true);
+  this.copies = {};
+  var destCursor = dest;
+  for (var c = 0; c < columns; c++) {
+    for (var l = 0; l < levels; l++) {
+      var copies = [];
+      while (true) {
+        var encoded = u32(DV(data), destCursor); destCursor += 4;
+        var vertex = Math.floor(encoded / 32), flag = encoded % 32;
+        if ((flag !== 0 && flag !== 1) || vertex >= mesh2.positions.length || (vertex in this.copies))
+          err("Invalid skirt vertex destination");
+        copies.push(vertex);
+        this.copies[vertex] = copies[0];
+        if (!flag) break;
+      }
+      var point0 = mesh2.positions[copies[0]];
+      if (copies.some(function (v) { return mesh2.positions[v].join() !== point0.join(); }))
+        err("Skirt seam copies do not coincide");
+    }
+  }
+  var moving = this.copies;
+  var fabric = mesh2.subsets.filter(function (sub) { return sub[1].some(function (v) { return v in moving; }); }).map(function (sub) { return sub[1]; });
+  var positions = mesh2.positions.map(mirror3);
+  var canonical = {};
+  Object.keys(this.copies).forEach(function (v) { canonical[positions[v].join(",")] = this.copies[v]; }, this);
+  fabric.forEach(function (indices) {
+    indices.forEach(function (vertex) {
+      var key = positions[vertex].join(",");
+      if (!(key in canonical)) canonical[key] = vertex;
+    });
+  });
+  this.copies = {};
+  positions.forEach(function (p, i) {
+    var key = p.join(",");
+    if (key in canonical) this.copies[i] = canonical[key];
+  }, this);
+  this.rest = {};
+  Object.keys(canonical).forEach(function (key) { this.rest[canonical[key]] = key.split(",").map(Number); }, this);
+  var limits = {};
+  fabric.forEach(function (indices) {
+    for (var i = 0; i < indices.length; i += 3) {
+      var vertices = [self.copies[indices[i]], self.copies[indices[i + 1]], self.copies[indices[i + 2]]];
+      var pts = vertices.map(function (v) { return self.rest[v]; });
+      var angle = Math.atan2(pts.reduce(function (s, p) { return s + p[2]; }, 0), pts.reduce(function (s, p) { return s + p[0]; }, 0));
+      var sector = ((Math.round(angle * 32 / (Math.PI * 2)) % 32) + 32) % 32;
+      var low = Math.floor(Math.min.apply(null, pts.map(function (p) { return p[1]; })) * 100);
+      var high = Math.ceil(Math.max.apply(null, pts.map(function (p) { return p[1]; })) * 100);
+      var key = low + "," + high + "," + sector;
+      if (!limits[key]) limits[key] = {};
+      vertices.forEach(function (v) { limits[key][v] = true; });
+    }
+  });
+  var heightsSet = {};
+  Object.keys(limits).forEach(function (key) {
+    var parts = key.split(",").map(Number);
+    heightsSet[parts[0]] = true; heightsSet[parts[1]] = true;
+  });
+  this.heights = Object.keys(heightsSet).map(Number).sort(function (a, b) { return a - b; });
+  this.bands = {};
+  Object.keys(limits).forEach(function (key) {
+    var parts = key.split(",").map(Number);
+    var low = parts[0], high = parts[1], sector = parts[2];
+    var dx = Math.cos(sector * (Math.PI * 2) / 32), dz = Math.sin(sector * (Math.PI * 2) / 32);
+    var radii = Object.keys(limits[key]).map(Number).map(function (v) {
+      return [v, dx * self.rest[v][0] + dz * self.rest[v][2]];
+    });
+    if (radii.some(function (r) { return r[1] <= 0; })) err("Cloth triangle spans both sides of the pelvis");
+    var bk = low + "," + high;
+    (self.bands[bk] = self.bands[bk] || []).push([dx, dz, radii]);
+  });
+}
+SkirtContact.stems = { kas06: 1, kas07: 1, kas08: 1, kas11: 1, kas12: 1, kas13: 1, kas14: 1, kas15: 1, kas16: 1 };
+SkirtContact.forCostume = function (model, cat, draws, select, stem) {
+  if (select === 5 && SkirtContact.stems[stem.toLowerCase()]) return new SkirtContact(model, cat, draws, select, stem, 6);
+  if (select === 14 && stem.toLowerCase() === "kor09") return new SkirtContact(model, cat, draws, select, stem, 3);
+  return null;
+};
+SkirtContact.prototype.points = function (worlds) {
+  var inverse = inverseAffine(worlds[this.parent]);
+  var cuts = {}, self = this;
+  this.heights.forEach(function (h) { cuts[h] = []; });
+  var vertices = [];
+  this.thighs.forEach(function (thigh) {
+    var bone = thigh[0], points = thigh[1], edges = thigh[2];
+    var matrix = matMultiply(worlds[bone], inverse);
+    var posed = points.map(function (p) { return jxyz(matrix, p, true); });
+    vertices = vertices.concat(posed);
+    edges.forEach(function (e) {
+      var pa = posed[e[0]], pb = posed[e[1]];
+      var ax = pa[0], ay = pa[1], az = pa[2], bx = pb[0], by = pb[1], bz = pb[2];
+      if (ay > by) { var t1 = ax, t2 = ay, t3 = az; ax = bx; ay = by; az = bz; bx = t1; by = t2; bz = t3; }
+      if (by === ay) return;
+      self.heights.forEach(function (h) {
+        var y = h / 100;
+        if (ay < y && y < by) {
+          var t = (y - ay) / (by - ay);
+          cuts[h].push([ax + t * (bx - ax), az + t * (bz - az)]);
+        }
+      });
+    });
+  });
+  var scales = {};
+  Object.keys(this.rest).forEach(function (v) { scales[v] = 1; });
+  Object.keys(this.bands).forEach(function (bk) {
+    var parts = bk.split(",").map(Number), low = parts[0], high = parts[1];
+    var section = cuts[low].concat(cuts[high]);
+    vertices.forEach(function (p) { if (low / 100 <= p[1] && p[1] <= high / 100) section.push([p[0], p[2]]); });
+    if (!section.length) return;
+    self.bands[bk].forEach(function (plane) {
+      var dx = plane[0], dz = plane[1], radii = plane[2];
+      var limit = Math.max.apply(null, section.map(function (pt) { return dx * pt[0] + dz * pt[1]; })) + 0.004;
+      radii.forEach(function (r) { scales[r[0]] = Math.max(scales[r[0]], limit / r[1]); });
+    });
+  });
+  var out = {};
+  Object.keys(this.rest).forEach(function (v) {
+    var p = self.rest[v];
+    out[v] = [p[0] * scales[v], p[1], p[2] * scales[v]];
+  });
+  return out;
+};
+function hairLayerDraws(companion) {
+  var se = munpack(companion, 8, "2I");
+  var section = companion.subarray(se[0], se[1]);
+  var result = [];
+  for (var at = 0; at + 7 < section.length; at += 8) {
+    var kp = munpack(section, at, "2I"), kind = kp[0], record = kp[1];
+    if (kind === 255) return result;
+    if (kind !== 3) continue;
+    var obj = u16(DV(section), record), mode = section[record + 2], bone = section[record + 3];
+    if (mode === 2 && bone === 1) {
+      if (munpack(section, record + 4, "3f").some(function (v) { return !!v; }) ||
+          munpack(section, record + 20, "3H").some(function (v) { return !!v; }) ||
+          result.some(function (r) { return r[0] === bone && r[1] === obj; }))
+        err("Unsupported head layer transform or repeated draw");
+      result.push([bone, obj]);
+    }
+  }
+  err("Missing end of secondary directory");
+}
+function munpackI(data, offset, n) {
+  var out = [], d = DV(data);
+  for (var i = 0; i < n; i++) out.push(i32(d, offset + 4 * i));
+  return out;
+}
+
+/* ================= fighting titles: data tables =================
+   Extracted mechanically from the repo originals: BODY_STRANDS and
+   BODY_MESH_STRANDS from viewer_session.py; the Disc2Skirt / Disc3Skirt
+   panel tables from doa2u_skirt.py / doa3_cloth.py. Keys false/true are
+   the DOA3 / DOA2U variants. */
+var BODY_STRANDS = { false: {"aya03":[15,31],"aya04":[15,31],"bas00":[5],"bas04":[3],"gen00":[18,19],"gen01":[29,30,4,3,6,5,12],"gen02":[18,19],"hik03":[20,38,7,2,25],"kas00":[18,19,33,34,9,10],"kas01":[18,19,33,34,9,10],"kas02":[18,19,35,36,9,10],"kas03":[20,21,37,38,11,12,10],"kas04":[18,19,33,34,9,10],"kas05":[20,21,35,36,11,12,10],"kor09":[19],"kte00":[4],"kte02":[0],"lei00":[12,13,32,33,17,37],"lei01":[12,13,32,33,17,37],"lei02":[12,13,32,33,17,37],"lei03":[12,13,32,33,17,37],"lei04":[11,12,30,31],"lei06":[11,12,29,30],"nin00":[21],"nin02":[21],"ryu00":[14,26],"ryu01":[21],"ryu02":[22],"sam01":[35,36],"sui00":[4,5,6,7,23,24,25,26,3],"sui01":[1,0,2,5,3,6,10],"sui02":[1,0,2,5,3,6,10],"sui03":[3],"sui04":[3],"tin03":[17,33],"zac02":[1],"zac03":[10,25]}, true: {"aya02":[1],"aya06":[24,25,9,10,2],"aya16":[8,22],"aya19":[0,10,25,14,29],"bas00":[3],"bas01":[4],"bas02":[14,30],"bas03":[8,9,10,11,47,48,49,50,0,1,2,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76],"bay03":[11,12,30,31,16,17,35,36],"ein02":[24,9,6],"ein03":[5],"gen00":[17,18],"gen01":[32,33],"gen02":[68,67,69,70],"gen04":[31,32],"gen07":[36,37,38,39,0,1,2,3],"hel02":[71,72,75,76,69,70,73,74],"hel05":[9,24],"hel06":[69,70],"hel07":[9,24],"hel10":[1,2],"hel12":[2],"jan04":[32],"jan06":[11,12,30,31,16,17,35,36],"jan07":[33],"kas00":[25,26,37,38,17,18],"kas01":[25,26,38,39,15,16],"kas02":[16,17,32,33],"kas03":[32,33,37,38],"kas04":[32,33],"kas05":[35,36],"kas07":[13,14],"kas18":[3,5,36],"kas20":[26,27,38,39,18,19],"kas21":[26,27,39,40,16,17],"kas22":[19,20,35,36],"kas23":[33,34,38,39],"kas24":[33,34],"kas25":[36,37],"kas27":[14,15],"kas38":[3,5,36],"kas40":[26,27,38,39,18,19],"kas41":[26,27,39,40,16,17],"kas42":[19,20,35,36],"kas43":[33,34,38,39],"kas44":[33,34],"kas45":[36,37],"kas47":[14,15],"kas60":[26,27,38,39,18,19],"kas61":[26,27,39,40,16,17],"kas62":[19,20,35,36],"kas63":[33,34,38,39],"kas64":[33,34],"kas65":[36,37],"kas67":[14,15],"kor07":[15,29],"kor09":[14,15,29,30,2,3,4,5],"kor10":[3,4,5,6],"kor11":[2,3,4,5],"lei00":[24,25,8,9,13,29],"lei01":[24,25,8,9,13,29],"lei03":[23,24,8,9],"lei05":[28,29],"lei06":[0,1],"lei07":[8,9,15,16,25,26,32,33],"lei10":[28,29],"lei13":[8,9,23,24],"lei17":[24,25,8,9,13,29],"lei18":[24,25,8,9,13,29],"lei19":[24,25,8,9,13,29],"lei20":[24,25,8,9,13,29],"lei21":[24,25,8,9,13,29],"lei23":[23,24,8,9],"lei25":[28,29],"lei26":[0,1],"lei27":[8,9,15,16,25,26,32,33],"lei30":[28,29],"lei33":[8,9,23,24],"lei37":[24,25,8,9,13,29],"lei38":[24,25,8,9,13,29],"lei39":[24,25,8,9,13,29],"lei43":[23,24,8,9],"lei45":[28,29],"lei46":[0,1],"lei50":[28,29],"lei65":[28,29],"lei66":[0,1],"lei70":[28,29],"tin01":[21,7],"tin06":[0],"tin07":[0,1,2,3,4,5,6,7],"tin08":[24,25],"tin10":[24,25],"tin12":[13,27],"tin13":[32],"tin14":[3,4,6,7,19,33],"zac02":[1],"zac03":[9,10,26,27,14,15,31,32],"zac06":[1]} };
+var BODY_MESH_STRANDS = { false: {"aya00":[[0,1]],"aya01":[[0,1]],"aya02":[[0,1]],"gok00":[[2,3]],"gok01":[[0,0]],"gok02":[[0,0]],"gok03":[[0,0]],"gok04":[[0,0]],"hik00":[[0,2]],"hik01":[[0,1]],"hik02":[[0,1]],"kas00":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas01":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas02":[[2,6],[4,16],[10,33],[7,23],[13,40]],"kas03":[[2,6],[4,18],[10,35],[7,25],[13,42]],"kas04":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas05":[[2,6],[4,18],[10,33],[7,25],[13,40]],"kas11":[[0,1]],"kas12":[[0,1]],"kas13":[[0,1]],"kas14":[[0,1]],"kas15":[[0,1]],"kas16":[[0,1]],"kor02":[[2,3]],"kor09":[[0,1]],"kor10":[[0,1]],"kte00":[[2,3]],"kte01":[[2,3]],"lei04":[[7,16],[13,35]],"lei06":[[7,16],[13,34]],"nin00":[[2,6]],"nin01":[[2,6],[3,11],[9,27]],"ryu01":[[2,2]],"ryu02":[[2,3]],"sam00":[[0,0]],"sam03":[[3,7],[9,22]],"sui00":[[2,2]],"tin00":[[4,9],[10,23],[2,3]],"tin01":[[2,3]],"tin02":[[2,3]],"tin03":[[0,0]]}, true: {"aya00":[[0,0]],"aya01":[[0,0]],"aya02":[[2,2]],"aya06":[[13,29],[7,14]],"aya09":[[13,24]],"aya10":[[2,1]],"aya12":[[2,1]],"aya16":[[7,12],[13,26],[0,0]],"bay00":[[0,0]],"bay02":[[0,0]],"bay05":[[3,7],[9,22]],"ein04":[[2,5]],"jan06":[[2,2]],"kas00":[[2,4]],"kas01":[[2,4]],"kas07":[[0,11]],"kas13":[[2,4]],"kas15":[[0,10],[8,19],[14,29],[3,15],[9,25]],"kas17":[[0,11],[7,18],[13,28]],"kas18":[[7,19],[13,33]],"kas20":[[2,5]],"kas21":[[2,5]],"kas27":[[0,12]],"kas33":[[2,6]],"kas35":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas37":[[0,12],[7,19],[13,29]],"kas38":[[7,19],[13,33]],"kas40":[[2,5]],"kas41":[[2,5]],"kas47":[[0,12]],"kas53":[[2,6]],"kas55":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas57":[[0,12],[7,19],[13,29]],"kas60":[[2,5]],"kas61":[[2,5]],"kas67":[[0,12]],"kas73":[[2,6]],"kas75":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas77":[[0,12],[7,19],[13,29]],"kor02":[[2,3]],"kor03":[[0,2]],"kor04":[[0,2]],"kor08":[[3,7],[9,20]],"kor09":[[2,7],[0,6]],"kor10":[[3,11],[9,24],[0,2]],"kor11":[[0,6]],"kor14":[[3,7],[9,20]],"kor15":[[3,7],[9,20]],"lei15":[[3,5],[9,18]],"lei35":[[3,4],[9,17]],"ryu02":[[0,3]],"ryu03":[[0,3]],"ryu06":[[0,0]],"tin00":[[4,8],[10,21],[2,3]],"tin02":[[2,3]],"tin03":[[2,5]],"tin13":[[2,5]],"tin14":[[0,2],[2,5]]} };
+var DOA2U_HAIR_MODELS = {"ayane":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,19],"bass":[1,6,7],"ein":[0,1,2,3,4,5,6],"genfu":[0,1,2,3,4,5,6,7],"hika":[0,1,2,3,4,5,6,7,8,10,11,12,13],"hitomi":[0,1,2,3,4,5,6,7,8,9,10,11,14,15],"janlee":[2],"leifan":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46],"leon":[0,1,5],"ryu":[0,1,4,5],"tina":[0,1,2,3,4,5,6,7,8,9,10,12,13,14,15,16],"zack":[1,2,5,6]};
+var DOA3_HAIR_MODELS = {"ayane":[0,1,2,3,4],"bass":[0],"brad":[0,1,2,3,4],"christie":[0,1,2,3,4],"ein":[0,1,2],"genfu":[0,1,2,3],"hayate":[0,1,2,3],"hika":[0,1,2,3],"hitomi":[2,4,5,9,10,11],"leifan":[0,1,2,3,4,5,6],"ryu":[0,1,2,3],"tina":[0,1,2,3],"zack":[1,2]};
+Disc2Skirt.stems = ["aya03","aya04","aya06","aya09","bas05","kas04","kas05","kas11","kas12","kas15","kas24","kas25","kas31","kas35","kas44","kas45","kas51","kas52","kas55","kas64","kas65","kas71","kas72","kas75","kor03","kor07","kor14","kor15","lei09","lei15","lei29","lei35","tin06"];
+Disc2Skirt.panels = {"aya19":[[7,15],[13,30]],"kas04":[[0,4]],"kas05":[[0,4]],"kas11":[[0,3]],"kas24":[[0,5]],"kas25":[[0,5]],"kas31":[[0,5]],"kas44":[[0,5]],"kas45":[[0,5]],"kas51":[[0,5]],"kas64":[[0,5]],"kas65":[[0,5]],"kas71":[[0,5]],"kor07":[[0,2]],"lei04":[[7,12],[13,26]],"lei05":[[7,11],[13,24]],"lei06":[[7,13],[13,26]],"lei10":[[7,11],[13,24]],"lei24":[[7,12],[13,26]],"lei25":[[7,11],[13,24]],"lei26":[[7,13],[13,26]],"lei30":[[7,11],[13,24]],"lei45":[[7,11],[13,24]],"lei46":[[7,13],[13,26]],"lei50":[[7,11],[13,24]],"lei65":[[7,11],[13,24]],"lei66":[[7,13],[13,26]],"lei70":[[7,11],[13,24]]};
+Disc2Skirt.openPanels = {"aya11":[[16,2,1]],"kas09":[[23,2,2]],"kas10":[[23,2,3]],"kas29":[[18,2,5]],"kas30":[[18,2,6]],"kas49":[[17,2,5]],"kas50":[[17,2,6]],"kas69":[[16,2,5]],"kas70":[[16,2,6]],"kor06":[[17,2,3]],"aya00":[[0,2,1]],"aya01":[[0,2,1]],"aya04":[[17,0,0]],"aya05":[[16,2,1],[17,2,1]],"aya18":[[0,1,1],[1,1,1]],"bas00":[[0,0,0],[1,1,2],[2,1,2]],"bas01":[[0,1,2],[1,1,2]],"bas02":[[0,1,1],[1,1,1]],"bas03":[[0,1,4],[1,1,4]],"bas04":[[0,1,1],[1,1,1]],"bas06":[[0,1,1],[1,1,1]],"bas07":[[0,1,1],[1,1,1],[5,0,0]],"bay00":[[6,0,0]],"bay02":[[6,0,0]],"ein00":[[12,0,1]],"ein01":[[12,0,4]],"ein04":[[13,2,5],[14,2,5],[15,2,5]],"ein05":[[12,0,4]],"ein06":[[12,0,4]],"gen00":[[3,2,2],[4,2,2]],"gen01":[[3,2,2],[4,2,2]],"gen02":[[1,2,3],[2,2,3]],"gen03":[[1,2,3]],"gen04":[[3,2,2],[4,2,2]],"gen05":[[1,2,2],[2,2,2],[3,2,2]],"gen06":[[1,2,2],[2,2,2],[3,2,2]],"hel00":[[10,2,1],[11,2,1],[12,2,1],[19,0,0],[20,0,0]],"hel01":[[9,2,1],[10,2,1],[17,0,0],[18,0,0]],"hel02":[[16,0,0],[17,0,0]],"hel03":[[9,2,1],[10,2,1],[17,0,0],[18,0,0]],"hel06":[[10,0,0]],"hel08":[[9,2,1],[10,2,1]],"hel12":[[10,2,1],[11,2,1],[12,0,0]],"jan00":[[0,0,0],[1,0,0]],"jan01":[[0,0,0],[1,0,0]],"jan02":[[2,0,0],[3,0,0]],"jan04":[[0,0,0]],"jan07":[[1,0,0]],"kas00":[[40,2,4],[41,2,4]],"kas01":[[31,2,4],[32,2,4]],"kas07":[[32,2,4]],"kas20":[[35,2,5],[36,2,5]],"kas21":[[35,2,5],[36,2,5]],"kas27":[[27,2,5]],"kas40":[[33,2,5],[34,2,5]],"kas41":[[34,2,5],[35,2,5]],"kas47":[[26,2,5]],"kas60":[[24,2,5],[25,2,5]],"kas61":[[33,2,5],[34,2,5]],"kas67":[[25,2,5]],"kor00":[[16,0,0]],"kor02":[[17,2,3],[18,2,3]],"lei00":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei01":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei02":[[2,1,31],[3,1,31],[5,0,0]],"lei04":[[2,1,31],[3,1,31],[4,2,1],[5,2,1]],"lei07":[[0,2,1],[2,2,1],[5,1,37],[6,1,37]],"lei08":[[2,1,31],[3,1,31]],"lei09":[[2,1,29],[3,1,29]],"lei11":[[2,1,31],[3,1,31],[5,0,0]],"lei12":[[2,1,31],[3,1,31]],"lei13":[[2,1,33],[3,1,33]],"lei14":[[2,1,30],[3,1,30],[5,2,1]],"lei15":[[2,1,29],[3,1,29]],"lei16":[[2,1,29],[3,1,29]],"lei17":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei18":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei19":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei20":[[16,2,1],[18,2,1]],"lei21":[[16,2,1],[18,2,1]],"lei22":[[10,0,0]],"lei23":[[2,1,33],[3,1,33]],"lei24":[[10,2,1],[11,2,1]],"lei25":[[2,1,31],[3,1,31]],"lei26":[[2,1,31],[3,1,31]],"lei27":[[0,2,1],[2,2,1]],"lei30":[[2,1,31],[3,1,31]],"lei31":[[10,0,0]],"lei34":[[10,2,1]],"lei37":[[16,2,1],[18,2,1]],"lei38":[[16,2,1],[18,2,1]],"lei39":[[16,2,1],[18,2,1]],"leo00":[[0,0,0],[2,1,1]],"leo01":[[0,0,0],[1,1,1]],"leo02":[[0,0,0]],"ryu04":[[0,1,4],[1,1,4],[2,0,3]],"ryu05":[[0,1,4],[1,0,3]],"ryu07":[[0,1,1]],"tin00":[[31,7,13],[32,13,26]],"tin01":[[13,0,2]],"tin06":[[13,0,9]],"tin07":[[13,0,10]],"tin09":[[13,0,2]],"tin16":[[13,2,3]],"zac07":[[0,0,0]]};
+Disc2Skirt.separatePanels = {"aya07":[[16,0,60],[17,0,61]],"hel13":[[10,2,27]]};
+Disc2Skirt.opaquePrimaryPanels = {"kor02":[[19,2,3]]};
+Disc2Skirt.collapsedNormalPanels = {"aya11":[16],"kas09":[23],"kas10":[23],"kas29":[18],"kas30":[18],"kas49":[17],"kas50":[17],"kas69":[16],"kas70":[16],"kor06":[17]};
+Disc3Skirt.stems = ["aya03","aya04","gok03","gok04","lei05"];
+Disc3Skirt.panels = {"kas11":[[0,1]],"kas12":[[0,1]],"kas13":[[0,1]],"kas14":[[0,1]],"kas15":[[0,1]],"kas16":[[0,1]]};
+Disc3Skirt.openPanels = {"aya00":[[0,2,3]],"aya01":[[0,2,3]],"aya02":[[15,0,1],[16,0,1],[17,0,1]],"aya03":[[16,0,1]],"aya04":[[16,0,1]],"bas00":[[0,1,2],[1,1,2]],"bas02":[[2,0,0],[3,1,2],[4,1,2]],"bas03":[[2,1,2],[3,1,2]],"bas04":[[0,1,1],[1,1,1],[2,2,2],[3,2,2]],"bay01":[[0,2,2],[1,1,1]],"bay04":[[0,2,2],[1,2,2]],"bay05":[[0,2,2],[1,2,2]],"gen00":[[3,2,2],[4,2,2]],"gen01":[[12,2,7],[13,2,7],[14,2,7]],"gen02":[[3,2,2],[4,2,2]],"gen03":[[1,2,2],[2,2,2]],"gok01":[[12,0,0]],"gok02":[[12,0,0]],"hik00":[[10,2,4],[11,2,4]],"hik02":[[10,2,3],[11,2,3]],"kas00":[[34,2,6],[35,2,6]],"kas01":[[34,2,6],[35,2,6]],"kas02":[[27,2,6],[28,2,6]],"kas03":[[30,2,6],[31,2,6]],"kas04":[[27,2,6],[28,2,6]],"kas05":[[30,2,6],[31,2,6]],"kas11":[[21,0,1]],"kas12":[[15,0,1]],"kas13":[[14,0,1]],"kas14":[[21,0,1]],"kas15":[[15,0,1]],"kas16":[[14,0,1]],"kor02":[[15,2,3],[16,2,3]],"kor05":[[16,0,1]],"kte00":[[13,2,3]],"kte01":[[13,2,3],[14,2,3],[15,2,3]],"lei00":[[2,1,1],[3,1,1],[14,2,2],[15,2,2]],"lei01":[[2,1,1],[3,1,1],[14,2,2],[15,2,2]],"lei02":[[2,1,1],[3,1,1],[14,2,2],[15,2,2]],"lei03":[[2,1,1],[3,1,1],[14,2,2],[15,2,2]],"lei06":[[6,1,1],[7,1,1],[8,2,2],[9,2,2]],"nin00":[[14,2,6],[15,2,6]],"nin01":[[17,2,6],[18,2,6],[19,2,6]],"ryu01":[[0,2,2],[1,2,2],[2,2,2],[3,1,1]],"ryu02":[[0,2,3],[1,2,3],[2,2,3],[3,1,1]],"sui00":[[23,2,2],[24,2,2]],"sui01":[[13,2,9]],"sui02":[[13,2,9]],"sui03":[[13,2,2],[14,2,2]],"sui04":[[13,2,2],[14,2,2]],"zac01":[[0,0,0]]};
+Disc3Skirt.axisPanels = {"aya00":[[20,4,9],[21,10,24]],"aya01":[[20,4,9],[21,10,24]],"gen00":[[5,4,8],[6,10,28]],"gen02":[[5,4,8],[6,10,28]],"gok01":[[14,7,14],[15,13,28]],"gok02":[[14,7,14],[15,13,28]],"gok03":[[17,0,0]],"gok04":[[18,0,0]],"hik01":[[11,4,9],[12,10,25]],"jan00":[[0,7,14],[1,13,29]],"jan02":[[0,7,14],[1,13,29]],"kor02":[[20,4,9],[21,10,24],[22,7,15],[23,13,30]],"kor05":[[18,4,8],[19,10,22]],"kte00":[[17,4,10],[18,10,26]],"kte01":[[16,7,15],[17,13,30]],"nin01":[[15,8,19],[16,14,36]],"sam00":[[6,0,0]],"sui00":[[25,7,19],[26,13,38]],"sui03":[[15,7,15],[16,13,30],[19,4,9],[20,10,24]],"sui04":[[15,7,15],[16,13,30],[19,4,9],[20,10,24]],"tin00":[[33,0,1],[36,7,14],[37,13,28]],"tin01":[[13,7,15],[14,13,30]],"tin02":[[13,7,14],[14,13,28]],"zac00":[[0,6,11],[1,12,26]],"zac03":[[0,7,14],[1,13,29],[2,4,7],[3,10,22]]};
+Disc3Skirt.opaquePrimaryPanels = {"kor02":[[17,2,3]],"nin00":[[16,2,6]]};
+Disc3Skirt.collapsedNormalPanels = {"kor05":[18,19]};
+
+
+
+/* ================= DOAX: doax_cloth.py (BeachCloth) =================
+   Pelvis cloth for the CLOTH_OUTFITS wardrobe entries: a Disc3Skirt
+   with the DOA2U-style binding, a 32-byte vertex header, capsule /
+   ellipsoid contacts only, and per-clip local-space samples cached on
+   the instance (reset when the clip changes). */
+var DOAX_CLOTH_OUTFITS = { 63: 1, 65: 1, 67: 1, 72: 1, 73: 1, 74: 1, 144: 1, 146: 1, 148: 1, 150: 1, 219: 1, 220: 1, 221: 1, 222: 1 };
+var BEACH_PROJECTIONS = { 3: function (args, a, b) { return projectCapsule(args, a, b, false); }, 5: projectEllipsoid };
+function BeachCloth(model, cat) {
+  var header = companionHeader(cat);
+  var section = cat.subarray(header[2], header[3]);
+  var dir = munpack(section, 0, "3I"), kind = dir[0], pos = dir[1], nextKind = dir[2];
+  var hdr = munpack(section, pos, "8B");
+  var mode = hdr[0], space = hdr[1], parent = hdr[2], separate = hdr[3], target = hdr[4],
+      columns = hdr[5], levels = hdr[6], pivot = hdr[7];
+  var flags = u32(DV(section), pos + 8);
+  var offsetTable = u32(DV(section), pos + 0x58);
+  if (!(kind === 2 && mode === 0 && space === 1 && parent === 2 && separate === 0 && pivot === 255) ||
+      u32(DV(section), pos + 0x4c) || u32(DV(section), pos + 0x50) || u32(DV(section), pos + 0x54))
+    err("Unexpected DOAX wardrobe cloth record");
+  var valid;
+  if (nextKind === 255) {
+    valid = flags === 0 && !offsetTable && (target === 0x80 || target === 0x83) &&
+      ((columns === 14 && levels === 4) || (columns === 16 && levels === 3));
+  } else {
+    var kinds = [];
+    for (var ki = 0; ki < 6; ki++) kinds.push(u32(DV(section), 8 * ki));
+    valid = kinds.join() === "2,0,1,1,1,255" && flags === 0xc0 && !!offsetTable &&
+      (target === 0x80 || target === 0x82) && columns === 14 && levels === 4;
+  }
+  if (!valid) err("Unexpected DOAX cloth layout");
+  var objHeader = u32(DV(model), 40 + 4 * (target & 127));
+  var weightCount = u32(DV(model), objHeader + 4);
+  if (!(weightCount === 0 || weightCount === 1)) err("Unexpected DOAX cloth vertex weights");
+  this.stride = 32 + 4 * weightCount;
+  Disc3Skirt.call(this, model, section, pos, { objectMask: 127, stride: this.stride });
+  this.volumes = this.contacts.map(function (c) { return [c[0], BEACH_PROJECTIONS[c[1]], c[2]]; });
+  if (this.volumes.some(function (v) { return !v[1]; })) err("Unexpected DOAX cloth contact kind");
+  this.vertexParticles = {};
+  var self = this;
+  this.binding.copies.forEach(function (groups, particle) {
+    groups.forEach(function (g) {
+      g[1].forEach(function (v) { self.vertexParticles[v] = [particle, g[0]]; });
+    });
+  });
+  this.samples = [];
+}
+BeachCloth.prototype = Object.create(Disc3Skirt.prototype);
+BeachCloth.prototype.constructor = BeachCloth;
+Object.setPrototypeOf(BeachCloth, Disc3Skirt);
+BeachCloth.bindingType = SkirtBinding;
+BeachCloth.vertexHeader = 32;
+Object.defineProperties(BeachCloth.prototype, {
+  ultimate: { value: false }, vertexHeader: { value: 32 }
+});
+BeachCloth.prototype.columnBias = function (angle, root, radial, vertical) {
+  /* The XBE quantizes the heading to a 16-bit turn before its sin/cos
+     approximation (doax_cloth.py). */
+  var a = angle;
+  if (a === -1) a = Math.trunc(Math.atan2(root[2], root[0]) * f32(65536 / (Math.PI * 2)));
+  else a += 16384;
+  var sc = sineCosine(f32(a * f32((Math.PI * 2) / 65536)));
+  return [f32(sc[1] * radial), -vertical, f32(sc[0] * radial)];
+};
+BeachCloth.prototype.reset = function () {
+  PelvisCloth.prototype.reset.call(this);
+  this.samples = [];
+};
+BeachCloth.prototype.at = function (tick, worldAt, current) {
+  while (this.samples.length <= tick) {
+    var frame = this.samples.length;
+    var world = frame === tick ? current : worldAt(frame);
+    this.step(world);
+    var inverse = inverseAffine(world[this.parent]).map(f32);
+    var sample = [], self = this;
+    this.hem.forEach(function (hem, column) {
+      for (var ri = 1; ri < self.history.length; ri++)
+        sample.push(fhBoneTransform(inverse, self.history[ri][column][0], true, true));
+      sample.push(fhBoneTransform(inverse, hem, true, true));
+    });
+    this.samples.push(sample);
+  }
+  return this.samples[tick];
+};
+BeachCloth.prototype.bakeFrame = function (model, points) {
+  var positions = this.binding.positions(points);
+  var result = new Uint8Array(model), rd = DV(result), self = this;
+  Object.keys(positions).forEach(function (v) {
+    var o = self.stream + self.stride * Number(v), pt = positions[v];
+    for (var k = 0; k < 3; k++) rd.setFloat32(o + 4 * k, pt[k], true);
+  });
+  return result;
+};
+
+/* PelvisCloth's factories are classmethods in the original: link the
+   subclass constructors so forActor / forCostume resolve with the
+   subclass as their receiver (and its attached panel tables). */
+Object.setPrototypeOf(Disc2Skirt, PelvisCloth);
+Object.setPrototypeOf(Disc3Skirt, PelvisCloth);
+
+/* ================= fighting titles: secondary wiring =================
+   Attach hair / cloth / skirt simulation to a fighting session and
+   advance it frame by frame, mirroring fighting_playback.FightingSkin:
+   histories reset when the clip changes or playback seeks backwards,
+   intermediate frames step with the partial (hair) worlds, and the
+   displayed frame steps with the full pose worlds. A costume whose
+   secondary data the pipeline cannot parse keeps the character itself:
+   the failing subsystem is disabled, never the load. */
+function fightPoseMatricesWrist(prepared, pose, splitWrists, wristStrand) {
+  if (!wristStrand) return fightPoseMatrices(prepared, pose, splitWrists);
+  var offsets = prepared[0], limbs = prepared[1];
+  var bones = [];
+  for (var i = 0; i < 32; i++) bones.push(identity());
+  var torso = fightTorso(pose, offsets);
+  bones[2] = torso[0]; bones[0] = torso[1]; bones[1] = torso[2];
+  [16, 20].forEach(function (i) { bones[i] = moveMatrix(bones[0], offsets[i]); });
+  [17, 21].forEach(function (i) { bones[i] = moveMatrix(bones[1], offsets[i]); });
+  limbs.forEach(function (limb) { placeLimb(limb, offsets, pose, bones); });
+  [[4, 5, 24, 28], [10, 11, 25, 29]].forEach(function (w) {
+    var forearm = w[0], hand = w[1], inner = w[2], wrist = w[3];
+    var aligned = wristProduct(bones[hand], wristSwing(bones[hand], bones[forearm]));
+    aligned[12] = bones[forearm][12]; aligned[13] = bones[forearm][13]; aligned[14] = bones[forearm][14];
+    bones[wrist] = aligned.slice();
+    bones[wrist][12] = bones[hand][12]; bones[wrist][13] = bones[hand][13]; bones[wrist][14] = bones[hand][14];
+    bones[forearm] = wristBlend(bones[forearm], aligned, 0.5);
+    bones[inner] = splitWrists ? wristBlend(bones[forearm], aligned, 0.5) : bones[forearm].slice();
+  });
+  return bones;
+}
+function fhHairWorlds(session, pose, worldCount) {
+  var hair = session.hair;
+  var wc = worldCount != null ? worldCount : (hair ? hair.worldCount : 0);
+  if (session.ultimate) {
+    if (wc <= 2) {
+      var torso = fightTorso(pose, session.prepared[0]);
+      return [torso[1], torso[2]];
+    }
+    return fightPoseMatricesWrist(session.prepared, pose, session.splitWrists, hair && hair.wristStrand).slice(0, wc);
+  }
+  if (wc <= 2) {
+    /* Partial torso worlds carry no limb targets; place the pelvis
+       with the root's horizontal channels zeroed, exactly as
+       doa3PoseMatrices' in-place copy does, so these worlds live
+       in the same frame as the full solve. */
+    var pelvis = matJoint(identity(), [0, pose[1], 0], pose.slice(3, 6));
+    var chest = matJoint(pelvis, session.offsets[0], pose.slice(6, 9));
+    var head = matJoint(chest, session.offsets[1], pose.slice(9, 12));
+    return [chest, head];
+  }
+  return doa3PoseMatrices(session.rig, session.offsets, pose, wc > 17);
+}
+/* DOA3 かすみ衣装4 (kas14 / kas15 / kas16 — the three hair variants of
+   the grouped costume 04), 衣装3 (kas11 / kas12 / kas13 — the same
+   costume in a different top color, with identical cloth panel
+   structure) and 衣装2 (kas06 / kas07 / kas08 — the same skirt
+   family; its CAT record carries the same PelvisCloth layout
+   SkirtContact validates: 16 columns, 5–6 levels, object 6):
+   a deliberate deviation toward the DOA2U
+   handling of the same costume. In DOA2U this costume's skirt is a
+   Disc2Skirt particle cloth — gravity, damping, bend and ring-width
+   constraints, with the thigh contacts projecting particles locally —
+   so it drapes and swings like fabric. The DOA3 port has handled this
+   skirt with SkirtContact instead: a static pass that scales the
+   whole skirt radially outward, height band by height band, to the
+   thighs' widest cross-section (+0.004). The surface keeps its
+   bind-pose cone, uniformly inflated, every frame — it reads as a
+   stiff umbrella and never moves like cloth.
+   The costume's own CAT skirt record is, however, a full PelvisCloth
+   record: the pointer table at +0x34 (rings, lengths, angles, roots,
+   binding dest, contacts, normals) is the cloth layout, and
+   SkirtContact itself reads its dest / contacts out of that same
+   table, so the record carries the costume's own cloth parameters
+   (segment lengths, gravity, follow, damping, radial / vertical bias,
+   decay, bend, limit). For these three costumes the record therefore runs
+   through the DOA3 cloth solver (Disc3Skirt), the same treatment
+   DOA2U gives its counterpart; every other SkirtContact costume
+   (kor09) keeps the SkirtContact handling unchanged.
+   The solver is validated before it is trusted: construction, two
+   solver steps and a vertex pass under identity worlds must all
+   produce finite positions, otherwise the costume keeps SkirtContact.
+   The same fallback applies at runtime — if a step or vertex pass
+   ever throws, the cloth disables itself, SkirtContact takes over
+   from that frame on, and the frame itself never fails. */
+var DOA3_CLOTH_SKIRT_STEMS = { kas06: 1, kas07: 1, kas08: 1, kas11: 1, kas12: 1, kas13: 1, kas14: 1, kas15: 1, kas16: 1 };
+function installDoa3ClothSkirt(session) {
+  var se = munpack(session.cat, 8, "2I");
+  var section = session.cat.subarray(se[0], se[1]);
+  var pos = null;
+  for (var at = 0; at + 7 < section.length; at += 8) {
+    var kp = munpack(section, at, "2I");
+    if (kp[0] === 255) break;
+    if (kp[0] === 2) { pos = kp[1]; break; }
+  }
+  if (pos === null) return false;
+  var cloth = new Disc3Skirt(session.model, section, pos);
+  if (cloth.obj !== 6 || (cloth.obj in session.cloths) ||
+      !Object.keys(cloth.binding.targets).length) return false;
+  var worlds = [];
+  for (var wi = 0; wi < 32; wi++) worlds.push(identity());
+  cloth.step(worlds);
+  cloth.step(worlds);
+  var positions = cloth.vertices(worlds)[0];
+  var keys = Object.keys(positions);
+  if (!keys.length) return false;
+  for (var ki = 0; ki < keys.length; ki++)
+    if (!positions[keys[ki]].every(isFinite)) return false;
+  cloth.reset();
+  var rawStep = cloth.step.bind(cloth);
+  var rawVertices = cloth.vertices.bind(cloth);
+  function disable() {
+    if (cloth._skirtFallback) return;
+    cloth._skirtFallback = true;
+    cloth.reset();
+    delete session.cloths[cloth.obj];
+    try {
+      session.skirt = SkirtContact.forCostume(session.model, session.cat,
+        session.rigidDraws, session.select, session.stem);
+    } catch (e) { session.skirt = null; }
+  }
+  cloth.step = function (w) {
+    if (cloth._skirtFallback) return;
+    try { rawStep(w); } catch (e) { disable(); }
+  };
+  cloth.vertices = function (w, preceding) {
+    if (cloth._skirtFallback) return [{}, {}];
+    try { return rawVertices(w, preceding); }
+    catch (e) { disable(); return [{}, {}]; }
+  };
+  session.cloths[cloth.obj] = cloth;
+  return true;
+}
+function initFightingSecondary(session, fighter) {
+  session.hair = null; session.cloths = {}; session.clothAnchors = null; session.skirt = null;
+  session._simSlot = null; session._simTick = -1; session._frameSim = null;
+  session._frameSimSlot = null; session._frameSimTick = -1;
+  var ultimate = session.ultimate;
+  var strands = (BODY_STRANDS[ultimate][session.stem] || []).concat(BODY_MESH_STRANDS[ultimate][session.stem] || []);
+  session.bodyStrands = strands;
+  var models = ultimate ? DOA2U_HAIR_MODELS : DOA3_HAIR_MODELS;
+  var outfit = session.charRecord ? session.charRecord.outfit_id : 0;
+  session.hasHair = strands.length > 0 || fighter === "kasumi" || ((models[fighter] || []).indexOf(outfit) >= 0);
+  if (session.hasHair) {
+    try { session.hair = new KasumiHair(session.model, session.cat, ultimate, strands); }
+    catch (e) { session.hair = null; }
+  }
+  try {
+    session.cloths = ultimate
+      ? Disc2Skirt.forActor(session.model, session.cat, session.stem)
+      : Disc3Skirt.forActor(session.model, session.cat, session.stem);
+  } catch (e) { session.cloths = {}; }
+  if (ultimate) {
+    try { session.clothAnchors = new Disc2ClothAnchors(session.cloths, session.chest, session.model, session.cat); }
+    catch (e) { session.clothAnchors = null; }
+  } else {
+    var clothSkirt = false;
+    if (DOA3_CLOTH_SKIRT_STEMS[(session.stem || "").toLowerCase()]) {
+      try { clothSkirt = installDoa3ClothSkirt(session); }
+      catch (e) { clothSkirt = false; }
+    }
+    if (!clothSkirt) {
+      try { session.skirt = SkirtContact.forCostume(session.model, session.cat, session.rigidDraws, session.select, session.stem); }
+      catch (e) { session.skirt = null; }
+    }
+  }
+}
+/* Advance the secondary simulation to (slot, tick) and return the frame's
+   posed-space data: hair vertex overrides, hair normals, rigid strand
+   matrices, and (DOA3) cloth surfaces + skirt points. For DOA2U the cloth
+   result is baked into the model bytes by bakeFrame instead. */
+FightingSession.prototype.advanceSecondary = function (slot, tick) {
+  var empty = { hairPoints: null, hairNormals: null, rigidMats: null, clothSurfaces: null, skirtPoints: null, worlds: null };
+  if (!this.hair && !Object.keys(this.cloths).length && !this.skirt) return empty;
+  var clip = this.clips.getClip(slot);
+  var didReset = false;
+  if (slot !== this._simSlot || tick <= this._simTick) {
+    if (this.hair) this.hair.links = this.hair.strands.map(function () { return null; });
+    Object.keys(this.cloths).forEach(function (obj) { this.cloths[obj].reset(); }, this);
+    this._simTick = -1;
+    this._simSlot = slot;
+    didReset = true;
+  }
+  var self = this;
+  function stepFrame(frame, full) {
+    var pose = clip.sample(frame);
+    var worlds, points = null;
+    if (full) {
+      worlds = self.ultimate ? fightPoseMatricesWrist(self.prepared, pose, self.splitWrists, self.hair && self.hair.wristStrand)
+                             : doa3PoseMatrices(self.rig, self.offsets, pose, self.wrists);
+    } else {
+      /* Intermediate frames step every subsystem with the partial
+         worlds, sized as in FightingSkin.frame: the count covers the
+         hair AND every cloth, so cloth contact bones are never read
+         past the end of the array (an undefined matrix there poisoned
+         or crashed the cloth history the displayed frame then used). */
+      var wc = self.hair ? self.hair.worldCount : 0;
+      Object.keys(self.cloths).forEach(function (obj) { wc = Math.max(wc, self.cloths[obj].worldCount); });
+      worlds = fhHairWorlds(self, pose, wc);
+    }
+    if (self.hair) {
+      self.hair.updateAnchors(self.chest, clip, frame);
+      points = self.hair.step(worlds, full);
+    }
+    if (self.ultimate && self.clothAnchors) self.clothAnchors.update(clip, frame);
+    Object.keys(self.cloths).forEach(function (obj) { self.cloths[obj].step(worlds); });
+    return [worlds, points];
+  }
+  if (didReset && Object.keys(this.cloths).length) {
+    /* Static warm-up on reset: a cloth's first step after a reset is
+       its cold start — the solver's initial-state step skips the
+       column-limit constraint and the particle history is unsettled,
+       so the frame displayed right after a motion is picked (or a
+       seek / loop rewind) showed that transient as a still: measured
+       on DOA3 sui03 / sui04, motion 000 frame 0, the cold state sits
+       up to 0.153 m (sleeves) and 0.291 m (apron) away from the
+       settled state at the same pose, which reads as the cuff
+       hanging below the wrist. The solver itself matches the
+       original and is untouched; instead, on reset only, every cloth
+       is stepped 45 extra times on the displayed frame's worlds
+       before the normal sequential stepping begins. 45 is the
+       measured convergence point at that frame (sleeves 0.000 m,
+       apron at most 0.002 m from the 90-step settled reference).
+       The reset branch is shared by every costume with cloth, so
+       this applies to all stems; sequential playback (no reset)
+       never takes this path and its trajectory is unchanged. */
+    if (self.ultimate && self.clothAnchors) self.clothAnchors.update(clip, tick);
+    var warmPose = clip.sample(tick);
+    var warmWorlds = self.ultimate ? fightPoseMatricesWrist(self.prepared, warmPose, self.splitWrists, self.hair && self.hair.wristStrand)
+                                   : doa3PoseMatrices(self.rig, self.offsets, warmPose, self.wrists);
+    for (var wi = 0; wi < 45; wi++)
+      Object.keys(self.cloths).forEach(function (obj) { self.cloths[obj].step(warmWorlds); });
+  }
+  for (var f = this._simTick + 1; f < tick; f++) stepFrame(f, false);
+  var last = stepFrame(tick, true);
+  this._simTick = tick;
+  var worlds = last[0], hairPoints = last[1];
+  var hairNormals = null;
+  if (this.hair && hairPoints) {
+    hairNormals = {};
+    Object.keys(this.hair.surfaces).forEach(function (obj) {
+      hairNormals[obj] = self.hair.surfaces[obj].normals(hairPoints[obj] || {});
+    });
+  }
+  var skirtPoints = null;
+  if (this.skirt) {
+    try { skirtPoints = this.skirt.points(worlds); } catch (e) { skirtPoints = null; }
+  }
+  return {
+    hairPoints: hairPoints, hairNormals: hairNormals,
+    rigidMats: this.hair ? this.hair.rigidMatrices(worlds) : null,
+    clothSurfaces: null, skirtPoints: skirtPoints, worlds: worlds
+  };
+};
+/* DOA3 cloth surfaces for one frame, after the chest weight is known
+   (fighting_playback's packet passes the chest-deformed positions of the
+   chest object's normal sources into the cloth normal pass). */
+FightingSession.prototype.clothSurfacesAt = function (sim, chestWeight) {
+  if (this.ultimate || !sim.worlds) return null;
+  var out = {}, self = this;
+  Object.keys(this.cloths).forEach(function (obj) {
+    var cloth = self.cloths[obj];
+    var preceding = null;
+    if (self.chest && Number(obj) === self.chest.obj)
+      preceding = self.chest.surfacePositions(cloth.normalSources, chestWeight);
+    out[obj] = cloth.vertices(sim.worlds, preceding);
+  });
+  return out;
+};
+
+
+/* ================= NINJA GAIDEN Black: KMD models and chr_dat motion banks =================
+   Port of the verified ngb_tools implementation (ngb-port repo:
+   teamninja chunk, xpr resources, kmd model/mesh/objinfo/hierarchy/
+   vertices/pushbuffer/topology, kmd motion and rig). The ISO layout
+   and format facts are the measured ones in the NGB inventory report:
+   XDVDFS and AFS are the same containers as the DOA titles (the Disc
+   and afsReadEntries above are reused unchanged); the model is the
+   Team Ninja KMD chunk (OBJINFO / XPR0 / HIERARC slots), the mesh
+   descriptors are the XPR0 USERDATA records, vertices are FVF,
+   indices are u16 triangle strips, and the motion banks are chr_dat
+   chunks whose key encoding matches DOA3's scalar tracks.
+
+   Two motion layouts exist in the target characters' banks, told
+   apart by the bank's own track count, never assumed: the 44-track
+   layout (root position, hip/chest/head Euler triples, and four
+   8-track limb blocks holding IK targets — Ryu's and Murai's banks)
+   and the per-bone FK layout (root position plus one Euler triple
+   per detail bone of the model, in object order — Rachel's 66-track
+   and Ayane's 75-track banks; verified on the real banks: posed with
+   this mapping the feet stay on the floor and the head at its bind
+   height, while the IK reading puts the limb targets metres away).
+   The rig is deduced from each model's own HIERARC (see ngbBuildRig):
+   Rachel, Ayane and the cutscene models carry one more trunk segment
+   than Ryu, so no fixed hierarchy shape is assumed anywhere. */
+
+/* ---------- Team Ninja chunk (KMD, OBJINFO, HIERARC, chr_dat) ---------- */
+function ngbTagAt(d, o) {
+  var s = "";
+  for (var i = 0; i < 12; i++) {
+    var c = d.getUint8(o + i);
+    if (c === 0) break;
+    if (c < 0x20 || c > 0x7e) return null;
+    s += String.fromCharCode(c);
+  }
+  return s || null;
+}
+function ngbParseChunk(data) {
+  var d = DV(data);
+  if (data.length < 0x20) err("Team Ninjaチャンクのヘッダーが不正です。");
+  var tag = ngbTagAt(d, 0);
+  if (!tag) err("Team Ninjaチャンクのタグが不正です。");
+  var nSlots = u32(d, 0x10), tablePos = u32(d, 0x18);
+  if (u32(d, 0x1c) !== 0x20) err("Team Ninjaチャンクのヘッダーサイズが不正です。");
+  if (nSlots > 4096 || tablePos < 0x20 || tablePos + 4 * nSlots > data.length)
+    err("Team Ninjaチャンクのスロット表が不正です。");
+  var offsets = [], used = [];
+  for (var i = 0; i < nSlots; i++) {
+    var off = u32(d, tablePos + 4 * i);
+    offsets.push(off);
+    if (off) {
+      if (!(tablePos + 4 * nSlots <= off && off < data.length)) err("Team Ninjaチャンクのスロット位置が不正です。");
+      if (used.indexOf(off) < 0) used.push(off);
+    }
+  }
+  used.sort(function (a, b) { return a - b; });
+  var ends = {};
+  used.forEach(function (o, i) { ends[o] = i + 1 < used.length ? used[i + 1] : data.length; });
+  var slots = [];
+  offsets.forEach(function (off, i) { if (off) slots.push({ index: i, offset: off, end: ends[off] }); });
+  return { tag: tag, slots: slots };
+}
+
+/* ---------- XPR0 resources ---------- */
+/* The buffer records (kind 0/1/2) keep the Cxbx field order
+   Common/Data/Lock (push buffers add Size/AllocationSize and one
+   trailing u32, 24 bytes total); the DOA-side texResources walk is
+   not reused because its record sizes differ. Texture records
+   (kind 4) share the DOA layout, so texDescribe / texDecode below
+   interpret them unchanged. */
+function ngbParseXpr(data) {
+  var d = DV(data);
+  if (data.length < 12 || !bytesEq(d, 0, "XPR0")) err("XPR0のマジックが不正です。");
+  var total = u32(d, 4), header = u32(d, 8);
+  if (!(12 < header && header <= total && total <= data.length)) err("XPR0のサイズが不正です。");
+  var resources = [], pos = 12, guard = 0;
+  while (pos + 4 <= header) {
+    if (++guard > 16384) err("XPR0のリソース表が不正です。");
+    var common = u32(d, pos);
+    if (common === 0xffffffff) break;
+    if (common === 0x80000000) {
+      var sz = u32(d, pos + 4);
+      if (pos + 8 + sz > header) err("XPR0のUSERDATAが不正です。");
+      resources.push({ kind: "user", payload: data.subarray(pos + 8, pos + 8 + sz) });
+      pos += 8 + sz;
+      continue;
+    }
+    var kind = (common >> 16) & 7;
+    if (kind === 4) {
+      if (pos + 20 > header) err("XPR0のテクスチャレコードが不正です。");
+      resources.push({ kind: 4, dataOff: u32(d, pos + 4), format: u32(d, pos + 12), size: u32(d, pos + 16), palette: null });
+      pos += 20;
+    } else if (kind === 2) {
+      if (pos + 24 > header) err("XPR0のプッシュバッファレコードが不正です。");
+      resources.push({ kind: 2, dataOff: u32(d, pos + 4), size: u32(d, pos + 12) });
+      pos += 24;
+    } else if (kind === 0 || kind === 1 || kind === 3) {
+      if (pos + 12 > header) err("XPR0のバッファレコードが不正です。");
+      resources.push({ kind: kind, dataOff: u32(d, pos + 4), common: common });
+      pos += 12;
+    } else {
+      err("XPR0の未対応リソース種別です (" + kind + ")");
+    }
+  }
+  /* P8 palettes: a texture takes the palette record that follows it
+     in the header list, or the file's only palette (the association
+     the verified exporter uses). */
+  var palettes = resources.filter(function (r) { return r.kind === 3; });
+  resources.forEach(function (r, i) {
+    if (r.kind !== 4) return;
+    var pal = resources[i + 1] && resources[i + 1].kind === 3 ? resources[i + 1]
+      : (palettes.length === 1 ? palettes[0] : null);
+    if (pal) r.palette = { off: pal.dataOff, bytes: 4 * (256 >> ((pal.common >>> 30) & 3)) };
+  });
+  var xpr = { header: header, total: total, resources: resources, data: data };
+  /* Byte extent of each resource's data: up to the next data offset
+     or the end of the data region (as in texturePayloads). */
+  var starts = [];
+  resources.forEach(function (r) { if (r.dataOff !== undefined && starts.indexOf(r.dataOff) < 0) starts.push(r.dataOff); });
+  starts.sort(function (a, b) { return a - b; });
+  xpr.extents = {};
+  starts.forEach(function (o, i) { xpr.extents[o] = (i + 1 < starts.length ? starts[i + 1] : total - header) - o; });
+  xpr.bytes = function (dataOff, length) {
+    if (dataOff < 0 || length < 0 || header + dataOff + length > total) err("XPR0のデータ範囲が不正です。");
+    return data.subarray(header + dataOff, header + dataOff + length);
+  };
+  return xpr;
+}
+
+/* ---------- OBJINFO / HIERARC ---------- */
+function ngbParseObjinfo(data) {
+  var chunk = ngbParseChunk(data);
+  if (chunk.tag !== "OBJINFO") err("OBJINFOではないチャンクです。");
+  var d = DV(data);
+  return chunk.slots.map(function (slot) {
+    var o = slot.offset;
+    if (slot.end - o < 0x90) err("OBJINFOのエントリが不正です。");
+    if (!(d.getUint8(o) === 0x4f && d.getUint8(o + 1) === 0x49 && d.getUint8(o + 2) === 1 && d.getUint8(o + 3) === 1))
+      err("OBJINFOのエントリマジックが不正です。");
+    function v3(at) { return [f32r(d, o + at), f32r(d, o + at + 4), f32r(d, o + at + 8)]; }
+    return { index: slot.index, submeshCount: u32(d, o + 8), group: u32(d, o + 0x0c),
+      translation: v3(0x30), rotation: v3(0x40), scale: v3(0x50) };
+  });
+}
+function ngbParseHierarc(data) {
+  var chunk = ngbParseChunk(data);
+  if (chunk.tag !== "HIERARC") err("HIERARCではないチャンクです。");
+  var d = DV(data);
+  var root = u32(d, 0x28);
+  var parents = {}, children = {};
+  chunk.slots.forEach(function (slot) {
+    var o = slot.offset;
+    var nChildren = u16(d, o + 4);
+    var list = [];
+    for (var i = 0; i < nChildren; i++) {
+      var c = u16(d, o + 8 + 2 * i);
+      list.push(c);
+      if (!(c in parents)) parents[c] = slot.index;
+    }
+    children[slot.index] = list;
+  });
+  return { root: root, parents: parents, children: children };
+}
+
+/* ---------- FVF vertex layout ---------- */
+function ngbVertexLayout(fvf) {
+  var position = fvf & 0x00e;
+  if (position === 0x004) return null;   /* XYZRHW */
+  var weights = { 0x002: 0, 0x006: 1, 0x008: 2, 0x00a: 3 }[position];
+  if (weights === undefined) return null;
+  var texCount = (fvf & 0xf00) >> 8;
+  var known = 0x00e | 0x010 | 0x020 | 0x040 | 0x080 | 0xf00, i;
+  for (i = 0; i < texCount; i++) known |= 0x3 << (16 + 2 * i);
+  if (fvf & ~known) return null;
+  var offset = 12 + 4 * weights;
+  var normal = null, diffuse = null, texcoord = null, texcoordFloats = 0;
+  if (fvf & 0x010) { normal = offset; offset += 12; }
+  if (fvf & 0x020) offset += 4;
+  if (fvf & 0x040) { diffuse = offset; offset += 4; }
+  if (fvf & 0x080) offset += 4;
+  var floatsTable = [2, 3, 4, 1];
+  for (i = 0; i < texCount; i++) {
+    var fl = floatsTable[(fvf >> (16 + 2 * i)) & 3];
+    if (i === 0) { texcoord = offset; texcoordFloats = fl; }
+    offset += 4 * fl;
+  }
+  return { fvf: fvf, stride: offset, weightCount: weights, normal: normal, diffuse: diffuse,
+    texcoord: texcoord, texcoordFloats: texcoordFloats };
+}
+function ngbDecodeVertices(xpr, vb, layout, count) {
+  var raw = xpr.bytes(vb.dataOff, count * layout.stride), d = DV(raw), stride = layout.stride;
+  var positions = [], normals = layout.normal !== null ? [] : null,
+      uvs = layout.texcoord !== null ? [] : null,
+      weights = layout.weightCount ? [] : null,
+      colors = layout.diffuse !== null ? [] : null;
+  for (var i = 0; i < count; i++) {
+    var o = i * stride;
+    positions.push([d.getFloat32(o, true), d.getFloat32(o + 4, true), d.getFloat32(o + 8, true)]);
+    if (normals) normals.push([d.getFloat32(o + layout.normal, true), d.getFloat32(o + layout.normal + 4, true), d.getFloat32(o + layout.normal + 8, true)]);
+    if (uvs) uvs.push([d.getFloat32(o + layout.texcoord, true), layout.texcoordFloats >= 2 ? d.getFloat32(o + layout.texcoord + 4, true) : 0]);
+    if (weights) weights.push(d.getFloat32(o + 12, true));
+    if (colors) colors.push(u32(d, o + layout.diffuse));
+  }
+  return { positions: positions, normals: normals, uvs: uvs, weights: weights, colors: colors };
+}
+
+/* ---------- mesh descriptors (USERDATA) ---------- */
+function ngbParseSubmeshRecord(d, pos) {
+  var fixed = [];
+  for (var i = 0; i < 24; i++) fixed.push(u32(d, pos + 4 * i));
+  var nTex = fixed[2], hasMaterial = fixed[8];
+  if (hasMaterial !== 0 && hasMaterial !== 1) err("サブメッシュのマテリアル指定が不正です。");
+  if (nTex > 8) err("サブメッシュのテクスチャ段数が不正です。");
+  var end = pos + 0x60 + 0x50 * hasMaterial + 0x40 * nTex;
+  /* The D3DMATERIAL8 block (0x50 bytes when present) opens with the
+     diffuse RGBA. Its alpha is a render input, not metadata: the game
+     blends a stage with texel alpha x diffuse alpha, and the runtime-
+     toggled overlay layers (the alternate face, the arm effect, the
+     red "eye2" ring over Ryu's eyes) carry diffuse alpha 0 — hidden
+     in the game's default state. Dropping it made those layers render
+     at full texture alpha. Only the alpha is carried into the GLB
+     (see ngbBuildGlb's materialFor); the RGB is a lighting tint the
+     viewer's own rig replaces, exactly as for opaque materials. */
+  var diffuse = null;
+  if (hasMaterial) {
+    var mo = pos + 0x60;
+    diffuse = [f32r(d, mo), f32r(d, mo + 4), f32r(d, mo + 8), f32r(d, mo + 12)];
+  }
+  var cursor = pos + 0x60 + 0x50 * hasMaterial, stages = [];
+  for (var s = 0; s < nTex; s++) {
+    stages.push({ texture: i32(d, cursor + 4) });
+    cursor += 0x40;
+  }
+  return { sub: { index: fixed[0], part: fixed[1], source: fixed[4], start: fixed[5], size: fixed[6],
+      fixed: fixed, stages: stages, diffuse: diffuse }, end: end };
+}
+function ngbParseDescriptor(payload) {
+  var d = DV(payload);
+  if (payload.length < 8) err("メッシュ記述子が不正です。");
+  var nParts = u32(d, 0), nSub = u32(d, 4);
+  if (nParts > 16 || nSub > 256) err("メッシュ記述子が不正です。");
+  var pos = 8 + 0x20 * nParts;
+  if (pos > payload.length) err("メッシュ記述子が不正です。");
+  var partHeaders = [], p;
+  for (p = 0; p < nParts; p++) {
+    var at = 8 + 0x20 * p;
+    partHeaders.push({ fvf: u32(d, at), vertexCount: u32(d, at + 0x0c), stride: u32(d, at + 0x10), indexCount: u32(d, at + 0x1c) });
+  }
+  var records = partHeaders.map(function () { return []; }), order = [];
+  for (var ordinal = 0; ordinal < nSub; ordinal++) {
+    if (pos + 0x60 > payload.length) err("メッシュ記述子が不正です。");
+    var part = u32(d, pos + 4);
+    if (part >= nParts) err("サブメッシュのパーツ指定が不正です。");
+    var rec = ngbParseSubmeshRecord(d, pos);
+    if (rec.end > payload.length) err("メッシュ記述子が不正です。");
+    order.push([part, records[part].length]);
+    records[part].push(rec.sub);
+    pos = rec.end;
+  }
+  if (pos !== payload.length) err("メッシュ記述子の長さが不正です。");
+  var parts = partHeaders.map(function (h, i) {
+    return { fvf: h.fvf, vertexCount: h.vertexCount, stride: h.stride, indexCount: h.indexCount, submeshes: records[i] };
+  });
+  return { parts: parts, order: order };
+}
+
+/* ---------- push buffers ---------- */
+function ngbDecodePushBuffer(data) {
+  var d = DV(data), words = Math.floor(data.length / 4), indices = [], state = 0, i = 0;
+  function header(word, at) {
+    if ((word & 0xe0030003) !== 0 && (word & 0xe0030003) !== 0x40000000)
+      err("プッシュバッファの命令が不正です (" + at + ")");
+    if ((word >> 13) & 7) err("プッシュバッファのサブチャネルが不正です。");
+    return [word & 0x1ffc, (word >> 18) & 0x7ff];
+  }
+  while (i < words && state !== 2) {
+    var h = header(u32(d, 4 * i), 4 * i), method = h[0], count = h[1];
+    if (i + 1 + count > words) err("プッシュバッファの命令が不正です。");
+    var j;
+    if (method === 0x17fc) {
+      if (count !== 1) err("プッシュバッファの命令が不正です。");
+      var op = u32(d, 4 * (i + 1));
+      if (state === 0 && op === 6) state = 1;
+      else if (state === 1 && op === 0) state = 2;
+      else err("プッシュバッファの命令順が不正です。");
+    } else if (method === 0x1800 && state === 1) {
+      for (j = 0; j < count; j++) { var w = u32(d, 4 * (i + 1 + j)); indices.push(w & 0xffff, w >>> 16); }
+    } else if (method === 0x1808 && state === 1) {
+      for (j = 0; j < count; j++) indices.push(u32(d, 4 * (i + 1 + j)));
+    } else {
+      err("プッシュバッファの未対応命令です (" + method.toString(16) + ")");
+    }
+    i += 1 + count;
+  }
+  if (state !== 2) err("プッシュバッファに終了命令がありません。");
+  /* One u32 after END is ignored whatever its value; anything beyond
+     it must be zero (the game's 2,137 push buffers all follow this). */
+  for (var k = i + 1; k < words; k++) if (u32(d, 4 * k) !== 0) err("プッシュバッファの末尾が不正です。");
+  return indices;
+}
+function ngbStripTriangles(indices) {
+  var out = [];
+  for (var i = 0; i + 2 < indices.length; i++) {
+    var a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    if (a === b || b === c || a === c) continue;
+    if (i % 2 === 0) out.push(a, b, c); else out.push(b, a, c);
+  }
+  return out;
+}
+
+/* ---------- KMD model ---------- */
+/* Object k pairs OBJINFO entry k, HIERARC node k, USERDATA k+1 and
+   one VB/IB pair per descriptor part, all in XPR0 resource order.
+   Submeshes that read from a push buffer consume the XPR0 push
+   buffers in order across the whole model. A multi-part object is
+   presented merged (vertices concatenated, indices offset), exactly
+   as the verified exporter presents it. */
+function ngbParseKmd(data) {
+  var chunk = ngbParseChunk(data);
+  if (chunk.tag !== "KMD") err("KMDではないデータです。");
+  var d = DV(data), slots = {};
+  chunk.slots.forEach(function (slot) {
+    var tag = bytesEq(d, slot.offset, "XPR0") ? "XPR0" : ngbTagAt(d, slot.offset);
+    if (!tag) return;
+    if (slots[tag]) err("KMDのスロットが重複しています (" + tag + ")");
+    slots[tag] = slot;
+  });
+  if (!slots.OBJINFO) err("KMDにOBJINFOがありません。");
+  if (!slots.XPR0) err("KMDにXPR0がありません。");
+  var infos = ngbParseObjinfo(data.subarray(slots.OBJINFO.offset, slots.OBJINFO.end));
+  var hierarchy = slots.HIERARC ? ngbParseHierarc(data.subarray(slots.HIERARC.offset, slots.HIERARC.end))
+    : { root: 0, parents: {}, children: {} };
+  var xpr = ngbParseXpr(data.subarray(slots.XPR0.offset, slots.XPR0.end));
+  var userdata = [], textures = [], pairs = [], pushBuffers = [];
+  xpr.resources.forEach(function (r) {
+    if (r.kind === "user") userdata.push(r.payload);
+    else if (r.kind === 4) textures.push(r);
+    else if (r.kind === 0) pairs.push({ vb: r, ib: null });
+    else if (r.kind === 1) {
+      if (!pairs.length || pairs[pairs.length - 1].ib) err("XPR0のインデックスバッファの対応が不正です。");
+      pairs[pairs.length - 1].ib = r;
+    } else if (r.kind === 2) pushBuffers.push(r);
+  });
+  if (!userdata.length || infos.length !== userdata.length - 1)
+    err("KMDのオブジェクトと記述子が対応しません。");
+  var descriptors = [];
+  for (var k = 0; k < infos.length; k++) descriptors.push(ngbParseDescriptor(userdata[k + 1]));
+  var partTotal = descriptors.reduce(function (s, desc) { return s + desc.parts.length; }, 0);
+  if (partTotal !== pairs.length) err("KMDのオブジェクトと頂点バッファが対応しません。");
+  var decodedPush = pushBuffers.map(function (pb) {
+    try { return ngbDecodePushBuffer(xpr.bytes(pb.dataOff, pb.size)); }
+    catch (e) { return []; }
+  });
+  var objects = [], cursor = 0, pbCursor = 0;
+  descriptors.forEach(function (desc, objIndex) {
+    var parts = [], base = 0;
+    desc.parts.forEach(function (partDesc, p) {
+      var pair = pairs[cursor++];
+      var layout = ngbVertexLayout(partDesc.fvf);
+      if (layout && layout.stride !== partDesc.stride) layout = null;
+      var usesIb = partDesc.submeshes.some(function (s) { return s.source === 2; });
+      if (!pair.ib && (usesIb || partDesc.indexCount)) err("KMDのインデックスバッファがありません (obj" + objIndex + ")");
+      parts.push({ desc: partDesc, vb: pair.vb, ib: pair.ib, layout: layout, base: base });
+      base += partDesc.vertexCount;
+    });
+    var obj = { index: objIndex, info: infos[objIndex], parts: parts, order: desc.order,
+      layout: null, verticesCache: null, submeshData: null };
+    if (parts.length === 1) obj.layout = parts[0].layout;
+    else if (parts.length && parts.every(function (p) { return p.layout; })) {
+      obj.layout = { stride: parts[0].layout.stride, weightCount: 0, normal: parts[0].layout.normal,
+        diffuse: parts[0].layout.diffuse, texcoord: parts[0].layout.texcoord, texcoordFloats: parts[0].layout.texcoordFloats };
+    }
+    /* Push-buffer submeshes, in descriptor order across the model. */
+    obj.order.forEach(function (ord) {
+      var sub = parts[ord[0]].desc.submeshes[ord[1]];
+      if (sub.source === 0) sub.pushBuffer = pbCursor < decodedPush.length ? decodedPush[pbCursor++] : [];
+    });
+    objects.push(obj);
+  });
+  var model = { objects: objects, textures: textures, xpr: xpr, hierarchy: hierarchy,
+    parents: hierarchy.parents, children: hierarchy.children, pngCache: {} };
+  objects.forEach(function (obj) {
+    obj.skinned = !!(obj.layout && obj.layout.weightCount > 0);
+  });
+  /* Bind-pose world translations. A skinned piece contributes no
+     translation of its own: its vertices already live in its parent
+     bone's space (the verified exporter's local_translation rule). */
+  model.bindWorld = objects.map(function (obj) {
+    var x = 0, y = 0, z = 0, node = obj.index, seen = {};
+    while (node !== undefined && node !== null && !seen[node]) {
+      seen[node] = true;
+      var o = objects[node];
+      if (!o.skinned) { var t = o.info.translation; x += t[0]; y += t[1]; z += t[2]; }
+      node = model.parents[node];
+    }
+    return [x, y, z];
+  });
+  model.skinJoints = objects.map(function (obj) {
+    if (!obj.skinned) return null;
+    var parent = model.parents[obj.index];
+    if (parent === undefined) return null;
+    var grand = model.parents[parent];
+    return [grand === undefined ? parent : grand, parent];
+  });
+  return model;
+}
+/* Merged vertices of one object (multi-part fills follow the
+   verified exporter: UV (0,0), white color, smoothed normals). */
+function ngbObjectVertices(model, obj) {
+  if (obj.verticesCache) return obj.verticesCache;
+  var datas = obj.parts.map(function (part) {
+    if (!part.layout) return null;
+    return ngbDecodeVertices(model.xpr, part.vb, part.layout, part.desc.vertexCount);
+  });
+  var out;
+  if (datas.length === 1) {
+    out = datas[0];
+  } else {
+    var positions = [], normals = null, uvs = null, colors = null;
+    datas.forEach(function (data) { if (data) data.positions.forEach(function (p) { positions.push(p); }); });
+    if (datas.some(function (data) { return data && data.normals; })) {
+      normals = [];
+      datas.forEach(function (data, p) {
+        if (data && data.normals) data.normals.forEach(function (n) { normals.push(n); });
+        else ngbSmoothedNormals(model, obj, p, data ? data.positions : []).forEach(function (n) { normals.push(n); });
+      });
+    }
+    if (datas.some(function (data) { return data && data.uvs; })) {
+      uvs = [];
+      datas.forEach(function (data) {
+        if (data && data.uvs) data.uvs.forEach(function (uv) { uvs.push(uv); });
+        else if (data) data.positions.forEach(function () { uvs.push([0, 0]); });
+      });
+    }
+    if (datas.some(function (data) { return data && data.colors; })) {
+      colors = [];
+      datas.forEach(function (data) {
+        if (data && data.colors) data.colors.forEach(function (c) { colors.push(c); });
+        else if (data) data.positions.forEach(function () { colors.push(0xffffffff); });
+      });
+    }
+    out = { positions: positions, normals: normals, uvs: uvs, weights: null, colors: colors };
+  }
+  obj.verticesCache = out;
+  return out;
+}
+/* Strip indices of one submesh, in the object's merged vertex space. */
+function ngbSubmeshIndices(model, obj, ordinal) {
+  var ord = obj.order[ordinal], part = obj.parts[ord[0]], sub = part.desc.submeshes[ord[1]];
+  var raw;
+  if (sub.source === 0) {
+    raw = (sub.pushBuffer || []).slice(sub.start / 2, sub.start / 2 + sub.size / 2);
+  } else {
+    var bytes = model.xpr.bytes(part.ib.dataOff + sub.start, sub.size), bd = DV(bytes);
+    raw = [];
+    for (var i = 0; i < sub.size / 2; i++) raw.push(bd.getUint16(i * 2, true));
+  }
+  if (part.base) raw = raw.map(function (ix) { return ix + part.base; });
+  return raw;
+}
+/* A submesh can be drawn when its object's FVF is supported and its
+   index range is complete and in range (the exporter's `exportable`). */
+function ngbExportable(model, obj, ordinal) {
+  if (!obj.layout) return false;
+  var ord = obj.order[ordinal], part = obj.parts[ord[0]], sub = part.desc.submeshes[ord[1]];
+  var indices = ngbSubmeshIndices(model, obj, ordinal);
+  if (indices.length !== sub.size / 2) return false;
+  var limit = part.base + part.desc.vertexCount;
+  for (var i = 0; i < indices.length; i++) if (indices[i] >= limit) return false;
+  return true;
+}
+function ngbSmoothedNormals(model, obj, partIndex, positions) {
+  var sums = positions.map(function () { return [0, 0, 0]; });
+  obj.order.forEach(function (ord, ordinal) {
+    if (ord[0] !== partIndex || !ngbExportable(model, obj, ordinal)) return;
+    var part = obj.parts[ord[0]];
+    var tris = ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal).map(function (ix) { return ix - part.base; }));
+    for (var i = 0; i < tris.length; i += 3) {
+      var a = positions[tris[i]], b = positions[tris[i + 1]], c = positions[tris[i + 2]];
+      if (!a || !b || !c) continue;
+      var u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      var n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      [tris[i], tris[i + 1], tris[i + 2]].forEach(function (ix) {
+        sums[ix][0] += n[0]; sums[ix][1] += n[1]; sums[ix][2] += n[2];
+      });
+    }
+  });
+  return sums.map(function (n) {
+    var l = Math.hypot(n[0], n[1], n[2]);
+    return l < 1e-12 ? [0, 1, 0] : [n[0] / l, n[1] / l, n[2] / l];
+  });
+}
+
+/* ---------- small 3x3 / vector helpers (row-major, as in ngb_tools.rig) ---------- */
+function nAdd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function nSub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function nScale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function nDot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function nCross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function nLen(a) { return Math.sqrt(nDot(a, a)); }
+function nUnit(a, fallback) {
+  var n = nLen(a);
+  return n < 1e-6 ? fallback.slice() : nScale(a, 1 / n);
+}
+var N_IDENT = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+function nMul(a, b) {
+  var out = new Array(9);
+  for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++)
+    out[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+  return out;
+}
+function nVec(m, v) {
+  return [m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+          m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+          m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+}
+function nTranspose(m) { return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]; }
+function nRotX(t) { var c = Math.cos(t), s = Math.sin(t); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+function nRotY(t) { var c = Math.cos(t), s = Math.sin(t); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+function nRotZ(t) { var c = Math.cos(t), s = Math.sin(t); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+function nEuler(x, y, z) { return nMul(nRotZ(z), nMul(nRotY(y), nRotX(x))); }
+function nFrame(direction, normal) {
+  var d = nUnit(direction, [1, 0, 0]);
+  var n = nSub(normal, nScale(d, nDot(normal, d)));
+  var fallback = Math.abs(d[2]) < 0.9 ? nCross(d, [0, 0, 1]) : nCross(d, [1, 0, 0]);
+  n = nUnit(n, nUnit(fallback, [0, 1, 0]));
+  var w = nCross(d, n);
+  return [d[0], n[0], w[0], d[1], n[1], w[1], d[2], n[2], w[2]];
+}
+
+/* ---------- rig deduced from HIERARC ---------- */
+/* Trunk: from the HIERARC root, follow the centred (|x| small),
+   upward detail child — however many segments the model has. The
+   chest is the first trunk node under the root that carries an arm
+   chain on each side; the head is the trunk's top. Limbs are the
+   detail chains under the chest (arms) and the root (legs); a chain
+   can carry a passive bone before the IK triple (a clavicle) or
+   after it (a toe), so the triple is the consecutive three whose two
+   segment lengths are the most balanced. */
+var NGB_CENTER_TOL = 0.02;
+function ngbBuildRig(model) {
+  var objects = model.objects, parents = model.parents, children = model.children;
+  function detailChildren(k) {
+    return (children[k] || []).filter(function (c) { return objects[c].info.group === 1; });
+  }
+  function chainFrom(upper) {
+    var chain = [upper], cur = upper;
+    while (true) {
+      var kids = detailChildren(cur);
+      if (!kids.length) break;
+      var cont = kids.filter(function (c) { return detailChildren(c).length > 0; });
+      var pool = cont.length ? cont : kids;
+      var next = pool.reduce(function (best, c) {
+        return nLen(objects[c].info.translation) > nLen(objects[best].info.translation) ? c : best;
+      }, pool[0]);
+      chain.push(next);
+      if (!detailChildren(next).length) break;
+      cur = next;
+    }
+    return chain;
+  }
+  function limbFrom(chainHead, parent, kind) {
+    var chain = chainFrom(chainHead);
+    if (chain.length < 3) return null;
+    var best = null;
+    for (var i = 0; i + 2 < chain.length; i++) {
+      var l1 = nLen(objects[chain[i + 1]].info.translation), l2 = nLen(objects[chain[i + 2]].info.translation);
+      if (!l1 || !l2) continue;
+      var score = Math.min(l1, l2) / Math.max(l1, l2);
+      if (!best || score > best.score) best = { i: i, score: score };
+    }
+    if (!best) return null;
+    var upper = chain[best.i];
+    var side = model.bindWorld[upper][0] > 0 ? 1 : (model.bindWorld[upper][0] < 0 ? -1 : 0);
+    if (!side) return null;
+    return { upper: upper, lower: chain[best.i + 1], end: chain[best.i + 2], side: side,
+      parent: parent, bend: kind === "arm" ? [0, 0, -1] : [0, 0, 1] };
+  }
+  function limbsUnder(parent, candidates, kind) {
+    var bySide = {};
+    candidates.forEach(function (head) {
+      var t = objects[head].info.translation;
+      if (Math.abs(t[0]) < NGB_CENTER_TOL) return;
+      var limb = limbFrom(head, parent, kind);
+      if (!limb) return;
+      if (bySide[limb.side]) err("リグの推定に失敗しました (" + kind + ")");
+      bySide[limb.side] = limb;
+    });
+    if (!bySide[-1] || !bySide[1]) return null;
+    return [bySide[-1], bySide[1]];
+  }
+  var root = model.hierarchy.root;
+  var trunk = [root], cur = root;
+  while (true) {
+    var up = detailChildren(cur).filter(function (c) {
+      var t = objects[c].info.translation;
+      return Math.abs(t[0]) < NGB_CENTER_TOL && t[1] > 0;
+    });
+    if (!up.length) break;
+    var next = up.reduce(function (best, c) {
+      return objects[c].info.translation[1] > objects[best].info.translation[1] ? c : best;
+    }, up[0]);
+    trunk.push(next);
+    cur = next;
+  }
+  var chest = null, arms = null;
+  for (var ti = 1; ti < trunk.length; ti++) {
+    var found = limbsUnder(trunk[ti], detailChildren(trunk[ti]), "arm");
+    if (found) { chest = trunk[ti]; arms = found; break; }
+  }
+  var head = trunk[trunk.length - 1];
+  var legCandidates = detailChildren(root).filter(function (c) { return c !== trunk[1]; });
+  var legs = root !== undefined && root !== null ? limbsUnder(root, legCandidates, "leg") : null;
+  var fkBones = objects.filter(function (o) { return o.info.group === 1; }).map(function (o) { return o.index; });
+  var rig = { root: root, trunk: trunk, chest: chest, head: head,
+    limbs: arms && legs ? arms.concat(legs) : null, fkBones: fkBones };
+  /* Node depths, for the ordered world composition in ngbPoseWorlds. */
+  rig.depth = objects.map(function (o) {
+    var depth = 0, node = o.index, seen = {};
+    while (parents[node] !== undefined && !seen[node]) { seen[node] = true; depth++; node = parents[node]; }
+    return depth;
+  });
+  return rig;
+}
+var NGB_UNIT = 1e-4;
+function ngbSolveLimb(model, rig, limb, values, start, worlds) {
+  /* Anchor the limb at the upper bone's own parent node, not at the
+     limb's nominal parent (chest for arms, root for legs). On the
+     cutscene skeletons (r_ryu / r_mur) a passive clavicle sits
+     between the chest and the upper arm, and anchoring at the chest
+     dropped the clavicle's offset — measured 0.2126 m on r_mur —
+     so every arm pose solved from a shoulder sunk into the chest
+     and the arm read as unnaturally twisted, in every motion. On
+     the gameplay skeletons (Ryu / Murai) the upper bone's parent
+     IS limb.parent, so the anchor, and with it the whole solve, is
+     byte-identical there. The own parent's world is always already
+     composed when the solver runs: it is shallower than the upper
+     bone in the depth order ngbPoseWorlds walks. The pole and the
+     direction fallback read the same parent frame, exactly as the
+     verified rig does (there the limb parent is the own parent). */
+  /* The bend plane and the lower bone's frame (pole corrected
+     2026-12-07, second pass; pole convention replaced 2026-12-07,
+     fourth pass; arm bend sign reversed 2026-12-07, fifth pass).
+     The end bone's world rotation is the bank's
+     absolute hand / foot Euler, read as-is — that reading was
+     re-verified exhaustively in the second pass: every alternative
+     (basis remapping, Euler order, trunk-frame pre/post multiply,
+     FK-style local readings, angle scale/sign, Rodrigues) loses
+     against it on both banks, and in near-ground frames the palms
+     land world-down under it. The hands are rigid pieces, so their
+     orientation is exactly that Euler; nothing in the frame
+     construction overwrites it.
+     The POLE is parent · RotY(ch6) · bend: the swivel channel
+     is ch6, and it rotates the limb's bend direction, not the
+     side axis — where bend is the rig's bend direction with its
+     sign REVERSED ON THE ARMS ONLY (fifth pass, 2026-12-07; the
+     formula is the fourth pass's, the arm bend sign is new).
+     The fourth pass chose ch6 over ch7 and the bend base over
+     the side base by the banks' recorded bind pose (motion 0
+     of murai.mtn / e_mur.mtn — root at the origin, targets at
+     the bind wrist / ankle positions, effector Eulers exactly
+     0 mod 2π; its limb blocks carry ch6 = −π/2 on both arms
+     and 0 on both legs, ch7 = ±2.4697 rad on the arms and
+     ±π/2 on the legs) and by parent-relative frame-twist
+     medians, and reported Murai improved / Ryu worsened. The
+     user's device check found the opposite — Murai worse, Ryu
+     better — so this pass re-derived the correspondence from
+     measures that touch the skin, after re-verifying the
+     basics: the −x arm is limb 0, its elbow skin piece is
+     Murai obj40 (the piece the renders show is the piece the
+     measures read), and the hand's bind-local finger direction
+     is (−1, 0.06, 0) on both characters. The wrist fold — the
+     angle between the forearm direction and the finger
+     direction through the authored hand frame — is bounded by
+     the game's own authored data: the FK banks (Rachel /
+     Ayane) read fold medians of 15–27°, p95 41–46°, max 83°,
+     and 4–5° at bind. Under the fourth pass, Murai 001's −x
+     (nunchaku) arm sat at a 148° fold median across all 70
+     frames — the hand folded back over the forearm, the
+     "wrist about to tear off" of the user's follow-up report —
+     while its shoulder-side frame twist read a healthy 31°:
+     the fourth pass optimised the shoulder end of the arm
+     while the defect sat at the wrist end, which is why its
+     numbers and the device disagreed. The bind record cannot
+     arbitrate the bend sign: the recorded arms are perfectly
+     straight with the pole (anti)parallel to the bone axis, so
+     the swivel there is decided by rounding residue and both
+     signs reproduce the record identically (twist 0.01°, max
+     vertex displacement 0.0865 m on both Murai outfits —
+     unchanged by this pass; the legs are untouched).
+     Reversing the arm bend sign in all three of its uses
+     (pole, bend-direction fallback, bind normal) moves Murai
+     001's folds to 51° (−x) and 21° (+x, from 56°), and
+     same-frame renders (frame 30: elbow and wrist close-ups
+     and full body) show the elbow out of the neck and the
+     hand gripping the nunchaku bar instead of flopped over
+     the forearm guard; across Murai's catalog the motions
+     whose fold median exceeds 70° drop 26 → 6 of 47 on the
+     −x arm and rise 2 → 18 on the +x arm. The forearm-vs-hand
+     seam twist on the −x arm still reads a 167° median on
+     paper; in the checked frame the grip renders naturally,
+     so that number stands as an open discrepancy, not as
+     evidence either way. The Ryu cost, stated as the user
+     instructed: 006's −x arm fold median 53° → 80° (the
+     frame-19 render shows a heavier elbow kink), 007's
+     41° → 46°, and across Ryu's 253-motion catalog the >70°
+     fold counts rise 37 → 107 (−x) and 11 → 175 (+x) —
+     noting that the fold measure and Ryu's appearance
+     already disagreed under the fourth pass, so how much of
+     that rise is visible is unconfirmed. Why Murai's and
+     Ryu's arms want opposite bend signs (their zero-seam
+     swivel angles cluster ~180° apart) is NOT identified;
+     the game's own convention, ch7 included, remains
+     undeciphered. Device appearance of this pass is not yet
+     confirmed.
+     Sixth pass (2026-12-07, user's device check of the fifth):
+     the right arm read fixed on device, the left arm unnatural.
+     Correspondence, re-derived from the bind geometry (the
+     character faces +z, so anatomical right is −x): limb 0 is
+     the −x arm = anatomical RIGHT = the nunchaku arm (Murai
+     upper 14 / lower 10 / hand 11, elbow piece obj40); limb 1
+     is the +x arm = anatomical LEFT, non-nunchaku (upper 8 /
+     lower 4 / hand 5, elbow piece obj34). The fifth pass
+     negated the bend on BOTH arms; measured per arm on Murai
+     001 (all 70 frames) and both full catalogs, the two arms
+     want OPPOSITE signs — the assumption that one convention
+     fits both arms does not hold in the data. On the +x arm
+     the negation put the elbow on the front side (bendDir
+     against the authored back direction, median −0.68 on 001,
+     where the un-negated reading reads +0.68), concentrated
+     the cross-section twist at the shoulder blend (+94.9 deg
+     in the first 1 cm bin at frame 30; per-frame max gradient
+     median 113.8 deg/cm) and raised the catalog wrist-fold
+     medians (Murai +x: median-of-medians 40 → 67 deg, motions
+     over 70 deg 2 → 19 of 47; Ryu +x likewise 37 → 83 deg,
+     10 → 179 of 257). The negation is therefore kept ONLY on
+     the −x arm (limb.side < 0), whose solve is byte-identical
+     to the fifth pass (Murai 001 frame 30 limb-0 part hashes
+     unchanged), and the +x arm returns to the un-negated bend:
+     Murai 001 +x elbow back on the authored side, shoulder-bin
+     twist +94.9 → −10.8 deg, per-frame max gradient median
+     113.8 → 24.6 deg/cm, catalog folds back to 40 deg / 2 of
+     47; Ryu 006 +x fold 75 → 28 deg, 007 +x 89 → 37 deg, his
+     −x arm unchanged from the fifth pass (006 fold 80 deg,
+     007 fold 46 deg — the fifth pass's stated cost stands).
+     One number moves the other way and is recorded, not
+     hidden: Murai 001's +x wrist fold alone rises 21 → 56 deg
+     under the restored sign, while its elbow side, shoulder
+     twist and the whole catalog improve — the same
+     metric/appearance split the fourth/fifth passes hit, now
+     resolved per arm by the elbow-side and vertex measures
+     plus same-frame renders (001 frame 30, identical camera:
+     under the fifth pass the +x forearm guard's mesh pattern
+     reads twisted at the waist and the elbow juts forward;
+     restored, the guard is a coherent cylinder with the elbow
+     back). Bind identity is unchanged on both Murai outfits
+     (max vertex displacement 0.0865 m under every sign
+     assignment, as before — the record cannot arbitrate the
+     per-arm sign either). Why the two arms want opposite
+     signs remains NOT identified; ch7's semantics and the
+     game's own convention remain undeciphered. Device
+     appearance of this pass is not yet confirmed.
+     Seventh pass (2026-12-07, user's device check of the
+     sixth: Murai's left (+x) arm sinks into the torso).
+     Vertex-level penetration measurement (ray parity on
+     two axes against the posed trunk soup — chest, pelvis
+     and their blend pieces — over every frame of Murai
+     001): under the sixth pass the +x arm's elbow piece
+     sits inside the trunk on 5,174 of 5,244 vertex-frames
+     (99%), the forearm guard on 55,107 (37%), the upper
+     arm on 13,160 (66%), worst depth 0.136 m (upper arm,
+     frames 42–47); the elbow JOINT is inside the trunk
+     solid on all 69 frames, at chest-frame (0.077, 0.080,
+     0.020) — the torso's core. The −x arm is the control:
+     no forearm / hand / elbow-piece penetration at all,
+     only boundary grazes on the upper arm and shoulder
+     piece. Decomposition: the wrist target is authored
+     and sits in FRONT of the body (chest-frame (−0.080,
+     0.070, +0.230); the hand itself never penetrates), so
+     the burial is not authored proximity; the wrist fold
+     (median 56 deg) and the frame twists are orientation
+     measures and move no segment. The cause is the pole:
+     against this cross-body target the pole (parent ·
+     RotY(ch6) · bend, bend (0,0,−1)) is near-antiparallel
+     to the shoulder→wrist direction (dot ≈ −0.83), so
+     bendDir is the pole's small perpendicular residue,
+     which points down and back along the trunk — the
+     elbow lands at the body's core and both segments cut
+     through the trunk to reach the (correct) wrist. FIX,
+     +x arm only: the bend reference gains the side-lateral
+     component, bend = unit([side, 0, bend[2]]) — 45 deg
+     between outward and back — in all three of its uses,
+     the same scoping the sixth pass gave the −x negation.
+     The −x arm and the legs take the identical code path
+     as before (the new branch conditions on side > 0).
+     Measured after the change (same harnesses): Murai 001
+     segment samples inside the trunk 712/1242 → 0/1242,
+     elbow inside 69/69 → 0/69 frames; at vertex level the
+     inside totals fall 73,447 → 5,905 vertex-frames —
+     forearm guard 55,107 → 1,024 (worst depth 0.126 m →
+     0.011 m), elbow piece 5,174 → 91 (0.128 m → 0.005 m),
+     hand 0 throughout, and the right arm's totals are
+     identical (1,467). What remains is the upper arm:
+     13,160 → 4,762 vertex-frames, worst depth 0.080 m —
+     its inner mass overlapping the chest wall at the
+     shoulder junction in this crossed-arm stance, on the
+     torso-facing side; every measured placement family
+     leaves it within ±10% (bendlat k = 2 / 3 included),
+     the segment centreline is never inside, and the
+     same-frame renders show a complete arm outside the
+     torso silhouette. It is recorded as a residual, not
+     claimed cleared. Wrist fold median
+     55.9 → 27.7 deg, parent-relative upper-frame twist
+     134 → 49 deg, wrist-seam twist −136 → −26 deg; over
+     Murai's full 47-motion catalog (stride 2) segment
+     samples inside 3,338/23,742 → 309/23,742 and the
+     elbow is inside on 254/1,319 sampled frames before
+     and 0 after, fold median-of-medians 39.5 → 37.6 deg
+     (stated per-motion fold regressions, none of which
+     had or gained penetration: id 800 25.8 → 55.5, id 723
+     50.5 → 61.4, the unmatched-weapon group 204–209 up
+     15–20 deg each); r_mur follows the same rule (001
+     segment-inside 202 → 0, elbow 35/35 → 0/35). Ryu
+     006/007: no penetration before or after (2/342
+     samples, unchanged) and his right arm is numerically
+     unchanged, but his left arm's folds rise 27 → 40 and
+     35 → 44 deg — a stated cost. Rejected in the same
+     pass: a constant +120 deg swivel offset on the +x
+     arm (best numbers on 001 itself, but catalog fold
+     medians explode to 70–105 deg on most motions), the
+     bend negation for +x (the fifth pass's reading,
+     already rejected on device), the inward-lateral bend
+     unit([−side, 0, bend[2]]) (001 elbow still inside on
+     39/69 frames, fold 60 deg), and the ch7 bend-base
+     pole (001 shoulder samples still inside, fold 35
+     deg). One tension is recorded, not hidden: the bind
+     record no longer passes its identity test on the +x
+     arm (max vertex displacement 0.2754 m, the 180 deg
+     roll signature — with the lateral bend the record's
+     pole is well-defined and sets the frame normal
+     opposite to the bind reference, where the shipped
+     pole was degenerate and residue-decided). The record
+     is the excluded stub (motion 0 is in neither Murai
+     catalog) and the bind-pose display never passes
+     through this solver; on every catalog motion the
+     lateral reading wins by penetration, fold and twist,
+     so — as with the second pass's record tension — the
+     catalog wins over the record. Why the arms want
+     different bend references remains NOT identified;
+     ch7's semantics and the game's own convention remain
+     undeciphered. Device appearance of this pass is not
+     yet confirmed. */
+  /* The lower bone's frame (corrected 2026-12-07, third pass).
+     The lower frame shares the bend plane with the upper frame —
+     the hinge transport: the lower frame is the upper frame
+     carried through the elbow / knee hinge rotation, so the
+     joint itself carries no axial twist and the hand's authored
+     axial rotation appears at the wrist, between the two rigid
+     pieces. An earlier construction transported the bind normal
+     by the end bone's world rotation, which moved that axial
+     rotation INTO the elbow: the only skin piece at the joint
+     (Murai obj40, 76 verts blending the upper and lower frames)
+     then had to absorb up to 173° of twist across its span —
+     the candy-wrapper pinch in the user's elbow screenshot.
+     Arbitration is the game's own authored data: in the FK
+     banks (Rachel / Ayane, every catalog motion, swing-twist
+     decomposition of the authored world frames) the elbow /
+     knee twist is median 0°, p95 0°, on all four limbs of both
+     characters — the game's frames never twist at the hinge —
+     while the wrist / ankle twist carries medians of 4–52°.
+     The hinge construction reproduces that distribution
+     exactly (hinge twist median 0°, p95 0° on the IK pair;
+     wrist medians 31–49°); the transported construction's
+     hinge twist medians were 13–88° with p95 up to 174°, a
+     distribution that occurs nowhere in the authored data.
+     The ring measurement agrees: at bind every cross-section
+     reads 0° (the bind matrices are not the source), the
+     upper-arm and forearm cylinders follow their own frames,
+     and the whole rotation jump sat inside the elbow piece's
+     weight span. What the transport bought — a small wrist
+     seam (forearm frame vs hand frame) — was measuring the
+     wrong target: it improves exactly by moving the twist
+     into the skin. Elbow positions, wrist positions and the
+     end frames are untouched by this change (only the lower
+     frame's axial rotation differs), so the pole pass's
+     wrist-bend numbers stand as they were. */
+  var anchorNode = model.parents[limb.upper];
+  var parentW = (anchorNode !== undefined && anchorNode !== null && worlds[anchorNode]) || worlds[limb.parent];
+  var bind = model.objects.map(function (o) { return o.info.translation; });
+  var shoulder = nAdd(parentW.t, nVec(parentW.r, bind[limb.upper]));
+  var target = [values[start] * NGB_UNIT, values[start + 1] * NGB_UNIT, values[start + 2] * NGB_UNIT];
+  var l1 = nLen(bind[limb.lower]), l2 = nLen(bind[limb.end]);
+  var b1 = nUnit(bind[limb.lower], [1, 0, 0]), b2 = nUnit(bind[limb.end], b1);
+  var toTarget = nSub(target, shoulder);
+  var direction = nUnit(toTarget, nVec(parentW.r, b1));
+  var reach = Math.min(Math.max(nLen(toTarget), Math.abs(l1 - l2) + 1e-6), l1 + l2 - 1e-6);
+  /* Fifth pass, narrowed by the sixth, extended by the
+     seventh: on the arms the bend reference is adjusted in
+     all three of its uses below (see the pole comment
+     above) — negated on the −x arm only (sixth pass: the
+     +x arm took the un-negated bend; the two arms want
+     opposite signs), and on the +x arm given the
+     side-lateral component unit([side, 0, bend[2]])
+     (seventh pass: the un-negated +x bend placed Murai's
+     left elbow inside the torso on every frame of 001).
+     The legs keep the rig's direction. Eighth pass
+     (2026-12-07): those arm adjustments are MURAI's — they
+     are keyed to his fighter tag (set in NgbSession._init).
+     Ryu takes the plain rig bend on both arms: measured on
+     his 006 / 007 (all frames), the Murai −x negation put
+     his right elbow on the FRONT side of the shoulder->wrist
+     axis (bendDir against the authored back direction,
+     median −0.40 / −0.68 — the reverse bend of the user's
+     report) with wrist folds of 80 / 46 deg, where the
+     plain bend puts the elbow on the authored back side
+     (+0.41 / +0.69) with folds of 53 / 41 deg; across his
+     257-motion catalog the plain reading's fold
+     median-of-medians is 40 deg against the negated 62,
+     with motions over 70 deg falling 105 -> 35 on the −x
+     arm and the +x arm and legs no worse anywhere. Murai's
+     own solve under his tag is byte-identical to the
+     seventh pass (his 001 limb-0 hashes are unchanged);
+     the split is stated here, not hidden: the two
+     characters' −x arms take opposite bend signs, and why
+     remains unidentified, as before.
+     The same pass re-examined the seventh pass's recorded
+     Murai left (+x) upper-arm penetration residual (001:
+     4,762 inside vertex-frames, worst depth 0.080 m,
+     frames 39–48) and adopts NO further adjustment, on
+     this evidence: (1) the residual is not joint
+     placement — the elbow joint is inside the trunk on
+     0/69 frames and the arm's segment centreline on
+     0/1242 samples; the inside vertices sit mid-bone
+     (median 0.63 of the way from shoulder to elbow) at
+     the arm's full wall-side radius, i.e. the authored
+     crossed-arm target path runs the upper arm along the
+     chest wall with less clearance than the arm's own
+     radius. (2) The phenomenon exists in the game's
+     authored data itself: the FK control characters
+     (Ayane, whose poses are the game's own FK, no solver
+     involved) penetrate the same trunk soup in authored
+     poses — right upper arm 311 inside vertex-frames
+     over 100 sampled frames of motion 4 (worst 29.6 mm)
+     and 247 over 83 frames of motion 1 (worst 9.2 mm),
+     left upper arm 23 (worst 3.2 mm). Murai's residual
+     is deeper than those samples — recorded here as a
+     difference in degree from the sustained crossed-arm
+     stance, which the sampled FK motions have no
+     equivalent of, not as proof of identity. (3) Every
+     solver-side candidate measured against it fails:
+     elbow swivel ±20..120 deg never clears the band
+     (best +40 deg: 585 vf / 69 mm against the shipped
+     695 / 79.8 mm in frames 39–48), and a constant
+     upper-frame roll only halves the count at −60 deg
+     (309 vf) while leaving ~66 mm of depth and rolling
+     the device-confirmed skin the other way. The
+     residual therefore stands as authored-stance
+     proximity; Rachel's half of the FK control could
+     not be completed (the measurement harness runs out
+     of memory on her trunk soup) and is recorded as
+     unmeasured, not as agreement. */
+  var bend = limb.bend;
+  if (limb.bend[2] < 0 && rig.fighter !== "ryu") {
+    if (limb.side < 0) bend = nScale(limb.bend, -1);
+    else if (limb.side > 0) bend = nUnit([limb.side, 0, limb.bend[2]], limb.bend);
+  }
+  var pole = nVec(parentW.r, nVec(nRotY(values[start + 6] * NGB_UNIT), bend));
+  var bendDir = nUnit(nSub(pole, nScale(direction, nDot(pole, direction))), nVec(parentW.r, bend));
+  var cosA = Math.min(1, Math.max(-1, (l1 * l1 + reach * reach - l2 * l2) / (2 * l1 * reach)));
+  var sinA = Math.sqrt(1 - cosA * cosA);
+  var elbow = nAdd(shoulder, nAdd(nScale(direction, l1 * cosA), nScale(bendDir, l1 * sinA)));
+  var wrist = nAdd(shoulder, nScale(direction, reach));
+  var normal = nCross(nUnit(nSub(elbow, shoulder), direction), bendDir);
+  var bindNormal = nCross(b1, bend);
+  /* Frame-normal branch correction (eighth pass, 2026-12-07;
+     Murai only, keyed to the same fighter tag as the bend
+     split above). The bend plane itself — shoulder, elbow,
+     wrist, and with them every joint position and the wrist
+     fold — is untouched by this step: the plane's normal has
+     two branches, and the frames built on them differ by a
+     180 deg roll about each bone axis. The shipped branch
+     choice (the raw cross product) lands on the far branch
+     whenever the pole-driven normal points against the
+     parent frame's transported bind normal, and the arm's
+     skin then carries that ~180 deg roll at the shoulder —
+     the user's device report on the current build: Murai
+     reads natural overall, but the right shoulder reads
+     twisted in places, motion 800 named. Measured on 800
+     (all 100 frames, −x arm): parent-relative upper-frame
+     twist 175 deg and wrist seam 147 deg on the shipped
+     branch, 5 deg and 33 deg on the near branch, fold 17
+     deg on both. The correction keeps the branch whose
+     normal agrees with the transported bind normal — the
+     least-roll branch, the same principle the hinge
+     construction applies between the upper and lower
+     frames. Murai catalog (47 motions, all limbs):
+     −x arm twist median-of-medians 120 -> 30 deg, seam
+     130 -> 73; worst-frame twist anywhere 180 -> 90 deg.
+     Motion 001 — the device-confirmed pose set — takes
+     the correction on NO frame of any limb, so its bake
+     is byte-identical to the seventh pass. The bind
+     record (murai.mtn motion 0) is restored by it: max
+     vertex displacement 0.2754 m (the seventh pass's
+     lateral bend had broken the record's +x identity, as
+     its own entry recorded) -> 0.0865 m, the record's own
+     reach-shortage residual, on both outfits. Recorded
+     cost: the branch is a per-frame choice, and on
+     dynamic motions it toggles (Murai catalog: 109
+     toggles on the −x arm over 2,650 frames, 38 on the
+     +x arm, 4 per leg) — at a toggle both branches sit
+     ~90 deg off, so the snap is between two equally
+     rolled states, never between a good and a bad one.
+     Ryu does not take the correction: his item is the
+     bend sign above, and no shoulder report stands
+     against him. Device appearance is not yet confirmed. */
+  if (rig.fighter === "murai") {
+    var transportedNormal = nVec(parentW.r, bindNormal);
+    if (nDot(normal, transportedNormal) < 0) normal = nScale(normal, -1);
+  }
+  var upperR = nMul(nFrame(nSub(elbow, shoulder), normal), nTranspose(nFrame(b1, bindNormal)));
+  var endR = nEuler(values[start + 3] * NGB_UNIT, values[start + 4] * NGB_UNIT, values[start + 5] * NGB_UNIT);
+  var lowerR = nMul(nFrame(nSub(wrist, elbow), normal), nTranspose(nFrame(b2, bindNormal)));
+  worlds[limb.upper] = { r: upperR, t: shoulder };
+  worlds[limb.lower] = { r: lowerR, t: elbow };
+  worlds[limb.end] = { r: endR, t: wrist };
+}
+/* In-place playback (user's instruction, 2026-12-06; the DOA3
+   treatment carried over to NGB, applied to every character and
+   every motion): the root's horizontal travel is removed from each
+   frame, so a traveling motion plays on the spot. The pose is copied
+   and its root channel's X/Z are zeroed; in IK mode the limb targets
+   live in the same world frame as the root channel (ngbSolveLimb
+   reads them as absolute positions), so the same X/Z come off each
+   target as well. The solved pose is then the traveling pose
+   translated by exactly the root's horizontal displacement —
+   heights, rotations and the pelvis-relative shape are unchanged.
+   FK mode has no world-frame targets, so zeroing the root channel
+   suffices. The caller's sampled values are never mutated. */
+function ngbInPlaceValues(values, rig, mode) {
+  var out = values.slice();
+  var rootX = out[0], rootZ = out[2];
+  out[0] = 0;
+  out[2] = 0;
+  if (mode === "ik" && rig.limbs) {
+    rig.limbs.forEach(function (limb, i) {
+      var start = 12 + 8 * i;
+      out[start] -= rootX;
+      out[start + 2] -= rootZ;
+    });
+  }
+  return out;
+}
+/* Local rotation of a node no motion channel drives: its OBJINFO
+   bind rotation. The pose composition used to substitute identity
+   here, which dropped every bind rotation in the data — harmless
+   for the detail/skin set (a full census of the four characters'
+   KMDs shows every group-1/4 object carries a zero rotation), but
+   the eyeball objects carry theirs here (Ayane's eyeballs tilt by
+   ~2 degrees so the iris painted in the face texture's corner faces
+   forward). Every rotated object in the data is a leaf, so applying
+   the bind rotation changes no other node's world. */
+function ngbBindRotation(model, k) {
+  var r = model.objects[k].info.rotation;
+  return (r[0] || r[1] || r[2]) ? nEuler(r[0], r[1], r[2]) : N_IDENT;
+}
+/* World transform of every node for one pose. `values` are the raw
+   track values of one frame. In FK mode every detail bone takes the
+   Euler triple the bank assigns it (in object order); in IK mode the
+   trunk takes the hip/chest/head triples and the limbs are solved.
+   The root's world translation is the bank's root position, with
+   its horizontal travel removed (see ngbInPlaceValues). */
+function ngbPoseWorlds(model, rig, values, mode) {
+  values = ngbInPlaceValues(values, rig, mode);
+  var locals = {};
+  if (mode === "fk") {
+    rig.fkBones.forEach(function (bone, i) {
+      locals[bone] = nEuler(values[3 + 3 * i] * NGB_UNIT, values[4 + 3 * i] * NGB_UNIT, values[5 + 3 * i] * NGB_UNIT);
+    });
+  } else {
+    if (rig.root !== null && rig.root !== undefined) locals[rig.root] = nEuler(values[3] * NGB_UNIT, values[4] * NGB_UNIT, values[5] * NGB_UNIT);
+    if (rig.chest !== null) locals[rig.chest] = nEuler(values[6] * NGB_UNIT, values[7] * NGB_UNIT, values[8] * NGB_UNIT);
+    if (rig.head !== null && rig.head !== undefined) locals[rig.head] = nEuler(values[9] * NGB_UNIT, values[10] * NGB_UNIT, values[11] * NGB_UNIT);
+  }
+  var rootPos = [values[0] * NGB_UNIT, values[1] * NGB_UNIT, values[2] * NGB_UNIT];
+  var worlds = {}, limbByUpper = {};
+  if (mode === "ik" && rig.limbs) rig.limbs.forEach(function (limb, i) { limbByUpper[limb.upper] = [limb, 12 + 8 * i]; });
+  var order = model.objects.map(function (o) { return o.index; })
+    .sort(function (a, b) { return rig.depth[a] - rig.depth[b]; });
+  order.forEach(function (k) {
+    if (worlds[k]) return;
+    if (limbByUpper[k]) {
+      var entry = limbByUpper[k];
+      ngbSolveLimb(model, rig, entry[0], values, entry[1], worlds);
+      return;
+    }
+    var parent = model.parents[k];
+    if (parent === undefined || parent === null) {
+      worlds[k] = { r: locals[k] || ngbBindRotation(model, k), t: k === rig.root ? rootPos : model.objects[k].info.translation.slice() };
+      return;
+    }
+    var pw = worlds[parent];
+    if (!pw) { worlds[k] = { r: locals[k] || ngbBindRotation(model, k), t: model.objects[k].info.translation.slice() }; return; }
+    var lr = locals[k] || ngbBindRotation(model, k);
+    worlds[k] = { r: nMul(pw.r, lr), t: nAdd(pw.t, nVec(pw.r, model.objects[k].info.translation)) };
+  });
+  return worlds;
+}
+/* Posed parts in model space: rigid objects take their node's world
+   transform; skinned (XYZB1) pieces blend their two joints
+   (grandparent with weight w, parent with 1-w), exactly as the
+   verified exporter's skin does. */
+function ngbPosedParts(model, worlds) {
+  var parts = [];
+  model.objects.forEach(function (obj) {
+    if (obj.info.group !== 1 && obj.info.group !== 4 && !obj.eyeball) return;
+    var usable = [];
+    obj.order.forEach(function (ord, ordinal) { if (ngbExportable(model, obj, ordinal)) usable.push(ordinal); });
+    if (!usable.length) return;
+    var data = ngbObjectVertices(model, obj);
+    if (!data) return;
+    var positions, normals;
+    if (obj.skinned && model.skinJoints[obj.index]) {
+      var joints = model.skinJoints[obj.index], ja = joints[0], jb = joints[1];
+      var wa = worlds[ja], wb = worlds[jb];
+      if (!wa || !wb) return;
+      var ba = model.bindWorld[ja], bb = model.bindWorld[jb], off = model.bindWorld[obj.index];
+      var ta = nSub(wa.t, nVec(wa.r, ba)), tb = nSub(wb.t, nVec(wb.r, bb));
+      positions = data.positions.map(function (v, i) {
+        var w = Math.min(1, Math.max(0, data.weights[i]));
+        var vm = [v[0] + off[0], v[1] + off[1], v[2] + off[2]];
+        var pa = nAdd(nVec(wa.r, vm), ta), pb = nAdd(nVec(wb.r, vm), tb);
+        return [pa[0] * w + pb[0] * (1 - w), pa[1] * w + pb[1] * (1 - w), pa[2] * w + pb[2] * (1 - w)];
+      });
+      normals = data.normals ? data.normals.map(function (n, i) {
+        var w = Math.min(1, Math.max(0, data.weights[i]));
+        var na = nVec(wa.r, n), nb = nVec(wb.r, n);
+        return nUnit([na[0] * w + nb[0] * (1 - w), na[1] * w + nb[1] * (1 - w), na[2] * w + nb[2] * (1 - w)], n);
+      }) : null;
+    } else {
+      var wld = worlds[obj.index];
+      if (!wld) return;
+      positions = data.positions.map(function (v) { return nAdd(nVec(wld.r, v), wld.t); });
+      normals = data.normals ? data.normals.map(function (n) { return nVec(wld.r, n); }) : null;
+    }
+    if (!normals) normals = ngbSmoothedNormalsFromParts(model, obj, positions);
+    var submeshes = usable.map(function (ordinal) {
+      var ord = obj.order[ordinal], sub = obj.parts[ord[0]].desc.submeshes[ord[1]];
+      return { ordinal: ordinal, sub: sub, triangles: ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal)) };
+    }).filter(function (s) { return s.triangles.length > 0; });
+    if (!submeshes.length) return;
+    parts.push({ obj: obj.index, positions: positions, normals: normals,
+      uvs: data.uvs, colors: data.colors, submeshes: submeshes });
+  });
+  return parts;
+}
+function ngbSmoothedNormalsFromParts(model, obj, positions) {
+  var sums = positions.map(function () { return [0, 0, 0]; });
+  obj.order.forEach(function (ord, ordinal) {
+    if (!ngbExportable(model, obj, ordinal)) return;
+    var tris = ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal));
+    for (var i = 0; i < tris.length; i += 3) {
+      var a = positions[tris[i]], b = positions[tris[i + 1]], c = positions[tris[i + 2]];
+      if (!a || !b || !c) continue;
+      var u = nSub(b, a), v = nSub(c, a), n = nCross(u, v);
+      [tris[i], tris[i + 1], tris[i + 2]].forEach(function (ix) {
+        sums[ix][0] += n[0]; sums[ix][1] += n[1]; sums[ix][2] += n[2];
+      });
+    }
+  });
+  return sums.map(function (n) {
+    var l = nLen(n);
+    return l < 1e-12 ? [0, 1, 0] : nScale(n, 1 / l);
+  });
+}
+
+/* ---------- motion banks (.mtn chr_dat slot 0 / bare .mot) ---------- */
+/* Mirrors the verified ngb_tools motion parser exactly. The body
+   (slot 0 of a chr_dat chunk, or the whole file for a bare .mot)
+   opens with a u32 table of motion offsets, one per motion id,
+   terminated by 0; the id of a motion is its index in that table
+   and several ids can share one offset. At a motion's offset sits a
+   u32 run of track offsets terminated by 0; the track data sits
+   right before that header, so track j spans [offsets[j],
+   offsets[j+1]) and the last one ends at the header itself. A key
+   is a u16 control word (bits 0-1 kind: 0 end, 1 value, 2 value +
+   one s16 slope, 3 value + two s16 slopes; bits 2-11 frames to the
+   next key; bits 12-15 the high bits of a 20-bit signed value)
+   followed by the value's low u16. Kind 1 interpolates linearly;
+   kinds 2 and 3 are cubic Hermite with both slopes taken from the
+   segment's first key (a kind-2 key stores the same slope at both
+   ends), slopes being per-frame x 16. Sampled values stay raw; the
+   pose code applies the 1e-4 unit. */
+function ngbU32Run(data, start, limit, what) {
+  var d = DV(data), values = [], pos = start;
+  while (true) {
+    if (pos + 4 > data.length) err(what + "に終端がありません。");
+    var v = u32(d, pos);
+    if (v === 0) return values;
+    if (values.length >= limit) err(what + "が長すぎます。");
+    values.push(v);
+    pos += 4;
+  }
+}
+function ngbParseTrack(data, start, end) {
+  var d = DV(data), keys = [], pos = start, frame = 0;
+  while (true) {
+    if (pos + 4 > end) err("モーションのトラックに終端キーがありません。");
+    var ctrl = d.getUint16(pos, true), low = d.getUint16(pos + 2, true);
+    var kind = ctrl & 3;
+    var size = kind <= 1 ? 4 : 2 * (kind + 1);
+    if (pos + size > end) err("モーションのキーが不正です。");
+    var raw = ((ctrl >> 12) << 16) | low;
+    if (raw & 0x80000) raw -= 1 << 20;
+    var slopeOut = 0, slopeInNext = 0;
+    if (size >= 6) {
+      slopeOut = d.getInt16(pos + 4, true);
+      slopeInNext = size >= 8 ? d.getInt16(pos + 6, true) : slopeOut;
+    }
+    keys.push({ frame: frame, value: raw, kind: kind, slopeOut: slopeOut, slopeInNext: slopeInNext });
+    if (kind === 0) break;
+    frame += (ctrl >> 2) & 0x3ff;
+    pos += size;
+  }
+  return { keys: keys, frames: frame };
+}
+function ngbSampleTrack(track, frame) {
+  var keys = track.keys, first = keys[0], last = keys[keys.length - 1];
+  if (frame <= first.frame || keys.length === 1) return first.value;
+  if (frame >= last.frame) return last.value;
+  var lo = 0, hi = keys.length - 1;
+  while (hi - lo > 1) {
+    var mid = (lo + hi) >> 1;
+    if (keys[mid].frame <= frame) lo = mid; else hi = mid;
+  }
+  var k0 = keys[lo], k1 = keys[hi], span = k1.frame - k0.frame, t = (frame - k0.frame) / span;
+  if (k0.kind !== 2 && k0.kind !== 3) return k0.value + (k1.value - k0.value) * t;
+  var m0 = k0.slopeOut * span / 16, m1 = k0.slopeInNext * span / 16;
+  var t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * k0.value + (t3 - 2 * t2 + t) * m0 +
+         (-2 * t3 + 3 * t2) * k1.value + (t3 - t2) * m1;
+}
+function ngbParseBank(data) {
+  if (!data || !data.length) err("モーションバンクが空です。");
+  if (data.length >= 8 && data[7] === 0 && bytesEq(DV(data), 0, "chr_dat")) {
+    var chunk = ngbParseChunk(data);
+    if (chunk.tag !== "chr_dat") err("chr_datではないデータです。");
+    var slot0 = null;
+    chunk.slots.forEach(function (s) { if (s.index === 0) slot0 = s; });
+    if (!slot0) err("chr_datにモーションバンクがありません。");
+    data = data.subarray(slot0.offset, slot0.end);
+  }
+  var table = ngbU32Run(data, 0, 65536, "モーションバンクのID表");
+  if (!table.length) err("モーションバンクが空です。");
+  var tableEnd = 4 * (table.length + 1);
+  var byOffset = {};
+  Array.from(new Set(table)).sort(function (a, b) { return a - b; }).forEach(function (offset) {
+    if (offset % 4 || offset < tableEnd || offset >= data.length) err("モーションの位置が不正です。");
+    var trackOffsets = ngbU32Run(data, offset, 256, "モーションのヘッダー");
+    var bounds = trackOffsets.concat([offset]);
+    var tracks = [], frames = -1;
+    for (var j = 0; j + 1 < bounds.length; j++) {
+      var a = bounds[j], b = bounds[j + 1];
+      if (!(tableEnd <= a && a < b)) err("モーションのトラック位置が不正です。");
+      var track = ngbParseTrack(data, a, b);
+      if (frames < 0) frames = track.frames;
+      else if (track.frames !== frames) err("モーションのトラック長が揃っていません。");
+      tracks.push(track);
+    }
+    byOffset[offset] = { frames: frames, trackCount: tracks.length, tracks: tracks };
+  });
+  var motions = table.map(function (offset, index) {
+    var m = byOffset[offset];
+    return { id: index, frames: m.frames, trackCount: m.trackCount, tracks: m.tracks };
+  });
+  return { motions: motions };
+}
+/* Sample every track of one motion at `tick` (each track clamps to
+   its own span). Returns raw values. */
+function ngbSampleMotion(motion, tick) {
+  return motion.tracks.map(function (track) { return ngbSampleTrack(track, tick); });
+}
+
+/* ---------- weapon attach table (.itm) ---------- */
+/* Port of the verified ngb_tools attach parser. An .itm is an
+   itm_dat2 chunk; slot 1 is the anchor table: a u32 record offset
+   (0x40 in every table seen), then 0x20-byte records — u32 key (low
+   16 bits state, high 16 variant), u32 bone (character object
+   index), position xyz in the bone's local space (meters), rotation
+   xyz in degrees — up to a u32 0xFFFFFF00 terminator. State 1 is the
+   stowed anchor (back / hip), states 2 and 3 the held ones. */
+function ngbParseItemAnchors(data) {
+  var chunk = ngbParseChunk(data);
+  if (chunk.tag !== "itm_dat2") err("itm_dat2ではないデータです。");
+  var slot = null;
+  chunk.slots.forEach(function (s) { if (s.index === 1) slot = s; });
+  if (!slot) err("itm_dat2に装着テーブルがありません。");
+  var body = data.subarray(slot.offset, slot.end), d = DV(body);
+  if (body.length < 4) err("装着テーブルが空です。");
+  var pos = u32(d, 0), anchors = [];
+  while (true) {
+    if (pos + 4 > body.length || anchors.length > 4096) err("装着テーブルに終端がありません。");
+    var key = u32(d, pos);
+    if (key === 0xffffff00) return anchors;
+    if (pos + 0x20 > body.length) err("装着テーブルのレコードが不正です。");
+    anchors.push({ state: key & 0xffff, variant: key >>> 16, bone: u32(d, pos + 4),
+      position: [f32r(d, pos + 8), f32r(d, pos + 12), f32r(d, pos + 16)],
+      rotation: [f32r(d, pos + 20), f32r(d, pos + 24), f32r(d, pos + 28)] });
+    pos += 0x20;
+  }
+}
+
+/* ---------- Murai's nunchaku: weapon posing ---------- */
+/* The weapon bank (mchak.mtn, 12 tracks) stores, per frame: node 0's
+   position (tracks 0-2, model space, the same traveling frame as the
+   body bank) and absolute Euler (3-5), then node 1's position in
+   node 0's local frame (6-8) and its local Euler (9-11). Measured on
+   the real ISO: node 0's stored position sits at a constant offset
+   in the holding hand's frame across the matched motions (median
+   deviation 0.0003 m over the rigid ones) — the grip bar is authored
+   rigid in the hand, the free bar swings on the cord: |tracks 6-8|
+   never exceeds 0.200 m, the cord's length (the skinned cord piece
+   stretches between the two node frames, exactly as the same
+   skinning does in the game). ID correspondence, also measured:
+   Murai's catalog (47 motions) has an authored weapon motion at the
+   same ID for 33 of them; the other 14 IDs hold only the bank's
+   1-frame filler record, so no weapon motion exists for them (ID
+   496's weapon motion is one frame shorter than the body motion —
+   73 against 74 — and sampling clamps the last frame). Matched
+   motions play the weapon bank at the same ID and tick.
+   Unmatched motions attach node 0 at the grip measured from
+   the matched motions and simulate node 1 as secondary motion
+   (see the free-bar simulation below) — no weapon motion is
+   invented for them; the bind pose keeps the static attach. The .itm held anchor
+   (state 2: bone 11, offset (-0.0892, 0.0035, 0.3033), rotation
+   (0.73, -3.13, 2.67) degrees) is NOT that grip: it sits 0.033 m
+   away with a ~27-degree different relative rotation, so it is kept
+   only as the derivation's fallback, never mixed with the bank.
+   Its bone number is murai.kmd's index — on r_mur the fallback
+   attaches the same local offset to that model's own hand bone
+   (rig limb 0 end) instead; see NgbSession._init. Nothing in this
+   posing reads back into the body: the body worlds are solved from
+   the body bank alone before the weapon parts are appended (verified
+   by perturbation on the shipped bakeFrame — a -0.5 m weapon-track
+   shift moves the weapon exactly 0.5 m and the body exactly 0). */
+var NGB_WEAPON_OBJ_BASE = 1000;
+function ngbMedianVec(list) {
+  var out = [];
+  for (var a = 0; a < 3; a++) {
+    var col = list.map(function (v) { return v[a]; }).sort(function (x, y) { return x - y; });
+    out.push(col[col.length >> 1]);
+  }
+  return out;
+}
+function ngbMedianMat(list) {
+  var out = [];
+  for (var a = 0; a < 9; a++) {
+    var col = list.map(function (m) { return m[a]; }).sort(function (x, y) { return x - y; });
+    out.push(col[col.length >> 1]);
+  }
+  return out;
+}
+function ngbOrthoMat(m) {
+  var c0 = nUnit([m[0], m[3], m[6]], [1, 0, 0]);
+  var c1 = nSub([m[1], m[4], m[7]], nScale(c0, nDot(c0, [m[1], m[4], m[7]])));
+  c1 = nUnit(c1, [0, 1, 0]);
+  var c2 = nCross(c0, c1);
+  return [c0[0], c1[0], c2[0], c0[1], c1[1], c2[1], c0[2], c1[2], c2[2]];
+}
+/* ---------- Murai's nunchaku: free-bar secondary motion ----------
+   For the 14 catalog motions with no authored weapon motion, the
+   free bar (node 1) is simulated instead of freezing at the bind
+   offset: a verlet point mass on a rope from node 0's origin —
+   the rope length is the authored bank's own maximum |tracks
+   6-8|, 0.200 m, measured over every matched motion — under
+   gravity, with the grip-driven node 0 as its moving anchor, and
+   its orientation carried by parallel transport of the hang
+   direction. Node 0 itself stays glued to the measured grip, so
+   the held side follows the hand exactly; only the free side
+   swings, lags and settles, like the cloth / hair solvers. The
+   33 matched motions keep their authored weapon motion
+   untouched: measured on the real bank, that motion is a
+   performed manipulation, not passive physics — a free
+   simulation of node 1 deviates from it by a median of ~0.22 m
+   (the cord length), the authored node 1 steps up to 0.465 m in
+   a single frame on whip moves, and even a stiff spring coupling
+   deviates ~0.15 m on the dynamic motions — layering physics
+   over it would override the game's own performance, so the
+   simulation covers exactly the motions that have no authored
+   weapon motion, plus nothing else; the bind pose keeps the
+   static attach (it has no tick stream to step). State lives on
+   the session (session._wsim) and follows the cloth solvers'
+   discipline: sequential ticks step once, any other tick (slot
+   change, seek, loop rewind) resets and runs 60 warm-up steps
+   against the frozen frame so a still frame shows the settled
+   hang, and re-baking the same tick reuses the state without
+   stepping. */
+var NGB_WEAPON_CORD = 0.2;
+/* Minimal rotation taking unit vector a to unit vector b. */
+function ngbArcRot(a, b) {
+  var v = nCross(a, b), c = nDot(a, b);
+  if (c > 0.999999) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (c < -0.999999) {
+    var ax = nUnit(Math.abs(a[0]) < 0.9 ? nCross(a, [1, 0, 0]) : nCross(a, [0, 1, 0]), [0, 1, 0]);
+    return [2 * ax[0] * ax[0] - 1, 2 * ax[0] * ax[1], 2 * ax[0] * ax[2],
+            2 * ax[1] * ax[0], 2 * ax[1] * ax[1] - 1, 2 * ax[1] * ax[2],
+            2 * ax[2] * ax[0], 2 * ax[2] * ax[1], 2 * ax[2] * ax[2] - 1];
+  }
+  var K = [0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0];
+  var K2 = nMul(K, K), k = 1 / (1 + c), out = [];
+  for (var i = 0; i < 9; i++) out.push((i % 4 === 0 ? 1 : 0) + K[i] + K2[i] * k);
+  return out;
+}
+/* One tick (1/60 s) of the free-bar simulation: 4 substeps of
+   verlet integration under gravity with the rope constraint
+   applied against the anchor lerped from anchorPrev to anchor,
+   then the bar's orientation is parallel-transported by the
+   hang direction's change over the tick. */
+function ngbWeaponSimTick(st, anchorPrev, anchor) {
+  var sdt = 1 / 240;
+  var dPrev = nSub(st.p, anchorPrev);
+  for (var s = 0; s < 4; s++) {
+    var t = (s + 1) / 4;
+    var A = [anchorPrev[0] + (anchor[0] - anchorPrev[0]) * t,
+             anchorPrev[1] + (anchor[1] - anchorPrev[1]) * t,
+             anchorPrev[2] + (anchor[2] - anchorPrev[2]) * t];
+    var vel = nScale(nSub(st.p, st.pp), 0.995);
+    var np = nAdd(nAdd(st.p, vel), [0, -9.8 * sdt * sdt, 0]);
+    st.pp = st.p;
+    st.p = np;
+    for (var it = 0; it < 3; it++) {
+      var d = nSub(st.p, A), dist = nLen(d);
+      if (dist > NGB_WEAPON_CORD) st.p = nAdd(A, nScale(d, NGB_WEAPON_CORD / dist));
+    }
+  }
+  var dNew = nSub(st.p, anchor);
+  if (nLen(dPrev) > 1e-6 && nLen(dNew) > 1e-6) {
+    st.r = ngbOrthoMat(nMul(ngbArcRot(nUnit(dPrev, [0, -1, 0]), nUnit(dNew, [0, -1, 0])), st.r));
+  }
+}
+function ngbWeaponSimReset(session, slot, tick, node0) {
+  var off = session._weapon.model.objects[1].info.translation;
+  var p0 = nAdd(node0.t, nVec(node0.r, off));
+  var st = { slot: slot, tick: tick, p: p0, pp: p0.slice(), r: node0.r, a: node0.t };
+  for (var i = 0; i < 60; i++) ngbWeaponSimTick(st, node0.t, node0.t);
+  session._wsim = st;
+  return st;
+}
+/* Posed weapon parts for one frame, in model space, tagged with the
+   weapon model as their texture source and with object ids offset
+   by NGB_WEAPON_OBJ_BASE so the app's frame patching pairs them by
+   identity like any other part. `values` are the body motion's raw
+   sampled values for the same tick (null at the bind pose). */
+function ngbWeaponParts(session, slot, tick, worlds, values) {
+  var w = session._weapon;
+  if (!w) return [];
+  var node0 = null, node1 = null;
+  var wm = (slot !== null && slot !== undefined) ? w.motions[slot] : null;
+  if (wm && wm.frames > 1 && values) {
+    var wv = ngbSampleMotion(wm, tick);
+    var r0 = nEuler(wv[3] * NGB_UNIT, wv[4] * NGB_UNIT, wv[5] * NGB_UNIT);
+    var p0 = [wv[0] * NGB_UNIT - values[0] * NGB_UNIT, wv[1] * NGB_UNIT,
+              wv[2] * NGB_UNIT - values[2] * NGB_UNIT];
+    node0 = { r: r0, t: p0 };
+    node1 = { r: nMul(r0, nEuler(wv[9] * NGB_UNIT, wv[10] * NGB_UNIT, wv[11] * NGB_UNIT)),
+      t: nAdd(p0, nVec(r0, [wv[6] * NGB_UNIT, wv[7] * NGB_UNIT, wv[8] * NGB_UNIT])) };
+    session._wsim = null;
+  } else {
+    if (!w.grip || w.hand === null || w.hand === undefined) return [];
+    var hw = worlds[w.hand];
+    if (!hw) return [];
+    node0 = { r: nMul(hw.r, w.grip.rot), t: nAdd(hw.t, nVec(hw.r, w.grip.pos)) };
+    if (slot !== null && slot !== undefined) {
+      /* No authored weapon motion for this slot: the free bar is
+         simulated (see the secondary-motion block above). */
+      var st = session._wsim;
+      if (!st || st.slot !== slot || (tick !== st.tick && tick !== st.tick + 1)) {
+        st = ngbWeaponSimReset(session, slot, tick, node0);
+      } else if (tick === st.tick + 1) {
+        ngbWeaponSimTick(st, st.a, node0.t);
+        st.tick = tick;
+        st.a = node0.t;
+      }
+      node1 = { r: st.r, t: st.p };
+    } else {
+      session._wsim = null;
+      var off = w.model.objects[1].info.translation;
+      node1 = { r: node0.r, t: nAdd(node0.t, nVec(node0.r, off)) };
+    }
+  }
+  var wworlds = {};
+  wworlds[0] = node0;
+  wworlds[1] = node1;
+  var parts = ngbPosedParts(w.model, wworlds);
+  parts.forEach(function (p) { p.obj += NGB_WEAPON_OBJ_BASE; p.srcModel = w.model; });
+  return parts;
+}
+
+/* ---------- GLB output ---------- */
+/* Self-contained glTF binary writer mirroring the verified
+   exporter's static export: flat scene roots, one node+mesh per
+   object named `<stem>_obj_<k>`, groups 1 (detail) and 4 (skin),
+   plus any flagged eyeball objects (see NgbSession._init),
+   materials keyed by (texture, blend, double-sided). */
+function ngbBuildGlb(session, parts) {
+  var model = session._model, stem = session._stem;
+  /* Chunked binary store (same reasoning as Document): whole
+     Uint8Array chunks plus a running length, concatenated once at
+     the end — never a per-byte push into a plain JS array. */
+  var binChunks = [], binLen = 0;
+  function align4() { while (binLen % 4) { binChunks.push(new Uint8Array(1)); binLen++; } }
+  function pushBytes(bytes, type) {
+    align4();
+    var off = binLen;
+    binChunks.push(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    binLen += bytes.length;
+    return { bufferView: gltf.bufferViews.length, off: off };
+  }
+  function pushView(bytes, target) {
+    var r = pushBytes(bytes);
+    gltf.bufferViews.push({ buffer: 0, byteOffset: r.off, byteLength: bytes.length, target: target });
+    return gltf.bufferViews.length - 1;
+  }
+  function accessor(view, componentType, count, type, min, max) {
+    var a = { bufferView: view, componentType: componentType, count: count, type: type };
+    if (min) a.min = min; if (max) a.max = max;
+    gltf.accessors.push(a);
+    return gltf.accessors.length - 1;
+  }
+  var gltf = { asset: { version: "2.0", generator: "doax-viewer ngb" },
+    scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [], materials: [], accessors: [], bufferViews: [] };
+  var materialCache = {}, pngPromises = {}, textureIndexPromises = {}, materialTexturePromises = [];
+  /* Textures resolve against the model each part came from: body
+     parts against the session model, weapon parts (part.srcModel)
+     against the weapon's own KMD, whose texture table is separate.
+     mkey keeps the two namespaces' caches apart. */
+  function texturePng(texIndex, mdl, mkey) {
+    var pkey = mkey + "|" + texIndex;
+    if (!(pkey in pngPromises)) {
+      pngPromises[pkey] = (async function () {
+        var tex = mdl.textures[texIndex];
+        var desc = texDescribe(tex.format, tex.size);
+        var span = desc.spans().reduce(function (a, b) { return a + b; }, 0);
+        var palette = tex.palette ? mdl.xpr.bytes(tex.palette.off, tex.palette.bytes) : new Uint8Array(0);
+        var decoded = texDecode(desc, mdl.xpr.bytes(tex.dataOff, span), palette);
+        var png = await pngEncode(desc.width, desc.height, decoded[1]);
+        return new Uint8Array(png);
+      })();
+    }
+    return pngPromises[pkey];
+  }
+  function materialFor(texIndex, blend, doubleSided, alpha, mdl, mkey) {
+    mdl = mdl || model;
+    mkey = mkey || "b";
+    var key = mkey + "|" + texIndex + "|" + blend + "|" + doubleSided + "|" + alpha;
+    if (key in materialCache) return materialCache[key];
+    var name = texIndex >= 0 && texIndex < mdl.textures.length ? "tex" + (texIndex < 10 ? "0" : "") + texIndex : "notex";
+    if (mkey !== "b") name = mkey + "_" + name;
+    if (blend) name += "_blend";
+    if (doubleSided) name += "_2s";
+    if (alpha < 1) name += "_a" + Math.round(alpha * 100);
+    var mat = { name: name, pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 1 } };
+    if (blend) mat.alphaMode = "BLEND";
+    /* The submesh material's diffuse alpha (parsed in
+       ngbParseSubmeshRecord): glTF's baseColorFactor alpha multiplies
+       the texel alpha in the shader, which reproduces the game's
+       texel x diffuse-alpha blend. At alpha 0 the layer is one of the
+       game's runtime-toggled overlays and renders fully transparent,
+       as in the game's default state; the texture image itself is
+       unchanged. */
+    if (alpha < 1) mat.pbrMetallicRoughness.baseColorFactor = [1, 1, 1, alpha];
+    if (doubleSided) mat.doubleSided = true;
+    var idx = gltf.materials.length;
+    gltf.materials.push(mat);
+    materialCache[key] = idx;
+    if (texIndex >= 0 && texIndex < mdl.textures.length) {
+      /* One embedded image per (model namespace, texture index),
+         shared by every material variant (blend / double-sided /
+         alpha) that uses it: materialFor previously pushed the
+         same PNG into the binary once per material key, so a
+         texture used by a normal and a blended material was
+         embedded twice. */
+      var pkey2 = mkey + "|" + texIndex;
+      if (!(pkey2 in textureIndexPromises)) {
+        textureIndexPromises[pkey2] = texturePng(texIndex, mdl, mkey).then(function (png) {
+          var view = pushView(png);
+          if (!gltf.images) gltf.images = [];
+          if (!gltf.samplers) gltf.samplers = [{ magFilter: 9729, minFilter: 9729, wrapS: 10497, wrapT: 10497 }];
+          if (!gltf.textures) gltf.textures = [];
+          gltf.images.push({ bufferView: view, mimeType: "image/png" });
+          gltf.textures.push({ sampler: 0, source: gltf.images.length - 1 });
+          return gltf.textures.length - 1;
+        });
+      }
+      materialTexturePromises.push(textureIndexPromises[pkey2].then(function (textureIdx) {
+        mat.pbrMetallicRoughness.baseColorTexture = { index: textureIdx };
+      }, function () { /* textureless material stays */ }));
+    }
+    return idx;
+  }
+  var nodeIndices = [];
+  parts.forEach(function (part) {
+    var pmodel = part.srcModel || model, pmkey = part.srcModel ? "w" : "b";
+    var posArr = new Float32Array(part.positions.length * 3), norArr = new Float32Array(part.normals.length * 3);
+    var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    part.positions.forEach(function (p, i) {
+      posArr[i * 3] = p[0]; posArr[i * 3 + 1] = p[1]; posArr[i * 3 + 2] = p[2];
+      for (var a = 0; a < 3; a++) { if (p[a] < min[a]) min[a] = p[a]; if (p[a] > max[a]) max[a] = p[a]; }
+    });
+    part.normals.forEach(function (n, i) { norArr[i * 3] = n[0]; norArr[i * 3 + 1] = n[1]; norArr[i * 3 + 2] = n[2]; });
+    var posView = pushView(new Uint8Array(posArr.buffer), 34962);
+    var norView = pushView(new Uint8Array(norArr.buffer), 34962);
+    var attributes = { POSITION: accessor(posView, 5126, part.positions.length, "VEC3", min, max),
+      NORMAL: accessor(norView, 5126, part.normals.length, "VEC3") };
+    if (part.uvs) {
+      var uvArr = new Float32Array(part.uvs.length * 2);
+      part.uvs.forEach(function (uv, i) { uvArr[i * 2] = uv[0]; uvArr[i * 2 + 1] = uv[1]; });
+      attributes.TEXCOORD_0 = accessor(pushView(new Uint8Array(uvArr.buffer), 34962), 5126, part.uvs.length, "VEC2");
+    }
+    if (part.colors) {
+      var colArr = new Float32Array(part.colors.length * 4);
+      part.colors.forEach(function (c, i) {
+        colArr[i * 4] = ((c >> 16) & 0xff) / 255; colArr[i * 4 + 1] = ((c >> 8) & 0xff) / 255;
+        colArr[i * 4 + 2] = (c & 0xff) / 255; colArr[i * 4 + 3] = ((c >>> 24) & 0xff) / 255;
+      });
+      attributes.COLOR_0 = accessor(pushView(new Uint8Array(colArr.buffer), 34962), 5126, part.colors.length, "VEC4");
+    }
+    var prims = part.submeshes.map(function (s) {
+      var use32 = part.positions.length > 65535;
+      var idxArr = use32 ? new Uint32Array(s.triangles) : new Uint16Array(s.triangles);
+      var idxView = pushView(new Uint8Array(idxArr.buffer), 34963);
+      var texIndex = s.sub.stages.length ? s.sub.stages[0].texture : -1;
+      var alpha = 1;
+      if (s.sub.diffuse) {
+        var da = s.sub.diffuse[3];
+        if (typeof da === "number" && isFinite(da)) alpha = Math.min(1, Math.max(0, da));
+      }
+      var mat = materialFor(texIndex, s.sub.fixed[10] === 1, s.sub.fixed[12] === 0, alpha, pmodel, pmkey);
+      return { attributes: attributes, indices: accessor(idxView, use32 ? 5125 : 5123, s.triangles.length, "SCALAR"), material: mat };
+    });
+    var meshIndex = gltf.meshes.length;
+    gltf.meshes.push({ primitives: prims });
+    gltf.nodes.push({ name: stem + "_obj_" + part.obj, mesh: meshIndex });
+    nodeIndices.push(gltf.nodes.length - 1);
+  });
+  gltf.scenes[0].nodes = nodeIndices;
+  return Promise.all(Object.keys(textureIndexPromises).map(function (k) { return textureIndexPromises[k].catch(function () { return null; }); })
+    .concat(Object.keys(pngPromises).map(function (k) { return pngPromises[k].catch(function () { return null; }); }))
+    .concat(materialTexturePromises.map(function (p) { return p.catch(function () { return null; }); }))).then(function () {
+    /* Declare the GLB's single binary buffer, as packGlb does for the
+       other titles. Without a buffers array the JSON is still valid
+       glTF-shaped data for a hand parser, but GLTFLoader's loadBuffer
+       reads json.buffers[bufferIndex] unconditionally — with buffers
+       absent that read is undefined[0] and every NGB load died on
+       device with "Cannot read properties of undefined (reading '0')"
+       on the loadTexture -> loadBufferView -> loadBuffer path. Set
+       after the texture PNGs have been appended (they extend bin) and
+       after the final alignment, so byteLength is the BIN chunk's. */
+    align4();
+    gltf.buffers = [{ byteLength: binLen }];
+    /* Pad on the ENCODED byte length: padding the JS string to a
+       multiple of 4 characters first (the old code) breaks the
+       4-byte chunk alignment as soon as a non-ASCII name appears,
+       because UTF-8 encodes it to more bytes than characters. */
+    var jsonBytes = new TextEncoder().encode(JSON.stringify(gltf));
+    var jsonPaddedLen = jsonBytes.length + ((-jsonBytes.length) % 4 + 4) % 4;
+    if (jsonPaddedLen !== jsonBytes.length) {
+      var jsonPadded = new Uint8Array(jsonPaddedLen);
+      jsonPadded.set(jsonBytes, 0);
+      for (var jp = jsonBytes.length; jp < jsonPaddedLen; jp++) jsonPadded[jp] = 0x20;
+      jsonBytes = jsonPadded;
+    }
+    var total = 12 + 8 + jsonBytes.length + 8 + binLen;
+    var out = new Uint8Array(total), od = new DataView(out.buffer);
+    out.set([0x67, 0x6c, 0x54, 0x46], 0);
+    od.setUint32(4, 2, true);
+    od.setUint32(8, total, true);
+    od.setUint32(12, jsonBytes.length, true);
+    od.setUint32(16, 0x4e4f534a, true);
+    out.set(jsonBytes, 20);
+    var binAt = 20 + jsonBytes.length;
+    od.setUint32(binAt, binLen, true);
+    od.setUint32(binAt + 4, 0x004e4942, true);
+    var binOff = binAt + 8;
+    binChunks.forEach(function (chunk) { out.set(chunk, binOff); binOff += chunk.length; });
+    /* Return the Uint8Array itself, like packGlb does for the other
+       titles: showGlb and the converted cache consume the bake result
+       as a byte array (glb.buffer / byteOffset / byteLength). Returning
+       the raw ArrayBuffer here made showGlb's first step read .buffer
+       off it — undefined — and every NGB load failed on device with
+       "Cannot read properties of undefined (reading 'slice')". */
+    return out;
+  });
+}
+
+/* ---------- NGB session ---------- */
+var NGB_CHARACTERS = {
+  ryu: { outfits: [
+      { archive: "chr_ryu.afs", kmd: "ryu.kmd" },
+      { archive: "chr_ryua.afs", kmd: "ryua.kmd" },
+      { archive: "chr_ryub.afs", kmd: "ryub.kmd" },
+      { archive: "chr_ryuc.afs", kmd: "ryuc.kmd" },
+      { archive: "chr_ryud.afs", kmd: "ryud.kmd" },
+      { archive: "chr_ryue.afs", kmd: "ryue.kmd" },
+      { archive: "chr_ryuf.afs", kmd: "ryuf.kmd" },
+      { archive: "chr_ryug.afs", kmd: "ryug.kmd" },
+      { archive: "chr_ryu.afs", kmd: "r_ryu.kmd" }],
+    banks: [{ archive: "cmn.afs", file: "ryu.mtn", base: 0 }] },
+  rei: { outfits: [{ archive: "chr_rei.afs", kmd: "rei.kmd" }],
+    banks: [{ archive: "chr_rei.afs", file: "rei.mtn", base: 0 }] },
+  murai: { outfits: [
+      { archive: "chr_murai.afs", kmd: "murai.kmd" },
+      { archive: "chr_murai.afs", kmd: "r_mur.kmd" }],
+    banks: [{ archive: "chr_murai.afs", file: "murai.mtn", base: 0 }],
+    /* His nunchaku (measured on the real ISO, 2026-12-07): the weapon
+       model is cmn.afs nchak.kmd (10 objects: two rigid bars, objs 0/1,
+       joined by the skinned cord piece obj3 whose joints are those two
+       nodes), the attach table is chr_murai.afs mchak.itm (held states
+       2/3 anchor to bone 11 — murai.kmd's -x hand; the table is
+       shared with r_mur.kmd, where object 11 is the +x forearm and
+       the same hand is object 8 — see the fallback in NgbSession._init),
+       and its own motion bank is chr_murai.afs mchak.mtn (12 tracks:
+       node 0 position + Euler, then node 1's position in node 0's
+       frame + its Euler). See ngbWeaponParts for how the bank drives
+       the weapon, and NgbSession._init for the measured grip. */
+    weapon: { kmdArchive: "cmn.afs", kmdFile: "nchak.kmd",
+      itmArchive: "chr_murai.afs", itmFile: "mchak.itm",
+      bankArchive: "chr_murai.afs", bankFile: "mchak.mtn" } },
+  ayane: { outfits: [
+      { archive: "chr_ayane.afs", kmd: "ayane.kmd" },
+      { archive: "chr_ayane.afs", kmd: "aya_a.kmd" }],
+    banks: [{ archive: "cmn.afs", file: "ayaf.mtn", base: 0 },
+            { archive: "cmn.afs", file: "ayag.mtn", base: 0x1000 },
+            { archive: "cmn.afs", file: "ayah.mtn", base: 0x2000 }] },
+};
+function NgbSession() {}
+/* Generic blink scripts for Ayane (added 2026-12-07). The original
+   game's own blink mechanism was not identified, so the timing is a
+   generic reconstruction in the same {weights, activeTicks} shape
+   eyeScripts returns for the other titles (60 ticks = 1 s): a fast
+   close, a brief hold, a slower open — plus an occasional double
+   blink. What the weight drives is the synthetic upper-eyelid
+   surface built by ngbBuildEyelids: its lower edge (the lash line)
+   sweeps down over the eyeball spheres as the weight rises and
+   retracts into a degenerate ring above the eye at weight 0. (The
+   first implementation instead collapsed the eyeball spheres
+   toward their centre; on device that read as a deflating ball
+   sinking into the head — the lid never looked closed — so it was
+   replaced, per the user's on-device report, 2026-12-07.) */
+function ngbGenericBlinkScripts() {
+  var single = [0.3, 0.7, 1, 1, 0.85, 0.6, 0.35, 0.12];
+  var dbl = single.concat([0, 0, 0.3, 0.7, 1, 0.85, 0.55, 0.28, 0.08]);
+  return [
+    { weights: single, activeTicks: single.length },
+    { weights: single, activeTicks: single.length },
+    { weights: dbl, activeTicks: dbl.length }
+  ];
+}
+/* Synthetic upper eyelids for Ayane's blink (added 2026-12-07,
+   replacing the eyeball collapse — see ngbGenericBlinkScripts).
+   Measured on the real ISO: each eyeball (obj 24 / 25) is a
+   spherical cap of radius ≈0.0146 m centred on its local origin,
+   its +Z facing forward; the face surface (obj 4, sampling the
+   same face texture, tex 6) closes over the eye behind the cap and
+   paints a closed lid there, but it sits recessed (the dish is
+   ≈11 mm from the sphere centre against the cap's 14.6 mm), so a
+   geometrically closed eye needs a lid surface of its own in
+   front of the ball. The lid is a spherical patch around the same
+   centre at 1.08× the ball's radius, spanning angle a (from the
+   eye's local +Y toward +Z, in the Y-Z plane) from -0.60 rad
+   (tucked above and behind the eye's top) to 3.05 rad (wrapped
+   under the ball's bottom, past the lower rim), and angle b
+   (around the Y axis)
+   ±1.40 rad across. Each vertex's UV is an analytic map fitted
+   to the closed-eye variant's own lid surface (aya_a.kmd's face,
+   measured on the real ISO): on that surface the texel coordinate
+   runs u ≈ 0.240 + 0.135 × b and v ≈ −0.742 + 0.162 × (a − π/2)
+   — the painted closed eye in tex 6 (skin, the pink eyeshadow
+   band, the soft lash curve along its lower edge) lands on the
+   patch in the game's own alignment, continuously, with the u
+   slope mirrored for the eye on the −x side, exactly as the face
+   itself mirrors the one painted eye onto both sockets. (Two
+   borrowed-UV schemes were tried and rejected on renders: nearest
+   face vertex streaked across the socket rim, and a ray cast from
+   the centre into ayane.kmd's own recessed eye dish came back
+   with a near-constant v — that dish is barely painted, since
+   the ball covers it — leaving the patch one flat colour.) The
+   blink
+   weight compresses every row's angle toward the top edge —
+   a(w) = aTop + f(w) × (a − aTop), with f the eased sweep
+   factor in NgbSession.bakeFrame — so the patch unfolds downward
+   from the upper crease as the weight rises: at w = 0 it is a
+   degenerate ring at the top edge (zero area, invisible, nothing
+   to poke through the brow), at w = 1 it covers the whole front
+   of the ball, and in between its bottom edge is the descending
+   lash line. The patch is posed by the eyeball node's own world
+   transform, exactly like the rigid eyeball itself, so it tracks
+   the head under every motion. Parts carry synthetic object ids
+   (NGB_LID_OBJ_BASE + the eyeball's index) like the weapon parts,
+   so the app's frame patching pairs them by id + vertex count.
+   The patch's material is double-sided: the (a, b) grid reverses
+   handedness across the +Y pole inside the top rows, and the
+   lid's underside is what a grazing view sees mid-sweep — neither
+   is a surface the game ever authored, so no retail winding is
+   being contradicted. */
+var NGB_LID_OBJ_BASE = 2000;
+var NGB_LID_A_TOP = -0.60, NGB_LID_A_BOT = 3.05, NGB_LID_B_MAX = 1.40;
+var NGB_LID_ROWS = 14, NGB_LID_COLS = 16;
+function ngbLidDir(a, b) {
+  var sa = Math.sin(a);
+  return [Math.sin(b) * sa, Math.cos(a), Math.cos(b) * sa];
+}
+function ngbBuildEyelids(model, bindWorlds) {
+  var eyes = model.objects.filter(function (o) { return o.eyeball; });
+  if (!eyes.length) return null;
+  var lids = [];
+  eyes.forEach(function (eyeObj) {
+    var data = ngbObjectVertices(model, eyeObj);
+    if (!data || !data.positions.length) return;
+    var radius = 0;
+    data.positions.forEach(function (p) {
+      var r = Math.hypot(p[0], p[1], p[2]);
+      if (r > radius) radius = r;
+    });
+    if (!(radius > 0)) return;
+    var eyeTex = -1;
+    eyeObj.order.forEach(function (ord) {
+      var sub = eyeObj.parts[ord[0]].desc.submeshes[ord[1]];
+      if (eyeTex < 0 && sub.stages && sub.stages.length) eyeTex = sub.stages[0].texture;
+    });
+    var bw = bindWorlds[eyeObj.index];
+    if (!bw || eyeTex < 0) return;
+    /* The painted eye is mirrored onto both sockets: on the −x
+       eye the local +x points at the nose, so the u slope flips
+       (see the note above). */
+    var uSign = bw.t[0] >= 0 ? 1 : -1;
+    var lidRadius = radius * 1.08;
+    var verts = [], uvs = [];
+    for (var r = 0; r <= NGB_LID_ROWS; r++) {
+      var a = NGB_LID_A_TOP + (NGB_LID_A_BOT - NGB_LID_A_TOP) * (r / NGB_LID_ROWS);
+      for (var c = 0; c <= NGB_LID_COLS; c++) {
+        var b = -NGB_LID_B_MAX + 2 * NGB_LID_B_MAX * (c / NGB_LID_COLS);
+        verts.push({ a: a, b: b });
+        uvs.push([0.240 + uSign * 0.135 * b, -0.742 + (a - Math.PI / 2) * 0.162]);
+      }
+    }
+    var tris = [];
+    function vi(r, c) { return r * (NGB_LID_COLS + 1) + c; }
+    for (var r2 = 0; r2 < NGB_LID_ROWS; r2++) {
+      for (var c2 = 0; c2 < NGB_LID_COLS; c2++) {
+        tris.push(vi(r2, c2), vi(r2 + 1, c2), vi(r2, c2 + 1));
+        tris.push(vi(r2 + 1, c2), vi(r2 + 1, c2 + 1), vi(r2, c2 + 1));
+      }
+    }
+    var fixed = [];
+    for (var fi = 0; fi < 24; fi++) fixed.push(0);
+    /* fixed[12] stays 0: materialFor reads that as double-sided
+       (see the note at NGB_LID_OBJ_BASE). */
+    lids.push({
+      eye: eyeObj.index, objId: NGB_LID_OBJ_BASE + eyeObj.index,
+      radius: lidRadius, verts: verts, uvs: uvs, triangles: tris,
+      sub: { index: 0, part: 0, source: 0, start: 0, size: 0, fixed: fixed,
+        stages: [{ texture: eyeTex }], diffuse: null }
+    });
+  });
+  return lids.length ? lids : null;
+}
+/* Upper eyelashes for Ayane's blink (added 2026-12-07, user's
+   on-device report: the lid descended but the lashes did not move,
+   so however fast the blink it read wrong — and the closed eye
+   read as a white eyeball with the fringe still on top). Measured
+   on the real ISO, the lashes belong to NONE of the places the
+   lid uses: not the face texture (tex 6's painted closed eye has
+   only a soft lash line, no fringe) and not the lid patch. They
+   are an independent alpha-blended card of the face object —
+   ayane.kmd obj 4 submesh 6 (tex 9), a fringe band of 50 verts
+   around each eyeball (isolated renders: removing exactly that
+   submesh removes exactly the upper fringe; submesh 7 is the
+   lower lashes, submesh 8 a translucent shadow card hugging the
+   ball). In the closed-eye variant aya_a.kmd the same card —
+   identified by its UV set — sits at the bottom of the closed
+   lid with its strands fanning DOWN, where the open card's
+   strands fan up: the fringe has flipped around the lid
+   margin. Per-vertex matching by exact UV (28 of 50 verts per
+   eye have an exact counterpart; the closed card is partly
+   re-authored, so no transform is exact) fits a rotation
+   about a hinge axis parallel to the eyeball's local X at
+   local (y +0.0009, z +0.0103) — on the eye's midline, 10 mm
+   in front of its centre, i.e. at the lid margin — by
+   1.433 rad, RMS 1.1 mm / max 2.8 mm on the matched verts,
+   identical for both eyes. So the card is located in the
+   bind parts by measured traits — a blended submesh whose
+   every vertex lies within 45 mm of an eyeball centre, with
+   at least 60 verts within 35 mm and a mean eyeball-local y
+   above +0.002 (the open card measures 100 verts, mean
+   +0.0044; the lower-lash card measures −0.0046 and the
+   shadow card −0.0018, so both stay put, as does every other
+   submesh) — and bakeFrame travels its vertices in the
+   eyeball's local polar coordinates toward the positions
+   that hinge rotation gives them, by the lid's eased sweep
+   factor, so the fringe rolls down with the lid at every
+   weight, leads the descending lid's lower edge at half
+   blink, and reaches aya_a's closed arrangement at weight 1
+   instead of remaining at the open position over the closed
+   lid (see the bakeFrame block for why the travel is polar
+   rather than the hinge rotation itself). One transit
+   correction: the open card stands well off the eyeball
+   (its arch bridges from the brow, radii to 0.028 against
+   the ball's 0.0146), so mid-blink its band would cross in
+   front of the iris as a translucent grey sheet (verified
+   by removal: without the card the half blink is clean).
+   While travelling (|b| < ~0.85, the front-crossing verts;
+   the canthus anchors at the corners keep their radius),
+   the radius is therefore sunk toward the lid surface
+   (lid radius + 2.5 mm) by a factor that is 0 at both ends
+   and 1 through the middle of the sweep — the fringe then
+   rides on the descending lid / exposed ball instead of
+   floating in front of the eye, and both endpoints are
+   untouched. */
+var NGB_LASH_THETA = 1.433, NGB_LASH_HINGE_Y = 0.0009, NGB_LASH_HINGE_Z = 0.0103;
+/* The card's measured polar band edges: open a starts at
+   NGB_LASH_A_OPEN, closed a ends at NGB_LASH_A_CLOSED (see
+   the bakeFrame block for how they pace the travel). */
+var NGB_LASH_A_OPEN = 1.108, NGB_LASH_A_CLOSED = 2.067;
+function ngbFindLashes(model, bindWorlds) {
+  var eyeIdx = model.objects.filter(function (o) { return o.eyeball; })
+    .map(function (o) { return o.index; });
+  if (!eyeIdx.length) return null;
+  var frames = eyeIdx.map(function (i) {
+    var bw = bindWorlds[i];
+    return bw ? { t: bw.t, inv: nTranspose(bw.r) } : null;
+  }).filter(function (f) { return f; });
+  if (!frames.length) return null;
+  var parts = ngbPosedParts(model, bindWorlds);
+  var best = null;
+  parts.forEach(function (part) {
+    if (eyeIdx.indexOf(part.obj) >= 0) return;
+    part.submeshes.forEach(function (sm) {
+      if (!sm.sub.fixed || sm.sub.fixed[10] !== 1) return;
+      var seen = [], inSeen = {};
+      sm.triangles.forEach(function (vi) {
+        if (!inSeen[vi]) { inSeen[vi] = 1; seen.push(vi); }
+      });
+      var near = 0, far = 0, sumY = 0;
+      seen.forEach(function (vi) {
+        var p = part.positions[vi];
+        if (!p) { far++; return; }
+        var bf = null, bd = Infinity;
+        frames.forEach(function (f) {
+          var d = nSub(p, f.t);
+          var dist = Math.hypot(d[0], d[1], d[2]);
+          if (dist < bd) { bd = dist; bf = f; }
+        });
+        if (bd >= 0.045) { far++; return; }
+        if (bd < 0.035 && bf) {
+          near++;
+          sumY += nVec(bf.inv, nSub(p, bf.t))[1];
+        }
+      });
+      if (far > 0 || near < 60) return;
+      var meanY = sumY / near;
+      if (!(meanY > 0.002)) return;
+      if (!best || near > best.near) {
+        best = { obj: part.obj, verts: seen, near: near };
+      }
+    });
+  });
+  return best ? { obj: best.obj, verts: best.verts } : null;
+}
+NgbSession._init = function (session, fighter, outfitId, kmdBytes, bankBytesList, weaponBytes) {
+  var def = NGB_CHARACTERS[fighter];
+  var model = ngbParseKmd(kmdBytes);
+  var rig = ngbBuildRig(model);
+  /* The IK bend / frame conventions are per character (eighth
+     pass, 2026-12-07; see ngbSolveLimb): the solver reads the
+     fighter off the rig. Every session build — fresh load and
+     cache restore alike — passes through here, so the tag is
+     always set on the shipped path. */
+  rig.fighter = fighter;
+  var banks = bankBytesList.map(function (entry) {
+    return { base: entry.base, bank: ngbParseBank(entry.bytes) };
+  });
+  var catalog = {}, motionsBySlot = {}, trackCounts = {};
+  banks.forEach(function (b) {
+    b.bank.motions.forEach(function (motion) {
+      var slot = b.base + motion.id;
+      catalog[slot] = motion.frames + 1;
+      motionsBySlot[slot] = motion;
+      trackCounts[slot] = motion.trackCount;
+    });
+  });
+  /* Ayane exclusion (user's instruction, 2026-12-06): the first
+     motion of each of her three banks — slots 0, 0x1000 and 0x2000
+     (IDs 000 / 4096 / 8192 in the picker) — is not offered, for both
+     of her costumes. Other characters' catalogs are untouched. The
+     banks themselves are parsed whole; only the catalog entries go. */
+  if (fighter === "ayane") {
+    [0, 0x1000, 0x2000].forEach(function (slot) {
+      delete catalog[slot];
+      delete motionsBySlot[slot];
+      delete trackCounts[slot];
+    });
+  }
+  /* Rachel exclusion (user's instruction, 2026-12-06): motions with
+     IDs 0, 4, 5, 6, 7, 8 and 12 are not offered. Her single bank sits
+     at base 0, so the picker IDs are the slot numbers themselves.
+     Other characters' catalogs are untouched. */
+  if (fighter === "rei") {
+    [0, 4, 5, 6, 7, 8, 12].forEach(function (slot) {
+      delete catalog[slot];
+      delete motionsBySlot[slot];
+      delete trackCounts[slot];
+    });
+  }
+  /* Ryu exclusion (user's instruction, 2026-12-06): motion ID 000 is
+     not offered, and neither is any other motion whose decoded track
+     data is identical to 000's in full. Identity is judged on the
+     parsed track data itself (every track's keys), never on IDs or
+     names, so byte-level duplicates under different IDs — including
+     IDs that merely share a bank offset — all go. Other characters'
+     catalogs are untouched. */
+  if (fighter === "ryu" && motionsBySlot[0]) {
+    var refData = JSON.stringify([motionsBySlot[0].frames, motionsBySlot[0].tracks]);
+    Object.keys(motionsBySlot).forEach(function (k) {
+      var slot = Number(k);
+      var m = motionsBySlot[slot];
+      if (JSON.stringify([m.frames, m.tracks]) === refData) {
+        delete catalog[slot];
+        delete motionsBySlot[slot];
+        delete trackCounts[slot];
+      }
+    });
+  }
+  /* Murai exclusion (user's instruction, 2026-12-06): same treatment
+     as Ryu above — motion ID 000 is not offered, and neither is any
+     other motion whose decoded track data is identical to 000's in
+     full. Identity is judged on the parsed track data itself (every
+     track's keys), never on IDs or names. His single bank sits at
+     base 0, so the picker IDs are the slot numbers themselves. Other
+     characters' catalogs are untouched. */
+  if (fighter === "murai" && motionsBySlot[0]) {
+    var muraiRefData = JSON.stringify([motionsBySlot[0].frames, motionsBySlot[0].tracks]);
+    Object.keys(motionsBySlot).forEach(function (k) {
+      var slot = Number(k);
+      var m = motionsBySlot[slot];
+      if (JSON.stringify([m.frames, m.tracks]) === muraiRefData) {
+        delete catalog[slot];
+        delete motionsBySlot[slot];
+        delete trackCounts[slot];
+      }
+    });
+  }
+  /* Eyeballs (Rachel / Ayane; measured on the real ISO, 2026-12-06):
+     their face textures paint no open eye — Rachel's face texture
+     has a blank, eyeshadowed eye area and Ayane's a closed lid,
+     with the eyeball image sitting in a corner swatch of the same
+     texture — so the visible eyeball is a separate rigid object:
+     rei obj21/22 (spheres sampling the dedicated eyeball textures
+     18/19) and ayane obj24/25 (spheres sampling the face texture's
+     corner). Those objects are group 5, which the posed-parts set
+     (groups 1 and 4, mirroring the reference exporter's default)
+     drops, so both characters rendered without eyeballs. Ryu and
+     Murai are unaffected either way: their face textures paint the
+     full open eye (and Murai's own group-5 eyeballs stay out, so
+     his build is byte-identical). Flag the eyeballs here — group 5,
+     rigid, and ball-shaped at eyeball size (every other group-5
+     object in these two models is a body-sized LOD copy or a thin
+     hair sheet at least 0.074 m tall) — and ngbPosedParts includes
+     flagged objects with their OBJINFO bind rotation applied (see
+     ngbBindRotation). aya_a carries no eyeball object anywhere in
+     its KMD (full census), so nothing is flagged for it. */
+  if (fighter === "rei" || fighter === "ayane") {
+    model.objects.forEach(function (obj) {
+      if (obj.info.group !== 5 || obj.skinned) return;
+      var data = ngbObjectVertices(model, obj);
+      if (!data || !data.positions.length) return;
+      var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      data.positions.forEach(function (p) {
+        for (var a = 0; a < 3; a++) {
+          if (p[a] < min[a]) min[a] = p[a];
+          if (p[a] > max[a]) max[a] = p[a];
+        }
+      });
+      var ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+      var extMax = Math.max(ext[0], ext[1], ext[2]), extMin = Math.min(ext[0], ext[1], ext[2]);
+      if (extMax <= 0.05 && extMin >= 0.4 * extMax) obj.eyeball = true;
+    });
+  }
+  session._model = model;
+  session._rig = rig;
+  session._stem = def.outfits[outfitId].kmd.replace(/\.kmd$/i, "");
+  session._kmdBytes = kmdBytes;
+  session._bankBytes = bankBytesList;
+  session._motions = motionsBySlot;
+  /* Motion layout per slot, from the bank's own track count: the
+     44-track layout is IK; a track count of 3 + 3 × (detail bone
+     count) is the per-bone FK layout. */
+  session._modeOf = function (slot) {
+    var n = trackCounts[slot];
+    if (n === 44) return rig.limbs ? "ik" : "none";
+    if (n === 3 + 3 * rig.fkBones.length) return "fk";
+    return "none";
+  };
+  /* Bind-pose channel values (all zero). The FK layout reads
+     values[3 + 3*i .. 5 + 3*i] per fkBone, so the array must cover
+     3 + 3 * fkBones.length entries — a fixed 64 ran short for the
+     21- and 24-bone rigs (Rachel, Ayane, the cutscene models), whose
+     last bones then read undefined, nEuler turned that into NaN
+     rotations, and the bind-pose GLB (the first frame shown on load)
+     carried NaN vertices. Motion playback was unaffected: sampled
+     values come from the bank at full track count. */
+  var bindValues = new Array(Math.max(64, 3 + 3 * rig.fkBones.length)).fill(0);
+  session._bindWorlds = ngbPoseWorlds(model, rig, bindValues, "fk");
+  /* Weapon (Murai's nunchaku; see NGB_CHARACTERS.murai.weapon and
+     ngbWeaponParts). A weapon-data failure must not break the
+     character: it degrades to no weapon, with the failure recorded
+     in the server error log like the other attach-time failures. */
+  session._weaponBytes = weaponBytes || null;
+  session._weapon = null;
+  session._wsim = null;
+  if (weaponBytes) {
+    try {
+      var weapon = { model: ngbParseKmd(weaponBytes.kmd),
+        motions: ngbParseBank(weaponBytes.bank).motions,
+        anchor: null, grip: null, hand: null };
+      var anchors = ngbParseItemAnchors(weaponBytes.itm);
+      anchors.forEach(function (a) { if (!weapon.anchor && a.state === 2) weapon.anchor = a; });
+      if (!weapon.anchor && anchors.length) weapon.anchor = anchors[0];
+      /* The grip the weapon bank itself uses, measured from the data
+         (see ngbWeaponParts): for every catalog motion with an
+         authored weapon motion, the weapon origin's position in the
+         holding hand's frame and its rotation relative to that frame
+         are near-constant; the per-motion medians' median across
+         motions is the grip the static attach (unmatched motions,
+         bind pose) reproduces. The hand is the -x arm's end bone —
+         bone 11 on murai.kmd, bone 8 on r_mur.kmd — from this
+         model's own rig. Falls back to the .itm held anchor's local
+         offset when no matched motion exists to measure from; the
+         fallback keeps this rig hand rather than the anchor's raw
+         bone number (murai.kmd's index, the +x forearm on r_mur). */
+      if (rig.limbs) {
+        weapon.hand = rig.limbs[0].end;
+        var gripPosList = [], gripRotList = [];
+        Object.keys(motionsBySlot).forEach(function (k) {
+          var slot = Number(k);
+          var wm = weapon.motions[slot];
+          if (!wm || wm.frames <= 1) return;
+          if (session._modeOf(slot) !== "ik") return;
+          var bm = motionsBySlot[slot];
+          var posSamples = [], rotSamples = [];
+          var step = Math.max(1, Math.floor(bm.frames / 6));
+          for (var f = 0; f <= bm.frames; f += step) {
+            var vals = ngbSampleMotion(bm, f);
+            var wlds = ngbPoseWorlds(model, rig, vals, "ik");
+            var hw = wlds[weapon.hand];
+            if (!hw) continue;
+            var wvals = ngbSampleMotion(wm, f);
+            var handT = [hw.t[0] + vals[0] * NGB_UNIT, hw.t[1], hw.t[2] + vals[2] * NGB_UNIT];
+            posSamples.push(nVec(nTranspose(hw.r), nSub(
+              [wvals[0] * NGB_UNIT, wvals[1] * NGB_UNIT, wvals[2] * NGB_UNIT], handT)));
+            rotSamples.push(nMul(nTranspose(hw.r),
+              nEuler(wvals[3] * NGB_UNIT, wvals[4] * NGB_UNIT, wvals[5] * NGB_UNIT)));
+          }
+          if (posSamples.length >= 3) {
+            gripPosList.push(ngbMedianVec(posSamples));
+            gripRotList.push(ngbMedianMat(rotSamples));
+          }
+        });
+        if (gripPosList.length) {
+          weapon.grip = { pos: ngbMedianVec(gripPosList),
+            rot: ngbOrthoMat(ngbMedianMat(gripRotList)) };
+        }
+      }
+      if (!weapon.grip && weapon.anchor) {
+        /* The anchor's bone number is murai.kmd's own object index:
+           11 is murai's -x hand (rig limb 0 end), but the .itm table
+           is shared by both costumes and on r_mur.kmd object 11 is
+           the +x FOREARM (rig limb 1 lower) — attaching there would
+           plant the weapon on the wrong arm's forearm. The anchor's
+           position / rotation are offsets in the holding hand's
+           local frame, so the fallback keeps those and attaches to
+           the hand the grip measurement already set from THIS
+           model's rig (limb 0 end: 11 on murai, 8 on r_mur). The raw
+           anchor bone is used only when the rig gave no hand at all,
+           which on murai is the same bone 11 as before. */
+        if (weapon.hand === null || weapon.hand === undefined) {
+          weapon.hand = weapon.anchor.bone;
+        }
+        var deg = Math.PI / 180;
+        weapon.grip = { pos: weapon.anchor.position.slice(),
+          rot: nEuler(weapon.anchor.rotation[0] * deg, weapon.anchor.rotation[1] * deg,
+            weapon.anchor.rotation[2] * deg) };
+      }
+      session._weapon = weapon;
+    } catch (weaponErr) {
+      session._weapon = null;
+      try {
+        var bridge = typeof window !== "undefined" ? window.__DOAX_SERVER_LOG__ : null;
+        if (bridge) {
+          var sent = bridge.append({
+            time: new Date().toISOString(),
+            title: "NINJA GAIDEN Black",
+            char: fighter || "",
+            stage: "武器データの読み込み",
+            message: "武器データの読み込みに失敗しました: " +
+              (weaponErr && weaponErr.message ? weaponErr.message : String(weaponErr)),
+            stack: weaponErr && weaponErr.stack ? String(weaponErr.stack) : ""
+          });
+          if (sent && sent.catch) sent.catch(function () { /* ignore */ });
+        }
+      } catch (ignore) { /* logging must never break the app */ }
+    }
+  }
+  session.charRecord = { stem: session._stem, title: outfitLabel(outfitId), outfit_id: outfitId,
+    outfits: def.outfits.map(function (o, i) { return [i, outfitLabel(i)]; }) };
+  session.catalog = catalog;
+  session.slot = null;
+  session.tick = 0;
+  /* Blink (Ayane only; measured on the real ISO, 2026-12-07): the
+     closed-eye variant aya_a.kmd is NOT a morph target for
+     ayane.kmd — the face object (obj 4) differs in vertex and
+     submesh count (5163 / 21 vs 4656 / 14) and obj 21 differs too
+     (121 vs 119), so no vertex correspondence exists to blend. What
+     aya_a actually is: the same character with the eyeball objects
+     absent (its obj 24/25 are unrelated group-2 pieces; a full
+     census flags no eyeball in it). And ayane.kmd's own face
+     texture (tex 6, the one the eyeball spheres sample for their
+     iris swatch) paints a closed lid under the spheres — the open
+     eye is the spheres, the closed eye is the texture. What the
+     blink drives is a synthetic upper-lid surface over each sphere
+     (ngbBuildEyelids): it descends from the upper crease as the
+     weight rises and at weight 1 covers the ball completely,
+     wearing the face texture's own skin and lash line — the
+     ayane / aya_a difference, with a lid shape of its own instead
+     of the recessed painted surface alone. (The first version
+     collapsed the spheres toward their centre; on device the
+     shrinking ball read as uncanny and the lid never looked
+     closed, so that mechanism was replaced.) Gated on the
+     eyeballs' presence, so aya_a itself (no eyeballs) gets no
+     blink. The other fighters stay
+     blink-less: Ryu's and Murai's eyes are painted OPEN in their
+     face textures with no eyeball objects to collapse, and Rachel's
+     face texture paints a blank eyeshadowed area rather than a
+     closed lid, so hiding her eyeballs would not read as a closed
+     eye — unconfirmed as a blink state, deliberately not extended
+     to her. */
+  session.blinks = (fighter === "ayane" &&
+    model.objects.some(function (o) { return o.eyeball; }))
+    ? ngbGenericBlinkScripts() : null;
+  session._lids = session.blinks ? ngbBuildEyelids(model, session._bindWorlds) : null;
+  /* The upper-lash card rides the blink with the lids (see
+     ngbFindLashes); located from the same bind pose, only for
+     sessions that carry lids. */
+  session._lashes = session._lids ? ngbFindLashes(model, session._bindWorlds) : null;
+  session.clips = { rootTravel: {} };
+  return session;
+};
+NgbSession.load = async function (disc, fighter, outfitId) {
+  var def = NGB_CHARACTERS[fighter];
+  if (!def) err("キャラクターが不明です (" + fighter + ")");
+  if (outfitId === undefined || outfitId === null || outfitId < 0) outfitId = 0;
+  if (!def.outfits[outfitId]) err("この衣装はまだ表示できません。");
+  var outfit = def.outfits[outfitId];
+  var files = {};
+  (await discFiles(disc)).forEach(function (f) { files[f[0].toLowerCase()] = f; });
+  async function afsMemberBytes(archiveName, memberName) {
+    var f = files[archiveName];
+    if (!f) err("ISOに必要な資産がありません (" + archiveName + ")");
+    var entries = await afsEntries(disc, f[1], f[2]);
+    var entry = null;
+    entries.forEach(function (e) { if (e.name.toLowerCase() === memberName) entry = e; });
+    if (!entry) err("ISOに必要な資産がありません (" + archiveName + "/" + memberName + ")");
+    return disc.read(f[1] + entry.offset, entry.size);
+  }
+  var kmdBytes = await afsMemberBytes(outfit.archive, outfit.kmd);
+  var bankBytesList = [];
+  for (var i = 0; i < def.banks.length; i++) {
+    var bytes = await afsMemberBytes(def.banks[i].archive, def.banks[i].file);
+    bankBytesList.push({ base: def.banks[i].base, bytes: bytes });
+  }
+  var weaponBytes = null;
+  if (def.weapon) {
+    weaponBytes = {
+      kmd: await afsMemberBytes(def.weapon.kmdArchive, def.weapon.kmdFile),
+      itm: await afsMemberBytes(def.weapon.itmArchive, def.weapon.itmFile),
+      bank: await afsMemberBytes(def.weapon.bankArchive, def.weapon.bankFile)
+    };
+  }
+  return NgbSession._init(new NgbSession(), fighter, outfitId, kmdBytes, bankBytesList, weaponBytes);
+};
+NgbSession.fromCacheData = function (data) {
+  return NgbSession._init(new NgbSession(), data.fighter, data.charRecord.outfit_id,
+    new Uint8Array(data.kmd), data.banks.map(function (b) { return { base: b.base, bytes: new Uint8Array(b.bytes) }; }),
+    data.weapon ? { kmd: new Uint8Array(data.weapon.kmd), itm: new Uint8Array(data.weapon.itm),
+      bank: new Uint8Array(data.weapon.bank) } : null);
+};
+NgbSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
+  var session = this;
+  var worlds = session._bindWorlds;
+  var values = null;
+  if (slot !== null && slot !== undefined) {
+    var motion = session._motions[slot];
+    if (!motion) err("モーションが見つかりません (" + slot + ")");
+    var mode = session._modeOf(slot);
+    if (mode !== "none") {
+      values = ngbSampleMotion(motion, tick);
+      worlds = ngbPoseWorlds(session._model, session._rig, values, mode);
+    }
+  }
+  var parts = ngbPosedParts(session._model, worlds);
+  if (session._weapon) {
+    var wparts = ngbWeaponParts(session, slot, tick, worlds, values);
+    for (var wi = 0; wi < wparts.length; wi++) parts.push(wparts[wi]);
+  }
+  /* Blink: the synthetic upper lids (see ngbBuildEyelids). Each
+     lid part is regenerated from the eyeball node's current world
+     transform with its rows compressed toward the top edge by the
+     blink weight, so the lash line sweeps down over the eyeball
+     as the weight rises; at weight 0 the patch is a degenerate
+     ring above the eye and the open eye is byte-identical to a
+     blink-less bake except for the extra (invisible) lid parts.
+     Only Ayane sessions carry lids; the eyeballs themselves are
+     never deformed. The face's own upper-lash card is swept by
+     the same factor (see ngbFindLashes), so the fringe moves
+     with the lid instead of staying at the open position. */
+  if (session._lids) {
+    var bw2 = blink > 0 ? Math.min(1, blink) : 0;
+    /* Sweep profile: the patch's top rows stay hidden behind the
+       brow rim until the edge angle passes it, so a linear sweep
+       spends its first half invisible and then closes in a snap.
+       The eased factor spreads the VISIBLE descent over the whole
+       weight range (f(0.5) = 0.625 puts the edge mid-iris). */
+    var fw = bw2 + 0.5 * bw2 * (1 - bw2);
+    session._lids.forEach(function (lid) {
+      var wld = worlds[lid.eye];
+      if (!wld) return;
+      var positions = [], normals = [];
+      lid.verts.forEach(function (v) {
+        var a = NGB_LID_A_TOP + fw * (v.a - NGB_LID_A_TOP);
+        var d = ngbLidDir(a, v.b);
+        positions.push(nAdd(nVec(wld.r, [d[0] * lid.radius, d[1] * lid.radius, d[2] * lid.radius]), wld.t));
+        normals.push(nVec(wld.r, d));
+      });
+      parts.push({ obj: lid.objId, positions: positions, normals: normals,
+        uvs: lid.uvs, colors: null,
+        submeshes: [{ ordinal: 0, sub: lid.sub, triangles: lid.triangles }] });
+    });
+    /* Lashes (see ngbFindLashes): each vertex of the upper-lash
+       card travels, in the nearest eyeball's local polar
+       coordinates (a, b, r), from its open position toward the
+       closed position the measured lid-margin hinge rotation
+       (NGB_LASH_THETA about (HINGE_Y, HINGE_Z)) gives it.
+       The travel is paced not by fw directly but by g, the
+       lid patch's own lower edge travelling across the eye:
+       the patch spends the first part of fw unfolding from
+       its brow tuck to the eye's top (edge angle reaching
+       the card's open band top, NGB_LASH_A_OPEN), so a card
+       paced by fw drops across the still-open iris while the
+       lid has barely descended; g stays 0 until the edge
+       reaches the eye, runs to 1 as the edge crosses the
+       meeting line (NGB_LASH_A_CLOSED), and the fringe then
+       sits on the descending edge at every weight. Polar
+       travel keeps the card hugging the eyeball / lid
+       surface — a straight hinge rotation swings it off the
+       surface mid-blink — and the endpoint is exactly the
+       hinge rotation's: strands fanning down at the closed
+       lid's lower edge, as aya_a authors them. At weight 0
+       nothing here runs and the open eye is byte-identical.
+       Normals rotate by the same direction change
+       (Rodrigues, local frame). */
+    if (session._lashes && bw2 > 0) {
+      /* Travel pace g: the lid edge's own progress across the
+         eye (see the block comment above). At g = 0 the card is
+         not touched at all. */
+      var edgeA = NGB_LID_A_TOP + fw * (NGB_LID_A_BOT - NGB_LID_A_TOP);
+      var g = Math.max(0, Math.min(1,
+        (edgeA - NGB_LASH_A_OPEN) / (NGB_LASH_A_CLOSED - NGB_LASH_A_OPEN)));
+      var lashPart = null;
+      if (g > 0) {
+        for (var li = 0; li < parts.length; li++) {
+          if (parts[li].obj === session._lashes.obj) { lashPart = parts[li]; break; }
+        }
+      }
+      if (lashPart) {
+        var cp = Math.cos(NGB_LASH_THETA), sp = Math.sin(NGB_LASH_THETA);
+        var eyeFrames = [];
+        session._lids.forEach(function (lid) {
+          var w = worlds[lid.eye];
+          if (w) eyeFrames.push({ r: w.r, t: w.t, inv: nTranspose(w.r), lidR: lid.radius });
+        });
+        /* Transit sink (see ngbFindLashes): 0 at both ends of
+           the travel, 1 through its middle. */
+        function sstep(e0, e1, x) {
+          var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+          return t * t * (3 - 2 * t);
+        }
+        var sink = sstep(0.15, 0.4, g) * (1 - sstep(0.8, 1, g));
+        function polarOf(loc) {
+          var r = Math.hypot(loc[0], loc[1], loc[2]);
+          if (!(r > 1e-6)) return null;
+          var d = [loc[0] / r, loc[1] / r, loc[2] / r];
+          var zz = (d[2] < 0 ? -1 : 1) * Math.hypot(d[0], d[2]);
+          var a = Math.atan2(zz, d[1]);
+          var sa = Math.sin(a);
+          var b = Math.abs(sa) < 1e-9 ? 0 : Math.atan2(d[0] / sa, d[2] / sa);
+          return { a: a, b: b, r: r, dir: d };
+        }
+        session._lashes.verts.forEach(function (vi) {
+          var p = lashPart.positions[vi];
+          if (!p) return;
+          var fr = null, bd = Infinity;
+          eyeFrames.forEach(function (f) {
+            var d = nSub(p, f.t);
+            var dist = Math.hypot(d[0], d[1], d[2]);
+            if (dist < bd) { bd = dist; fr = f; }
+          });
+          if (!fr || !(bd > 1e-6) || bd > 0.045) return;
+          var loc = nVec(fr.inv, nSub(p, fr.t));
+          var po = polarOf(loc);
+          if (!po) return;
+          /* The hinge-rotated closed position, in polar terms. */
+          var ry = loc[1] - NGB_LASH_HINGE_Y, rz = loc[2] - NGB_LASH_HINGE_Z;
+          var closed = [loc[0],
+            NGB_LASH_HINGE_Y + ry * cp - rz * sp,
+            NGB_LASH_HINGE_Z + ry * sp + rz * cp];
+          var pc = polarOf(closed);
+          if (!pc) return;
+          var aw = po.a + g * (pc.a - po.a);
+          var bwg = po.b + g * (pc.b - po.b);
+          var rw = po.r + g * (pc.r - po.r);
+          if (sink > 0 && rw > fr.lidR + 0.0025) {
+            var bWin = 1 - sstep(0.55, 0.85, Math.abs(bwg));
+            if (bWin > 0) rw -= sink * bWin * (rw - (fr.lidR + 0.0025));
+          }
+          var dirW = ngbLidDir(aw, bwg);
+          lashPart.positions[vi] = nAdd(fr.t, nVec(fr.r,
+            [dirW[0] * rw, dirW[1] * rw, dirW[2] * rw]));
+          var nrm = lashPart.normals && lashPart.normals[vi];
+          if (nrm) {
+            var nl = nVec(fr.inv, nrm);
+            var axis = nCross(po.dir, dirW);
+            var al = Math.hypot(axis[0], axis[1], axis[2]);
+            if (al > 1e-9) {
+              axis = [axis[0] / al, axis[1] / al, axis[2] / al];
+              var phi = Math.acos(Math.max(-1, Math.min(1,
+                po.dir[0] * dirW[0] + po.dir[1] * dirW[1] + po.dir[2] * dirW[2])));
+              var cc = Math.cos(phi), ss = Math.sin(phi);
+              var dt = axis[0] * nl[0] + axis[1] * nl[1] + axis[2] * nl[2];
+              var cr = nCross(axis, nl);
+              nl = [
+                nl[0] * cc + cr[0] * ss + axis[0] * dt * (1 - cc),
+                nl[1] * cc + cr[1] * ss + axis[1] * dt * (1 - cc),
+                nl[2] * cc + cr[2] * ss + axis[2] * dt * (1 - cc)];
+              lashPart.normals[vi] = nVec(fr.r, nl);
+            }
+          }
+        });
+      }
+    }
+  }
+  if (collect) {
+    return parts.map(function (p) {
+      return { obj: p.obj, positions: p.positions, normals: p.normals };
+    });
+  }
+  return ngbBuildGlb(session, parts);
+};
+
+return { Disc: Disc, ArchiveView: ArchiveView, afsReadEntries: afsReadEntries, EDITIONS: EDITIONS,
+  SUPPORTED_XBE: SUPPORTED_XBE, readCharacter: readCharacter, DoaxSession: DoaxSession, FightingSession: FightingSession,
+  NgbSession: NgbSession,
+  convertGlb: convertGlb, clipCatalog: clipCatalog, Rig: Rig };
+})();

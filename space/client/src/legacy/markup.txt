@@ -1,0 +1,212 @@
+    <div class="app" id="app">
+      <h1 class="sr-only">DOAX Viewer</h1>
+
+      <div class="stage-wrap bg-dark" id="stageWrap">
+        <div id="stage" aria-label="3D表示エリア"></div>
+        <div class="loading-overlay" id="loadingOverlay" hidden>
+          <p class="label" id="loadingLabel">読み込み中</p>
+          <div class="track"><div class="fill" id="loadingFill" style="width:0%"></div></div>
+          <p class="pct" id="loadingPct">…</p>
+        </div>
+
+        <div class="panel-scrim" id="panelScrim" hidden></div>
+
+        <nav class="rail-left" aria-label="機能">
+          <button type="button" class="rail-btn" id="railCloset" aria-label="クローゼット">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8a2.3 2.3 0 0 1 2.3 2.3c0 .8-.4 1.3-1 1.8-.6.5-1.3 1-1.3 2.1"/><path d="M12 9.2 3.4 16.6A1.8 1.8 0 0 0 4.6 20h14.8a1.8 1.8 0 0 0 1.2-3.4z"/></svg>
+          </button>
+        </nav>
+
+        <nav class="rail" aria-label="メニュー">
+          <button type="button" class="rail-btn" id="railSelect" aria-label="選択" aria-expanded="false" aria-controls="panelSelect">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c1.2-3.4 3.8-5 7-5s5.8 1.6 7 5"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="railOutfit" aria-label="衣装">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-4 2 4 4 0 0 1-4-2L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="btnOutfitPrev" aria-label="前の衣装">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 14.5 12 7.5l7 7"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="btnOutfitNext" aria-label="次の衣装">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9.5l7 7 7-7"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="btnRotate" aria-label="自動回転" aria-pressed="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="btnReset" aria-label="視点リセット">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          </button>
+        </nav>
+
+        <div class="mode-stack" role="group" aria-label="表示モード切替">
+          <button type="button" class="mode-btn" id="btnModeNormal" data-mode="normal" aria-label="標準" aria-pressed="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l7 4-7 4-7-4z" fill="#ddd8ce"/><path d="M5 8l7 4v8l-7-4z" fill="#a49e92"/><path d="M19 8l-7 4v8l7-4z" fill="#7e786e"/><g fill="#2e2a24"><circle cx="12" cy="8" r="1.15"/><circle cx="8.5" cy="11.3" r="1.05"/><circle cx="8.5" cy="15.7" r="1.05"/><circle cx="15.5" cy="10.2" r="1.05"/><circle cx="15.5" cy="14" r="1.05"/><circle cx="15.5" cy="17.8" r="1.05"/></g></svg>
+          </button>
+          <button type="button" class="mode-btn" id="btnModeClay" data-mode="clay" aria-label="クレイ" aria-pressed="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><g fill="#b5b0a5" stroke="#8f8a80" stroke-width="0.8"><path d="M12 4l7 4-7 4-7-4z"/><path d="M5 8l7 4v8l-7-4z"/><path d="M19 8l-7 4v8l7-4z"/></g></svg>
+          </button>
+          <button type="button" class="mode-btn" id="btnModeWire" data-mode="wire" aria-label="フレーム" aria-pressed="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e8e6df" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.4 5.5L12 4l2.6 1.5M7.6 6.5L5 8v3M16.4 6.5L19 8v3M5 8l2.6 1.5M19 8l-2.6 1.5M9.4 10.5L12 12l2.6-1.5M12 12v3M5 13v3l2.6 1.5M19 13v3l-2.6 1.5M9.4 18.5L12 20l2.6-1.5M12 17v3"/></svg>
+          </button>
+        </div>
+
+        <div class="light-stack" role="group" aria-label="光源">
+          <button type="button" class="rail-btn" id="btnLightFollow" aria-label="光源をカメラに追従" aria-pressed="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+          </button>
+          <button type="button" class="rail-btn" id="railLight" aria-label="ライティング" aria-expanded="false" aria-controls="panelLighting">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+        </div>
+
+        <section class="panel panel-top" id="panelSelect" aria-label="選択パネル" hidden>
+          <h2 class="panel-title">選択</h2>
+          <div class="panel-stack">
+            <button type="button" class="btn" id="btnTitle">タイトル</button>
+            <button type="button" class="btn" id="btnChar">キャラクター</button>
+          </div>
+        </section>
+
+        <section class="panel panel-top" id="panelTitle" aria-label="タイトルパネル" hidden>
+          <h2 class="panel-title">タイトル</h2>
+          <div id="titleBody"></div>
+        </section>
+
+        <section class="panel" id="panelMotion" aria-label="モーションパネル" hidden>
+          <h2 class="panel-title">モーション</h2>
+          <div class="motion-block" id="motionBlock">
+            <div class="row-motion">
+              <button type="button" class="btn btn-play" id="btnPlay" aria-label="再生 / 一時停止">
+                <svg id="icoPlay" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>
+                <svg id="icoPause" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+              </button>
+              <button type="button" class="btn btn-motion-step" id="btnMotionPrev" aria-label="前のモーション">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5 7.5 12l7 7"/></svg>
+              </button>
+              <button type="button" class="btn btn-motion" id="btnMotion">モーション</button>
+              <button type="button" class="btn btn-motion-step" id="btnMotionNext" aria-label="次のモーション">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+            <div class="chip-row-panel">
+              <button type="button" class="chip" id="chipLoop" aria-pressed="true">ループ</button>
+              <button type="button" class="chip" id="chipCont" aria-pressed="false">連続</button>
+              <button type="button" class="chip" id="chipHalf" aria-pressed="false">0.5x</button>
+              <button type="button" class="chip" id="btnFrameStep" aria-pressed="false" aria-label="コマ送り（オンの間、再生中に1コマずつ自動で進める）">コマ送り</button>
+            </div>
+            <div class="row-seek">
+              <button type="button" class="btn btn-frame-step" id="btnFrameBack" aria-label="1フレーム戻る">-1F</button>
+              <input type="range" id="seekRange" min="0" max="0" step="1" value="0" aria-label="フレームシーク" />
+              <button type="button" class="btn btn-frame-step" id="btnFrameFwd" aria-label="1フレーム進む">+1F</button>
+              <span class="frame-label" id="frameLabel">0 / 0</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panelScene" aria-label="背景と床パネル" hidden>
+          <h2 class="panel-title">背景と床</h2>
+          <div class="panel-settings" id="panelDisplaySettings">
+            <h3 class="panel-subtitle">背景</h3>
+            <div class="chip-row-panel" role="group" aria-label="背景">
+              <button type="button" class="chip" id="bgDark" data-bg="dark" aria-pressed="true">ダーク</button>
+              <button type="button" class="chip" id="bgLight" data-bg="light" aria-pressed="false">ライト</button>
+              <button type="button" class="chip" id="bgChecker" data-bg="checker" aria-pressed="false">チェッカー</button>
+            </div>
+            <h3 class="panel-subtitle">床</h3>
+            <div class="chip-row-panel" role="group" aria-label="床">
+              <button type="button" class="chip" id="chipShadow" aria-pressed="true">床の影</button>
+              <button type="button" class="chip" id="chipGrid" aria-pressed="true">グリッド</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panelLighting" aria-label="ライティングパネル" hidden>
+          <h2 class="panel-title">ライティング</h2>
+          <div class="light-rows">
+            <div class="light-row">
+              <label for="lightIntensity">強さ</label>
+              <input type="range" id="lightIntensity" min="0" max="2" step="0.01" value="1" />
+            </div>
+            <div class="light-row">
+              <label for="lightTemp">色</label>
+              <span class="light-end">寒色</span>
+              <input type="range" id="lightTemp" min="-1" max="1" step="0.01" value="0" />
+              <span class="light-end">暖色</span>
+            </div>
+            <div class="light-row">
+              <label for="lightShadow">影の濃さ</label>
+              <input type="range" id="lightShadow" min="0" max="1" step="0.01" value="0.5" />
+            </div>
+            <button type="button" class="btn light-reset" id="btnLightReset">リセット</button>
+          </div>
+        </section>
+
+        <section class="panel" id="panelSettings" aria-label="設定パネル" hidden>
+          <h2 class="panel-title">設定</h2>
+          <div id="settingsBody"></div>
+        </section>
+
+        <button type="button" class="rail-btn default-fab" id="railSaveDefault" aria-label="初期表示デフォルトを登録">
+          <svg id="icoSaveDefault" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
+          <svg id="icoSaveDone" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M20 6 9 17l-5-5"/></svg>
+        </button>
+
+        <button type="button" class="rail-btn motion-fab" id="railMotion" aria-label="モーション" aria-expanded="false" aria-controls="panelMotion">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/></svg>
+        </button>
+
+        <button type="button" class="rail-btn scene-fab" id="railScene" aria-label="背景と床" aria-expanded="false" aria-controls="panelScene">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+        </button>
+
+        <button type="button" class="rail-btn copy-fab" id="railCopyInfo" aria-label="現在の衣装などの情報をコピー">
+          <svg id="icoCopyInfo" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <svg id="icoCopyDone" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M20 6 9 17l-5-5"/></svg>
+        </button>
+
+        <button type="button" class="rail-btn settings-fab" id="railDisplay" aria-label="設定" aria-expanded="false" aria-controls="panelSettings">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+
+        <div class="closet" id="closet" hidden>
+          <button type="button" class="closet-close" id="closetClose" aria-label="クローゼットを閉じる">×</button>
+          <div class="closet-stage" id="closetStage" aria-label="試着キャラクター">
+            <div class="closet-curtain" id="closetCurtain" aria-hidden="true">
+              <div class="closet-curtain-panel closet-curtain-l"></div>
+              <div class="closet-curtain-panel closet-curtain-r"></div>
+            </div>
+          </div>
+          <div class="closet-side">
+            <div class="closet-head">
+              <button type="button" class="closet-favonly" id="closetFavOnly" aria-label="お気に入りのみ" aria-pressed="false">☆</button>
+            </div>
+            <div class="closet-strip" id="closetStrip" aria-label="衣装一覧"></div>
+            <div class="closet-foot">
+              <span class="closet-label" id="closetLabel"></span>
+              <button type="button" class="star-btn" id="closetStar" aria-label="お気に入り" aria-pressed="false">☆</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="status-stack">
+          <div class="status-float" id="statusLine" role="status"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="backdrop" id="backdrop" hidden>
+      <div class="dialog" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+        <div class="dialog-head">
+          <span class="dialog-title" id="dlgTitle"></span>
+          <button type="button" class="dialog-close" id="dlgClose" aria-label="閉じる">×</button>
+        </div>
+        <div class="tabs" id="dlgTabs" hidden></div>
+        <div class="dialog-tools" id="dlgTools" hidden>
+          <input type="search" id="dlgSearch" placeholder="検索" aria-label="検索" />
+          <div class="chip-row" id="dlgChips"></div>
+        </div>
+        <div class="dialog-body" id="dlgBody"></div>
+      </div>
+    </div>
+
+    <input type="file" id="fileInput" accept=".iso,.img,application/octet-stream" hidden />

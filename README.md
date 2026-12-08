@@ -46,7 +46,7 @@ The SHA-256 of `default.xbe` in the North American version of DOAX is `053d44e88
 
 There is a web port of this app (the Muse space "DOAX"). It references the ISO file on the device directly and performs the same conversion and display in the browser. In addition to the three DOA titles, the space port also supports *NINJA GAIDEN Black* (USA version) for Ryu Hayabusa, Rachel, Murai, and Ayane; that title has not been ported to the Android app.
 
-The porting record is in [`space/PORT.md`](space/PORT.md). The space source itself is not in this repository, because there is currently no extraction path from the space runtime; that item was closed by the owner on 2026-12-07 without being implemented. Research findings are recorded under `docs/research/`.
+The porting record is in [`space/PORT.md`](space/PORT.md), and the space source is in [`space/`](space/). Research findings are recorded under `docs/research/`.
 
 The interface redesigned for the space port (always-fullscreen display with a rail on the right edge) is documented as a planned implementation for the Android app in the [interface plan](docs/space-interface-plan.md).
 

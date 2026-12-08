@@ -1,0 +1,9 @@
+{
+  "description": "初代XboxのゲームISOを端末側で直接参照し、キャラクター・衣装・モーションを表示する3Dモデルビューア。エラーログをサーバー側に保存し、外部から読み取れる。",
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "DOAX",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "doax-viewer"
+}

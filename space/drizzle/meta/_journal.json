@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796435199300,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796435199300,
+      "tag": "0002_error_logs_table_drop_scaffold_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796642068108,
+      "tag": "0003_add_uncovered_costumes_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796643183872,
+      "tag": "0004_add_closet_generation_status_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796648070865,
+      "tag": "0005_add_closet_images_table",
+      "breakpoints": true
+    }
+  ]
+}
