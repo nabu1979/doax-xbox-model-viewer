@@ -884,7 +884,56 @@
     function doaxCacheKey(isoKey, charKey, outfitId) {
       return "v4|doax|" + isoKey + "|" + charKey + "|" + outfitId;
     }
-    /* Fighting key v34: v33 GLBs bake DOA3 クリスティ
+    /* Fighting key v39: v38 char records predate DOA3 かすみ's
+       kas10 costume (outfit 10) and DOA3 ヒトミ's kor07 costume
+       (outfit 7) — menu-external pairs the executable's costume-ID
+       table registers but its menu tables never list, appended at
+       the end of each list by fightingWardrobe: a v38 entry's
+       stored outfits / hairGroups have no place for them, so the
+       costumes would stay missing from the picker on every cached
+       open — the same failure the v35 bump fixed for hks00. The
+       baked GLBs are unchanged; only the stored records must be
+       rebuilt. Never serve v38 again.
+       (v38: v37 GLBs bake DOA2U かすみ衣装80
+       (hks00) with a rigid chest and a rigid ponytail — the
+       costume carries no chest record of its own and three of
+       its head strands carry a spine (bone 23) contact the
+       fighting hair whitelist never admitted. The chest now
+       runs on the DOAX body vks00's authored shapes transferred
+       by measured vertex correspondence (Hks00Chest in
+       pipeline.js) under DOA2U's own spring coefficients, and
+       the hair simulation admits bone 23 for this stem only, so
+       both secondaries move in the bake. Never serve v37 again.
+       (v37: v36 GLBs bake DOA2U かすみ衣装80
+       (hks00) with its upper-body skin pieces (obj 39 / 21 / 6 /
+       24, and the chest / pelvis / head they sew to) centimetres
+       apart — hks00's CAT carries its own skeleton offsets table
+       (a kind-8 main-section descriptor; the only one in the
+       catalog) and its skin is authored against that chained rig,
+       but the bake used the XBE's folded fighting table, whose
+       zeroed spine / neck / shoulder steps tore every upper-body
+       seam. The session now evaluates hks00 on its CAT table, so
+       the baked geometry changes. Never serve v36 again.
+       (v36: v35 GLBs bake DOA2U かすみ衣装80
+       (hks00) with its shoulder palette patches (obj 6 / 24)
+       stretched to the floor, its obj 18 / 36 arm ornaments left
+       at the origin, its toe joint strips (obj 13 / 31) stretched
+       across the scene, and the ankle joint objects (obj 5 / 23)
+       squashed into the ankle — the fighting pose bank never
+       placed bones 18 / 19 / 22 / 23 / 30 / 31, which only
+       hks00's data reads, and its two flags-0x09 joint records
+       are the class the game's own static bend skips. The pose
+       bank now derives those bones and the parser skips those
+       records, so the baked geometry changes. Never serve v35
+       again.
+       (v35: v34 char records predate DOA2U かすみ's
+       hks00 costume (outfit 80, appended at the end of her costume
+       list by fightingWardrobe): a v34 entry's stored hairGroups
+       has no group for it, so the costume would stay missing from
+       the picker on every cached open — the same failure the
+       v4 -> v5 bump fixed for hairGroups themselves. The baked
+       GLBs are unchanged; only the stored records must be rebuilt.
+       Never serve v34 again. (v34: v33 GLBs bake DOA3 クリスティ
        衣装3・4 (gok03/gok04) with the obj-3 skirt's coincident
        exterior / lining pair (tex40/41 — one sheet tessellated
        along opposite quad diagonals, so the exact-triangle
@@ -1164,9 +1213,9 @@
        v4, whose char records carry no hairGroups, so a v4 entry
        would keep presenting the combined (costume × hair) entries
        as separate outfits instead of one costume with a separate
-       hair selection.)))))))))))))))))))))) */
+       hair selection.)))))))))))))))))))))))))) */
     function fightCacheKey(isoKey, titleId, fighter, outfitId) {
-      return "v34|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "v39|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     /* DOAX: readCharacter result, from cache when possible. Resolves
        {res, fromCache} on a miss and {cached, fromCache:true} on a hit:
@@ -1246,7 +1295,7 @@
        are untouched.
        Resolves {session, fromCache} or {cached, fromCache:true}. */
     function ngbCacheKey(isoKey, fighter, outfitId) {
-      return "ngb-v20|ngb|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "ngb-v21|ngb|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     function fetchNgbSession(titleId, fighter, outfitId) {
       var entry0 = S.discs[titleId];

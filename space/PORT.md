@@ -16,7 +16,7 @@ Museスペース「DOAX」でのWeb移植の記録である。旧 space-port ブ
 
 ## ソースの配置
 
-スペースで動いているソースは、この `space/` 配下に配置した。2026-12-09に現在のソース一式をzip化してGoogle Driveへ置き、Muse環境へ展開したうえでrepoへ取り込んだ。
+スペースで動いているソースは、この `space/` 配下に配置した。2026-12-12に現在のソース一式をzip化してGoogle Driveへ置き、Muse環境へ展開したうえでrepoへ取り込んだ。
 
 
 - スペース版は DOAX、DOA2 Ultimate Disc 2、DOA3日本版に加え、2026-12-06から *NINJA GAIDEN Black*（USA版）も扱う。

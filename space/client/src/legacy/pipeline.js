@@ -2755,6 +2755,45 @@ function fightingWardrobe(rig, archives, edition, onlySelect) {
       }
     });
     if (sumShape > count) entry.fallback_columns = sumShape - count;
+    if (edition === "DOA3 Japan 3.1" && (select === 5 || select === 14)) {
+      /* kas10 / kor07: menu-external costumes. The executable's
+         costume-ID table — the same 0x301640 table the menu entries
+         above resolve through — registers a real model pair for
+         Kasumi costume 10 and Hitomi costume 7, but the menu ID
+         tables never list either, so no wardrobe row reaches them.
+         Append each as one more costume at the very end of its
+         character's list, resolved through that same table and
+         held to the same name check as a menu entry; the deleted
+         placeholder IDs (Kasumi 9 / Hitomi 8) resolve to dmy.bin
+         there and are not appended. kas10's hair is the loose
+         style — its CAT carries 16 head strands, the loose style's
+         count (kas00 / kas06), against the ponytail's 11 and the
+         braid's 9 — so its column is 2, the loose-hair column;
+         Hitomi's rows do not select hair, so kor07 takes column 0.
+         Both CATs use the variant descriptor layout rigidDraws
+         now accepts. */
+      var hiddenCostume = select === 5 ? 10 : 7;
+      var hiddenTable = rig.pos(0x301640 + 10 * (25 * hiddenCostume + select)), hiddenD = DV(rig.data);
+      var hiddenCat = u16(hiddenD, hiddenTable), hiddenXpr = u16(hiddenD, hiddenTable + 2);
+      var hiddenMembers = archives["loadfile.afs"] || {};
+      var hiddenNames = [hiddenXpr, hiddenCat].map(function (ix) { var mm = hiddenMembers[ix]; return mm ? mm.name : ""; });
+      if (hiddenNames[0].toLowerCase().slice(-4) === ".xpr" && hiddenNames[1].toLowerCase() === hiddenNames[0].slice(0, -4).toLowerCase() + ".cat")
+        entry.variants.push({ row: entry.widths.length, column: select === 5 ? 2 : 0, costume: hiddenCostume,
+          archive: "loadfile.afs", xpr: hiddenXpr, cat: hiddenCat, stem: hiddenNames[0].slice(0, -4) });
+    }
+    if (edition === "DOA2 Ultimate Disc 2" && select === 5) {
+      /* hks00: Kasumi's unclothed body model (datadvd.afs entries
+         186/187; XBE file IDs 692/693). The executable registers it
+         only under the story/demo selector 27, costume 0 — it is in
+         no playable character's costume table — so append it to
+         Kasumi's list as one more costume at the very end. Outfit
+         id 80 sits past her real catalog (0..79), and the row is
+         one past her last wardrobe row, so the grouped picker shows
+         it as its own final costume and every existing costume
+         keeps its id, order and saved state. */
+      entry.variants.push({ row: entry.widths.length, column: 0, costume: 80,
+        archive: "doa2/datadvd.afs", xpr: 186, cat: 187, stem: "hks00" });
+    }
   });
   return catalog;
 }
@@ -3051,11 +3090,50 @@ function limbLength(offset) {
   var squared = squaredLength2(offset);
   return f32(squared * ultimateInverseLength(squared));
 }
-function fightPrepare(rig, select) {
-  if (select === undefined) select = 5;
-  var table = rig.word(rig.pos(0x6978e0 + 4 * select));
+/* A DOA2U CAT whose main-section descriptor table carries a kind-8
+   entry holds its own skeleton offsets table (24 rows of 3f, the
+   DOAX rig layout: spine 23 and neck 19 as real steps, shoulders
+   16 / 20, toe tips 18 / 22) at base + value. Kasumi's demo body
+   hks00 is the only such CAT in the catalog (scanned across all
+   249 costumes): its palette recipes and stored vertices are
+   authored against that table, while the XBE's per-select fighting
+   table folds the spine / neck / shoulder steps into offsets 0 / 1
+   / 8 and zeroes 16 / 19 / 20 / 23 / 18 / 22 — evaluating hks00
+   with the fighting table leaves every upper-body skin piece
+   centimetres away from the part it sews to. Returns the table, or
+   null when the CAT carries none (every regular costume). The
+   signature checks (finite bounded rows; the root rows 2 and 15
+   exactly zero, as in every known rig table) keep any other
+   kind-8-shaped data from being read as a skeleton. */
+function catSkeletonOffsets(cat) {
+  if (cat.length < 32) return null;
+  var hdr = munpack(cat, 0, "3I"), tag = hdr[0], base = hdr[1], end = hdr[2];
+  if (tag !== 0x20 || !(20 <= base && base <= end - 12) || end > cat.length) return null;
+  var d = DV(cat), at = null;
+  for (var pos = base; pos < end - 7; pos += 8) {
+    var value = u32(d, pos), kind = u32(d, pos + 4);
+    if (kind === 0) break;
+    if (kind === 8) { at = base + value; break; }
+  }
+  if (at === null || at + 24 * 16 > cat.length) return null;
   var offsets = [];
-  for (var i = 0; i < 24; i++) offsets.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+  for (var i = 0; i < 24; i++) {
+    var row = munpack(cat, at + 16 * i, "3f");
+    if (!row.every(function (v) { return isFinite(v) && Math.abs(v) <= 1; })) return null;
+    offsets.push(row);
+  }
+  if (offsets[2].some(function (v) { return v !== 0; }) || offsets[15].some(function (v) { return v !== 0; })) return null;
+  return offsets;
+}
+function fightPrepare(rig, select, skeletonOffsets) {
+  if (select === undefined) select = 5;
+  var offsets;
+  if (skeletonOffsets) offsets = skeletonOffsets;
+  else {
+    var table = rig.word(rig.pos(0x6978e0 + 4 * select));
+    offsets = [];
+    for (var i = 0; i < 24; i++) offsets.push(munpack(rig.data, rig.pos(table + 16 * i), "3f"));
+  }
   var limbs = [], d = DV(rig.data);
   for (var li = 0; li < 4; li++) {
     var p = rig.pos(0x699c20 + 11 * li);
@@ -3071,12 +3149,31 @@ function fightPrepare(rig, select) {
     limbs.push({ end: end, upper: upper, lower: lower, parent: parent, negateBend: !!negate, quarters: quarters,
       target: target, rotation: rotation, pole: pole, proximal: a, distal: b, squaredDifference: f32(a * a - b * b) });
   }
-  return [offsets, limbs];
+  /* prepared[2] marks the chained torso: the offsets in force are
+     a CAT-carried skeleton table (catSkeletonOffsets), whose chain
+     runs pelvis -> spine (23) -> chest (0) -> neck (19) -> head (1)
+     instead of the fighting table's folded pelvis -> chest -> head.
+     The limb lengths above derive from whichever table is in force,
+     so a chained session's IK solves on its own rig's lengths, and
+     its limb anchors (shoulders 16 / 20, pelvis 2) land where its
+     skin expects them. */
+  return [offsets, limbs, !!skeletonOffsets];
 }
-function fightTorso(pose, offsets) {
+function fightTorso(pose, offsets, chained) {
   var pelvis = identity();
   pelvis[13] = f32(pose[1]);
   pelvis = orientUnits(pelvis, [motionAngle(pose[3]), motionAngle(pose[4]), motionAngle(pose[5])]);
+  if (chained) {
+    /* The fighting pose carries no spine / neck channels, so those
+       steps are pure translations of the parent frame — the same
+       placement fightDerivedBones gives bones 23 / 19 below, here
+       inside the chain so the chest and head inherit them. */
+    var spine = moveMatrix(pelvis, offsets[23]);
+    var chestC = orientUnits(moveMatrix(spine, offsets[0]), [motionAngle(pose[6]), motionAngle(pose[7]), motionAngle(pose[8])]);
+    var neck = moveMatrix(chestC, offsets[19]);
+    var headC = orientUnits(moveMatrix(neck, offsets[1]), [motionAngle(pose[9]), motionAngle(pose[10]), motionAngle(pose[11])]);
+    return [pelvis, chestC, headC];
+  }
   var chest = orientUnits(moveMatrix(pelvis, offsets[0]), [motionAngle(pose[6]), motionAngle(pose[7]), motionAngle(pose[8])]);
   var head = orientUnits(moveMatrix(chest, offsets[1]), [motionAngle(pose[9]), motionAngle(pose[10]), motionAngle(pose[11])]);
   return [pelvis, chest, head];
@@ -3170,11 +3267,48 @@ function wristBlend(first, second, weight) {
   for (var i = 0; i < 3; i++) result[12 + i] = f32(first[12 + i] + f32(weight * f32(second[12 + i] - first[12 + i])));
   return result;
 }
+/* Bones the fighting torso / limb solve leaves unplaced but other
+   data still references: the spine (23) and neck (19) sit on their
+   parent frames at their own rig offsets — the same construction
+   as the shoulder / eye bones above (16 / 20 off the chest, 17 / 21
+   off the head); the fighting torso chain folds their step into
+   offsets[0] / offsets[1] and their own offset entries are zero in
+   the XBE's fighting table, while a CAT-carried skeleton table
+   (catSkeletonOffsets) carries the real steps and fightTorso's
+   chained branch places 23 / 19 inside the chain with exactly
+   this placement. The toe tips (18 / 22) sit on the feet (3 / 9) the same
+   way — the DOAX solver places them as its leg chains' tip bones
+   at exactly this construction. And the arm frames 26 / 27 / 30 /
+   31 are derived from the shoulder / upper-arm pairs exactly as
+   the DOAX solver's derivedJoints derives them (a swing frame of
+   the shoulder toward the upper arm, positioned at the upper arm,
+   blended halfway with the upper arm itself). Only Kasumi's demo
+   body hks00 reads these bones — its palette recipes 0 / 2 / 3 /
+   15, its obj 18 / 36 rigid draws on 30 / 31, its obj 19 / 37
+   rigid draws on 18 / 22 and its (18,3) / (22,9) toe joint
+   records are the only consumers in any DOA2U costume (scanned
+   across the full catalog) — so no other costume's bake changes.
+   Without this, those bones stay identity and hks00's shoulder
+   palette patches collapse onto the origin and its toe strips
+   stretch across the scene. */
+function fightDerivedBones(bones, offsets) {
+  bones[23] = moveMatrix(bones[2], offsets[23]);
+  bones[19] = moveMatrix(bones[0], offsets[19]);
+  bones[18] = moveMatrix(bones[3], offsets[18]);
+  bones[22] = moveMatrix(bones[9], offsets[22]);
+  [[26, 16, 8], [27, 20, 14]].forEach(function (t) {
+    bones[t[0]] = matMultiply(bones[t[1]], swing(bones[t[1]], bones[t[2]]));
+    bones[t[0]][12] = bones[t[2]][12]; bones[t[0]][13] = bones[t[2]][13]; bones[t[0]][14] = bones[t[2]][14];
+  });
+  [[30, 8, 26], [31, 14, 27]].forEach(function (t) {
+    bones[t[0]] = matBlend(bones[t[1]], bones[t[2]], 0.5);
+  });
+}
 function fightPoseMatrices(prepared, pose, splitWrists) {
   var offsets = prepared[0], limbs = prepared[1];
   var bones = [];
   for (var i = 0; i < 32; i++) bones.push(identity());
-  var torso = fightTorso(pose, offsets);
+  var torso = fightTorso(pose, offsets, prepared[2]);
   bones[2] = torso[0]; bones[0] = torso[1]; bones[1] = torso[2];
   [16, 20].forEach(function (i) { bones[i] = moveMatrix(bones[0], offsets[i]); });
   [17, 21].forEach(function (i) { bones[i] = moveMatrix(bones[1], offsets[i]); });
@@ -3188,6 +3322,7 @@ function fightPoseMatrices(prepared, pose, splitWrists) {
     bones[forearm] = matBlend(bones[forearm], aligned, 0.5);
     bones[inner] = splitWrists ? matBlend(bones[forearm], aligned, 0.5) : bones[forearm].slice();
   });
+  fightDerivedBones(bones, offsets);
   return bones;
 }
 
@@ -3331,6 +3466,24 @@ function jointRecords(companion, skipEmptySlots, seamSources) {
     var rec = munpack(section, start, "2I4B");
     var targets = rec[0], frame = rec[1], obj = rec[2], boneA = rec[3], boneB = rec[4], flags = rec[5];
     if (!skipEmptySlots && flags === 0 && (boneB === 19 || boneB === 20)) boneB = 39 - boneB;
+    /* Records on bones 3 / 9 with flags bit 0x08 set are not drawn
+       by the game's own static bend (joints.py, ported above as
+       bend()): it skips them outright with its (a in (3, 9) and
+       flags & 8) rule. The only models that carry such records —
+       Kasumi's DOAX body vks00 and its DOA2U demo twin hks00,
+       whose CATs share the same joint section — render complete
+       without the objects they name (obj 5 / 23): vks00's DOAX
+       render has no part for either. The original fighting parser
+       (doa3_neck.joint_records) rejects the pair as a duplicate,
+       so it cannot load the model at all; keeping the record and
+       bending the object with its own frame stream instead
+       squashes it into the ankle joint. Skip the record the same
+       way bend() does. Gated on the DOA2U call shape
+       (skipEmptySlots) so DOA3 keeps the original parser's reject
+       behavior; a scan of every fighting-title CAT on the real
+       ISOs found these two are the only records of this class,
+       so no other costume changes. */
+    if (skipEmptySlots && (boneA === 3 || boneA === 9) && (flags & 8)) return;
     var pair = boneA + "," + boneB;
     if ((pair in records) || allowed.indexOf(flags) < 0 || frame < start + 12 || frame + 160 > targets || targets + 4 > end)
       err("Unsupported CAT joint record");
@@ -3493,22 +3646,49 @@ function rigidDraws(companion) {
   var hdr = munpack(companion, 0, "3I"), version = hdr[0], base = hdr[1], end = hdr[2];
   if (version !== 1 || !(20 <= base && base < end && end <= companion.length)) err("Invalid DOA3 CAT main section");
   if (base + 4 > end) err("Missing CAT descriptor table");
-  var cursor = base + 4, sections = {}, terminated = false, d = DV(companion);
-  while (cursor + 4 <= end) {
-    var kind = u32(d, cursor);
-    if (kind === 0) { terminated = true; break; }
-    if (cursor + 8 > end || (kind in sections)) err("Invalid CAT descriptor");
-    sections[kind] = base + u32(d, cursor + 4);
-    cursor += 8;
+  var d = DV(companion);
+  /* The descriptor table is a run of (kind, offset) pairs closed by a
+     zero kind. Three retail CATs — kas10, kor07 and chi00, all
+     menu-external models — were written by a variant writer whose
+     FIRST entry carries one extra word after its offset; read as
+     pairs their tables desynchronise (the extra word becomes a bogus
+     kind 16/17/18 pointing back into the table) and the draw section
+     is rejected. Their draw scripts sit at the recorded section-1
+     offsets in the usual format, so parse the standard way first and
+     only when that yields no valid table retry with the wide first
+     entry; a CAT the standard parse accepts never sees the retry,
+     and a CAT neither parse validates fails with the standard
+     parse's own error. */
+  function walkDescriptors(wideFirst) {
+    var sections = {}, cursor = base + 4, first = true;
+    while (cursor + 4 <= end) {
+      var kind = u32(d, cursor);
+      if (kind === 0) return { sections: sections, cursor: cursor, error: null };
+      var width = first && wideFirst ? 12 : 8;
+      if (cursor + width > end || (kind in sections)) return { sections: null, cursor: cursor, error: "invalid" };
+      sections[kind] = base + u32(d, cursor + 4);
+      cursor += width; first = false;
+    }
+    return { sections: null, cursor: cursor, error: "unterminated" };
   }
-  if (!terminated) err("Unterminated CAT descriptor table");
+  function validSections(table) {
+    if (!table || !table.sections || table.sections[1] === undefined) return false;
+    return Object.keys(table.sections).every(function (k) {
+      var pos = table.sections[k];
+      if (Number(k) === 3 && pos === base) return true;
+      return table.cursor + 4 <= pos && pos < end;
+    });
+  }
+  var table = walkDescriptors(false);
+  if (!validSections(table)) {
+    var variantTable = walkDescriptors(true);
+    if (validSections(variantTable)) table = variantTable;
+    else if (table.error === "invalid") err("Invalid CAT descriptor");
+    else if (table.error === "unterminated") err("Unterminated CAT descriptor table");
+    else err("Missing or invalid CAT draw section");
+  }
+  var sections = table.sections, cursor = table.cursor;
   var start = sections[1];
-  var bad = Object.keys(sections).some(function (k) {
-    var pos = sections[k];
-    if (Number(k) === 3 && pos === base) return false;
-    return !(cursor + 4 <= pos && pos < end);
-  });
-  if (start === undefined || bad) err("Missing or invalid CAT draw section");
   var later = Object.keys(sections).map(function (k) { return sections[k]; }).filter(function (pos) { return pos > start; });
   var stop = later.length ? Math.min.apply(null, later) : end;
   var script = companion.subarray(start, stop);
@@ -4144,8 +4324,8 @@ function primaryBodyDraws(model, cat, rig, joints) {
 function usesSplitWrists(joints) { return ("4,28" in joints) || ("10,29" in joints); }
 
 /* ================= fighting titles: viewer_session.py FightingPose ================= */
-var DOA2U_OUTFITS = {"ayane":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19],"bass":[0,1,2,3,4,5,6,7],"bayman":[0,1,2,3,5,6],"ein":[0,1,2,3,4,5,6],"genfu":[0,1,2,3,4,5,6,7],"hika":[0,1,2,3,4,5,6,7,8,10,11,12,13],"hitomi":[0,1,2,3,4,5,6,7,8,9,10,11,14,15],"janlee":[0,1,2,3,4,5,6,7],"kasumi":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79],"leifan":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46],"leon":[0,1,2,3,4,5,6],"ryu":[0,1,2,3,4,5,6,7,8],"tina":[0,1,2,3,4,5,6,7,8,9,10,12,13,14,15,16],"zack":[0,1,2,3,4,5,6,7]};
-var KASUMI_BODY_COSTUMES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16];
+var DOA2U_OUTFITS = {"ayane":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19],"bass":[0,1,2,3,4,5,6,7],"bayman":[0,1,2,3,5,6],"ein":[0,1,2,3,4,5,6],"genfu":[0,1,2,3,4,5,6,7],"hika":[0,1,2,3,4,5,6,7,8,10,11,12,13],"hitomi":[0,1,2,3,4,5,6,7,8,9,10,11,14,15],"janlee":[0,1,2,3,4,5,6,7],"kasumi":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80],"leifan":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46],"leon":[0,1,2,3,4,5,6],"ryu":[0,1,2,3,4,5,6,7,8],"tina":[0,1,2,3,4,5,6,7,8,9,10,12,13,14,15,16],"zack":[0,1,2,3,4,5,6,7]};
+var KASUMI_BODY_COSTUMES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16];
 var DOA3_DEFAULT_OUTFITS = { hitomi: 5 };
 function fighterInfo(fighter, ultimate) {
   var base = {
@@ -4185,6 +4365,9 @@ function disc2Hairstyles(fighter, variants, available) {
         label = ["髪を下ろす", "ポニーテール", "低いひとつ結び", "三つ編み"][Math.floor(model / 20)] || "髪を下ろす";
         if (model === 18) label = "三つ編み";
         else if (model === 38) label = "低いひとつ結び";
+        /* Model 80 is the synthetic hks00 body (see fightingWardrobe):
+           its hair is a ponytail, which the /20 banding cannot say. */
+        else if (model === 80) label = "ポニーテール";
       } else if ([5, 6, 10].indexOf(model) >= 0) label = "お団子・髪飾り";
       else if ([3, 44, 45, 46].indexOf(model) >= 0) label = "お団子";
       else if ([23, 25, 26, 30].indexOf(model) >= 0 || model < 20) label = "左右の編み込み";
@@ -4237,13 +4420,16 @@ var DOA2U_CHEST_MODELS = [].concat(
    against the original's doa3_chest.py Disc3Chest on the real ISO —
    of all 88 DOA3 models exactly 46 construct successfully, matching
    the original's list, and these three were the only ones missing
-   here (43 -> 46). */
+   here (43 -> 46). kas10 / kor07 added 2026-12-12 with the costumes
+   themselves: both are menu-external models the original's list
+   never covered, and Disc3Chest constructs on their own authored
+   records on the real ISO, so the count goes 46 -> 48 of 90. */
 var DOA3_CHEST_MODELS = [].concat(
   stemRangeList("aya", intRange(0, 4)),
   stemRangeList("gok", intRange(0, 4)),
   stemRangeList("hik", intRange(0, 3)),
-  stemRangeList("kas", intRange(0, 8).concat(intRange(11, 16))),
-  ["kor02", "kor04", "kor05", "kor09", "kor10", "kor11"],
+  stemRangeList("kas", intRange(0, 8).concat([10], intRange(11, 16))),
+  ["kor02", "kor04", "kor05", "kor07", "kor09", "kor10", "kor11"],
   stemRangeList("lei", intRange(0, 6)),
   stemRangeList("tin", intRange(0, 3)));
 
@@ -4326,6 +4512,104 @@ Disc2Chest.prototype.bake = function (model, weight) {
   Object.keys(this.shapes).forEach(function (key) {
     var vertex = Number(key), p = Disc2Chest.position(self.shapes[vertex], weight), o = self.start + 32 * vertex;
     for (var k = 0; k < 3; k++) od.setFloat32(o + 4 * k, p[k], true);
+  });
+  return out;
+};
+
+/* hks00 chest (added 2026-12-12, user's instruction): DOA2U
+   かすみ衣装80 (hks00) carries no chest record of its own — its
+   APV directory has 4 entries, so Disc2Chest cannot construct —
+   and its chest shapes are transferred from the DOAX body vks00,
+   the same body (hks00's CAT joint section and companion draws are
+   vks00's, and its vertices are 96.4% position-identical). The
+   transfer is measured, not authored: vks00's own body chest
+   bindings (chestBindings with body=true: objs 1 / 6 / 24, 500
+   vertices) are mapped onto hks00 vertices by exact (position,
+   normal, uv) equality within the same object — 495 of 500 map
+   (obj 1: 427/432, obj 6: 34/34, obj 24: 34/34; position alone
+   leaves 10 duplicated positions per shoulder object ambiguous
+   and picks the wrong twin for 5 vertices on each side, so the
+   full triple keys the map). The 5 unmapped obj-1 vertices (vks
+   409 / 412 / 415 / 420 / 424, top centre of the chest) are among
+   the 56 obj-1 vertices hks00 does not carry; no shape is invented
+   for them. DOA2U kas00's own chest shapes do NOT transfer: its
+   625 shape vertices sit on the clothed torso object 11 and share
+   zero exact positions with any hks00 vertex (nearest median
+   1.9 cm, max 6.4 cm) — a clothed surface is not this skin. The
+   table below is the measured mapping: per object, base64 of a
+   Uint16 list of hks00 vertex indices and base64 of the Float32
+   authored forms (neutral / positive / negative, 9 floats per
+   vertex) in vks00's own values. The spring is DOA2U's own: the
+   XBE coefficients Disc2Chest reads (0x64c894) and
+   disc2ChestWeights, over the session's own torso frames.
+   Construction re-verifies every mapped vertex's authored
+   position against its neutral form and fails (the costume keeps
+   chest = null) on any mismatch, so the table can never deform a
+   different model. Gated on the hks00 stem in
+   attachFightingSecondary; no other costume's chest changes. */
+var HKS00_CHEST_TABLE = {
+  1: ["AQACAAQABQAGAAcACAAJAAoACwAMAA0ADgAPABAAEQASABMAFAAVABYAFwAYABkAGgAbABwAHQAeAB8AIAAhACIAIwAkACUAJgAqAC8AMAAxADIAMwA0ADYAOAA5ADsAPAA9AD4APwBAAEEAQgBDAEQARQBGAEcASABJAEoASwBMAE0ATgBQAFIAUwBYAFkAWgBcAF0AXgBfAGAAYQBiAGMAZABlAGYAZwBoAGkAagBrAGwAbQBvAHAAcQByAHMAdAB1AHcAeAB5AHoAewB8AH0AfgB/AIAAgQCCAIMAhACFAIYAhwCIAIkAigCLAIwAjQCOAI8AkACRAJIAkwCUAJUAlgCXAJgAmQCaAJsAnACdAJ4AnwCgAKEAogCjAKQApQCmAKcAqACpAKoAqwCsAK0ArgCvALAAsQCyALMAtAC2ALgAugC+AMEAwgDDAMQAxQDGAMcAyADJAMoAywDMAM0AzgDPANAA0QDSANMA1ADVANYA1wDYANkA2gDbANwA3QDeAN8A4ADhAOIA4wDkAOUA5gDnAOgA6QDqAOsA7ADtAO4A7wDwAPEA8gDzAPQA9QD2APcA+AD5APoA+wD8AP0A/gD/AAABAQECAQMBBAEFAQYBBwEIAQkBCgELAQwBDQEOAQ8BEAERARIBEwEUARUBFgEXARgBGQEaARsBHAEdAR4BHwEgASEBIgEjASQBJQEmAScBKAEpASoBKwEsAS0BLgEvATABMQEyATMBNAE1ATYBNwE4ATkBOgE7ATwBPQE+AT8BQAFBAUIBQwFEAUUBRgFHAUgBSQFKAUsBTAFNAU4BTwFQAVEBUgFTAVQBVQFWAVcBWAFZAVoBWwFcAV0BXgFfAWABYQFiAWMBZAFlAWYBZwFoAWkBagFrAWwBbQFuAW8BcAFxAXIBcwF0AZEBdQF2AXcBeAGQAXkBegGSAXsBfAF9AX4BfwGAAYEBggGDAYQBhQGGAYcBiAGJAYoBiwGMAY0BjgGPAZMBlAGVAZYBlwGYAZkBmgGbAZwBnQGeAZ8BoAGhAaIBowGkAaUBpgGnAagBqQGqAasBrAGtAa4BrwGwAbEBsgGzAbQBtQG2AbcBuAG5AboBuwG8Ab0BvgG/AcABwQHCAcMBxAHFAcYBxwE=",
+    "D71OPHTzYz1D1NQ9D71OPKhbPz3JxtQ9D71OPGSrnT2PtuY9OrrSO/QTZz3KvdM9OrrSO/j/QT2c49M9OrrSOzz1nj1yT+U9YEK+PEwbUz1XzdM9X0K+PJDnMT2wrtI9X0K+POw5lT17jOc9lwikPRhjKT03JZw9lwikPVzlFT2J75k9lwikPdhdaD3RGbU9Hwi8PTzDNT09Qnw9Hwi8Peg7JD0aDX09Hwi8PfjWZT0ck5U9Y+S6PTx/Rj3HoYM9ZOS6PTBfMT0CTIQ9ZOS6PTDmeD1cZpk9SU6jPQzBMT0pKp09SU6jPRSuHD28UZs9SU6jPSgKcT2OPbU9L1fKPSLdgz0SeTA9L1fKPQBPeD276zM9L1fKPVCljj2C+z89iyLIPTLthD3l2D89iyLIPQhTdj0jPkQ9iyLIPYBokj22/FI9khfNPWI1qj293gc9khfNPbg7pz0Y7gk9khfNPciwrT3Jbgo9wqLNPZrkqT1CDRw9wqLNPaz8oz0UICA9wqLNPbjOsD2lLiE9mQikvRhjKT01JZw9mQikvVzlFT2H75k9mQikvdBdaD3PGbU9jCSLvbirJj2tgLM9jCSLvRihED0ul689jCSLvZj9cD0Q4Mw9S06jvQzBMT0nKp09S06jvRSuHD26UZs9S06jvSgKcT2MPbU9ZOS6vTx/Rj3EoYM9ZeS6vTBfMT3/S4Q9ZeS6vTDmeD1ZZpk9jCLIvTLthD3h2D89jCLIvQhTdj0ePkQ9jCLIvYBokj2x/FI9L1fKvSLdgz0PeTA9L1fKvQBPeD236zM9L1fKvVCljj1++z89Hwi8vTzDNT06Qnw9Hwi8vew7JD0YDX09Hwi8vfjWZT0bk5U9wqLNvZrkqT0/DRw9wqLNvaz8oz0RICA9wqLNvbjOsD2iLiE9khfNvWI1qj253gc9kRfNvbg7pz0T7gk9kRfNvcSwrT3Ebgo9Z4TXPdqd4T3nqQ49ZoTXPSin3T3k0RI9ZoTXPSDp5T0AUg09X5fhPTqj3T3oFjo9YJfhPVBW0z1Z+kQ9YJfhPejm6D0UOjc9/wrZPUKoqz0Uq0Y9/wrZPRCPnz0/MU89/wrZPezKuT11rlA9H+rePQqarD0vG109H+rePdQ9nT3kDGg9H+rePUiHvj1Se2k9D+a3PfR8Uz3DJoo9D+a3PVg+Oz1+/Yo9D+a3PYxjhD17mp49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"],
+  6: ["DgAPABEAEgCpANIA0wDUANUA3ADdAN4A3wDiAOMA5AD2APcA+AD5AAEBCAEJAQoBCwEMAQ4BEAEWARcBGAEbARwBHQE=",
+    "yH/wPTBzAb07Dnw9yn/wPVBbEb1+poE9yn/wPQBg57ydjHA9zVLjPdCNorxAqoE9zVLjPTC7xLyAhYU9zVLjPXBHirx6p3M90sXyPUi/Pb2Zj2Q908XyPdCER71ZQmk908XyPaAuNL2r2l89B9DnPfCuX70dCE49B9DnPZAeY72yv089B9DnPeApXL0K2Ew9P4PlPQAZR7sBfVs9QIPlPQA7lbsBQF49QIPlPQA/Gbtt21M9Z4TXPfxrhr2QTl09bYTXPaxiir2NdmE9bYTXPbQggr2p9ls9wqLNPTwlvr3rsWo9wqLNPSgNxL26xG49wqLNPRw7t71L0289khfNPXTUvb1mg1Y9kRfNPRzOwL28klg9kRfNPRBZur1tE1k9B9DnPfCuX70dCE49B9DnPZAeY72yv089B9DnPeApXL0K2Ew922zsPdBnSb0OgYM9vWzsPYAAXb2MR4g9vWzsPSDqNb3dfX490sXyPUi/Pb2Zj2Q908XyPdCER71ZQmk908XyPaAuNL2r2l89yH/wPTBzAb07Dnw9yn/wPVBbEb1+poE9yn/wPQBg57ydjHA9X5fhPZxmir3IXYQ9U5fhPYSzlL2Bz4k9U5fhPdhFfr1e74I9Kx7lPciBJr3Me5w9LR7lPUDlR70gSqQ9LR7lPbjiBr1r25I9G+naPUCf+LwU45w9HenaPVDtHL2NTaQ9HenaPdAYwbw1wZA906HTPVi2Gb0r9rc906HTPdCKP73Qjb8906HTPYCg17yW9Kk9NDkxPcCT/rvWh6I9NzkxPaBofLyiZak9NzkxPYAkObsKOJA9L7xLPSBDqLxzYs89MbxLPQBK/bx6eNc9MbxLPcAt4buwX7c9z9GKPUCcprwlrsM90NGKPbB79rzQics90NGKPSBhDLyU3a09pz2FPYCRULxIaKs9qD2FPWBOrLxErrI9qD2FPYBJubtORJg9K/TBPSBk67zeU7k9J/TBPYCIG71K6MA9J/TBPSBOk7yqQKg9jF2nPfBnhbwQI6Q9jV2nPcCExryUQ6s9jV2nPSAEJbyXfJM9nSOiPUAU97v0NIo9nyOiPUB9TbwRyI49nyOiPUDzn7u1CX09PHK+PWBnTryBDYM9PnK+PeDJibyA7oY9PnK+PaBlJLwUA3Q9zVLjPdCNorxAqoE9zVLjPTC7xLyAhYU9zVLjPXBHirx6p3M9P4PlPQAZR7sBfVs9QIPlPQA7lbsBQF49QIPlPQA/Gbtt21M9GNjcPID4hbtv5pY9GtjcPACdLLwcx5w9GtjcPADng7pE84Y9O9hzPcDFyLsDu5Y9P9hzPcCbTrwHp5w9P9hzPYDnOLs+OIc9f83BPSCYtrx8B589gM3BPRC39rwsNaY9gM3BPQCuhLxCyJA9986oPVABwLyNQLw9+M6oPXBVBr3U68M9+M6oPUAeT7zU7Kg9fz88PcB+XLw57rQ9gD88PUAQt7ywgLw9gD88PYCemLvk3589cDPdPKDVU7wQcKo9dTPdPLB8rbzurrE9dTPdPECwxLtpkZc9D3DoPfiuVb0aw5w982/oPUDEd70IL6U982/oPcA3M71tMZY9I4bdPRAIOr1VFbo9E4bdPRh5YL0eEsI9E4bdPbimCb0inq49"],
+  24: ["AAABAAIAAwAFAAYABwAQACEAIwAkACUAKgAwADEAMgA6ADwAPQBBAEMARABFAEYARwBJAEoASwBMAHMAwwDLAM4AzwA=",
+    "yn/wvTBzAb04Dnw9yn/wvVBbEb1+poE9yn/wvQBg57ydjHA908XyvUi/Pb2Vj2Q908XyvdCER71ZQmk908XyvaAuNL2r2l89vWzsvdBnSb0OgYM9vWzsvYAAXb2MR4g9vWzsvSDqNb3dfX49bYTXvfxrhr2QTl09bYTXvaxiir2NdmE9bYTXvbQggr2p9ls9wqLNvTwlvr3osWo9wqLNvSgNxL26xG49wqLNvRw7t71L0289khfNvXTUvb1ig1Y9kRfNvRzOwL28klg9kRfNvRBZur1tE1k9B9DnvfCuX70aCE49B9DnvZAeY72yv089B9DnveApXL0K2Ew9U5fhvZxmir3IXYQ9U5fhvYSzlL2Bz4k9U5fhvdhFfr1e74I9G9jcvID4hbtu5pY9GtjcvACdLLwcx5w9GtjcvADng7pE84Y90NGKvUCcprwlrsM90NGKvbB79rzQics90NGKvSBhDLyU3a09qD2FvYCRULxIaKs9qD2FvWBOrLxErrI9qD2FvYBJubtORJg9jV2nvfBnhbwOI6Q9jV2nvcCExryUQ6s9jV2nvSAEJbyXfJM9nyOivUAU97vyNIo9nyOivUB9TbwRyI49nyOivUDzn7u1CX09HenavUCf+LwT45w9HenavVDtHL2NTaQ9HenavdAYwbw1wZA906HTvVi2Gb0r9rc906HTvdCKP73Qjb8906HTvYCg17yW9Kk9KPTBvSBk67zeU7k9J/TBvYCIG71K6MA9J/TBvSBOk7yqQKg9PXK+vWBnTrx/DYM9PnK+veDJibyA7oY9PnK+vaBlJLwUA3Q9P9hzvcDFyLsCu5Y9P9hzvcCbTrwHp5w9P9hzvYDnOLs+OIc9gD88vcB+XLw57rQ9gD88vUAQt7ywgLw9gD88vYCemLvk3589NzkxvcCT/rvUh6I9NzkxvaBofLyiZak9NzkxvYAkObsKOJA9f83BvSCYtrx7B589gM3BvRC39rwsNaY9gM3BvQCuhLxCyJA9+M6ovVABwLyNQLw9+M6ovXBVBr3U68M9+M6ovUAeT7zU7Kg9zVLjvdCNorw+qoE9zVLjvTC7xLyAhYU9zVLjvXBHirx6p3M9MLxLvSBDqLxzYs89MbxLvQBK/bx6eNc9MbxLvcAt4buwX7c9QIPlvQAZR7v9fFs9QIPlvQA7lbsBQF49QIPlvQA/Gbtt21M9dTPdvKDVU7wPcKo9dTPdvLB8rbzurrE9dTPdvECwxLtpkZc9LR7lvciBJr3Ke5w9LR7lvUDlR70gSqQ9LR7lvbjiBr1r25I982/ovfiuVb0aw5w982/ovUDEd70IL6U982/ovcA3M71tMZY9E4bdvRAIOr1VFbo9E4bdvRh5YL0eEsI9E4bdvbimCb0inq49QIPlvQAZR7v9fFs9QIPlvQA7lbsBQF49QIPlvQA/Gbtt21M9zVLjvdCNorw+qoE9zVLjvTC7xLyAhYU9zVLjvXBHirx6p3M908XyvUi/Pb2Vj2Q908XyvdCER71ZQmk908XyvaAuNL2r2l89B9DnvfCuX70aCE49B9DnvZAeY72yv089B9DnveApXL0K2Ew9yn/wvTBzAb04Dnw9yn/wvVBbEb1+poE9yn/wvQBg57ydjHA9"]
+};
+function b64Bytes(text) {
+  var bin = atob(text), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function Hks00Chest(model, rig, offsets, chained) {
+  this.coefficients = munpack(rig.data, rig.pos(0x64c894), "4f");
+  this.offsets = offsets;
+  this.chained = !!chained;
+  this.obj = 1;
+  this.entries = [];
+  this.shapes = {};
+  var self = this;
+  Object.keys(HKS00_CHEST_TABLE).forEach(function (oidKey) {
+    var oid = Number(oidKey), pair = HKS00_CHEST_TABLE[oidKey];
+    var idxDv = DV(b64Bytes(pair[0])), formDv = DV(b64Bytes(pair[1]));
+    var count = Math.floor(idxDv.byteLength / 2);
+    if (idxDv.byteLength !== 2 * count || formDv.byteLength !== 36 * count)
+      err("Invalid hks00 chest table");
+    var mesh = readMesh(model, oid, true);
+    var offsetsByVertex = {};
+    mesh.streams.forEach(function (st) {
+      for (var i = 0; i < st[3]; i++) offsetsByVertex[st[0] + i] = st[1] + i * st[2];
+    });
+    for (var n = 0; n < count; n++) {
+      var vertex = idxDv.getUint16(2 * n, true);
+      var forms = [0, 1, 2].map(function (fi) {
+        return [0, 1, 2].map(function (k) { return formDv.getFloat32(36 * n + 12 * fi + 4 * k, true); });
+      });
+      var authored = mesh.positions[vertex];
+      if (!authored || authored.some(function (v, k) { return v !== forms[0][k]; }))
+        err("hks00 chest table does not match the model");
+      var offset = offsetsByVertex[vertex];
+      if (offset === undefined) err("hks00 chest vertex outside its streams");
+      self.entries.push({ offset: offset, forms: forms });
+      if (oid === 1) self.shapes[vertex] = forms;
+    }
+  });
+  this.clip = null; this.history = null;
+}
+Hks00Chest.prototype.weight = function (clip, tick) {
+  if (!(0 <= tick && tick < clip.count)) err("Frame outside motion");
+  if (this.clip !== clip) {
+    this.clip = clip;
+    var torsos = [], offsets = this.offsets, chained = this.chained;
+    for (var i = 0; i < clip.count; i++) torsos.push(fightTorso(clip.sample(i), offsets, chained)[1]);
+    this.history = disc2ChestWeights(this.coefficients, torsos);
+  }
+  return this.history[tick];
+};
+Hks00Chest.prototype.bake = function (model, weight) {
+  var out = new Uint8Array(model), od = DV(out);
+  this.entries.forEach(function (entry) {
+    var p = Disc2Chest.position(entry.forms, weight);
+    for (var k = 0; k < 3; k++) od.setFloat32(entry.offset + 4 * k, p[k], true);
   });
   return out;
 };
@@ -4635,6 +4919,8 @@ function attachFightingSecondary(session, rig, select, fighter) {
   try {
     if (session.ultimate && DOA2U_CHEST_MODELS.indexOf(session.stem) >= 0)
       session.chest = new Disc2Chest(session.model, session.cat, rig, session.prepared[0]);
+    else if (session.ultimate && session.stem === "hks00")
+      session.chest = new Hks00Chest(session.model, rig, session.prepared[0], session.prepared[2]);
   } catch (e) { session.chest = null; }
   if (!session.ultimate && DOA3_CHEST_MODELS.indexOf(session.stem) >= 0) {
     try {
@@ -5044,7 +5330,12 @@ function buildFightingSession(disc, paths, exe, opts) {
         }
         var modelEntry = entries[xpr], companionEntry = entries[cat];
         var name = modelEntry.name.toLowerCase();
-        if (modelEntry.size >= 40 && companionEntry.size >= 20 && name.indexOf(prefix) === 0 &&
+        /* The stem-prefix check keeps table entries honest; the one
+           synthetic variant (fightingWardrobe's hks00, Kasumi's body
+           model) is named outside her "kas" prefix by the game
+           itself, so it is admitted by its exact member name. */
+        var stemOk = name.indexOf(prefix) === 0 || (variant.stem === "hks00" && name === "hks00.xpr");
+        if (modelEntry.size >= 40 && companionEntry.size >= 20 && stemOk &&
             name.slice(-4) === ".xpr" && companionEntry.name.toLowerCase() === name.slice(0, -4) + ".cat")
           choices[idx] = { archive: path, xpr: xpr, cat: cat, stem: name.slice(0, -4) };
       });
@@ -5066,7 +5357,7 @@ function buildFightingSession(disc, paths, exe, opts) {
         session.cat = restoreMember(pair[1], true);
         session.joints = jointRecords(session.cat, true, null);
         session.splitWrists = usesSplitWrists(session.joints);
-        session.prepared = fightPrepare(rig, select);
+        session.prepared = fightPrepare(rig, select, catSkeletonOffsets(session.cat));
         session.charRecord = { stem: chosen.stem, title: outfitLabel(outfit), outfit_id: outfit, outfits: outfits,
           hairGroups: disc2Hairstyles(opts.fighter, actor.variants, choices) };
         attachFightingSecondary(session, rig, select, opts.fighter);
@@ -5161,7 +5452,7 @@ FightingSession.fromCacheData = function (data) {
   if (session.ultimate) {
     session.joints = jointRecords(session.cat, true, null);
     session.splitWrists = usesSplitWrists(session.joints);
-    session.prepared = fightPrepare(rig, data.select);
+    session.prepared = fightPrepare(rig, data.select, catSkeletonOffsets(session.cat));
   } else {
     var table = rig.word(rig.pos(0x2dc578 + data.select * 4));
     session.offsets = [];
@@ -5577,12 +5868,27 @@ Object.defineProperty(FhStrand.prototype, "drawObjects", { get: function () {
   if (this.rigidObjects.length) return this.rigidObjects;
   return this.separateDraw ? Object.keys(this.copies).map(Number) : [];
 } });
-function readHeadStrands(model, cat, ultimate, bodyObjects) {
+function readHeadStrands(model, cat, ultimate, bodyObjects, extraContactBones) {
   bodyObjects = bodyObjects || [];
   var se = munpack(cat, 8, "2I"), start = se[0], end = se[1];
   if (!(0 < start && start < end && end <= cat.length)) err("Invalid secondary section");
   var data = cat.subarray(start, end);
   var bones = ultimate ? range(17).concat(Object.keys(CONTACT_FRAMES).map(Number)) : range(17).concat([19, 20]);
+  /* hks00 only (passed by KasumiHair's caller for that stem): its
+     head strands #10-12 carry a kind-1 contact box on bone 23, the
+     spine — a frame the fighting whitelist never admitted, which
+     is why its ponytail could only render rigid. The box is real
+     authored data in spine space (on #10/#11: x [-0.275, 0.275],
+     y [-0.118, 0.175], z [-0.09, 0.132] — a distinct, lower volume
+     than the same strands' bone-0 chest box, whose y reaches
+     0.254 in chest space), and the fighting pose bank places
+     bone 23 on exactly the frame the volume was authored against
+     (fightDerivedBones / fightTorso's chained branch: pelvis at
+     the rig's spine offset, which is zero on this rig, so the
+     spine frame is the pelvis frame the chain starts from).
+     Admitting 23 only for hks00 leaves every other costume's
+     strand parse — and therefore its hair behaviour — untouched. */
+  if (extraContactBones) bones = bones.concat(extraContactBones);
   var shapesSupported = ultimate ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6];
   var out = [];
   for (var offset = 0; offset + 7 < data.length; offset += 8) {
@@ -5877,9 +6183,9 @@ StrandSurfaces.prototype.normals = function (positions) {
   return out;
 };
 /* KasumiHair (fighting_hair.py): one independent history per actor. */
-function KasumiHair(model, cat, ultimate, bodyObjects) {
+function KasumiHair(model, cat, ultimate, bodyObjects, extraContactBones) {
   this.ultimate = ultimate;
-  this.strands = readHeadStrands(model, cat, ultimate, bodyObjects || []);
+  this.strands = readHeadStrands(model, cat, ultimate, bodyObjects || [], extraContactBones);
   if (!this.strands.length) err("Missing head chain");
   var self = this;
   this.wristStrand = this.strands.some(function (s) { return s.parent === 4 || s.parent === 10; });
@@ -7282,7 +7588,7 @@ function munpackI(data, offset, n) {
 var BODY_STRANDS = { false: {"aya03":[15,31],"aya04":[15,31],"bas00":[5],"bas04":[3],"gen00":[18,19],"gen01":[29,30,4,3,6,5,12],"gen02":[18,19],"hik03":[20,38,7,2,25],"kas00":[18,19,33,34,9,10],"kas01":[18,19,33,34,9,10],"kas02":[18,19,35,36,9,10],"kas03":[20,21,37,38,11,12,10],"kas04":[18,19,33,34,9,10],"kas05":[20,21,35,36,11,12,10],"kor09":[19],"kte00":[4],"kte02":[0],"lei00":[12,13,32,33,17,37],"lei01":[12,13,32,33,17,37],"lei02":[12,13,32,33,17,37],"lei03":[12,13,32,33,17,37],"lei04":[11,12,30,31],"lei06":[11,12,29,30],"nin00":[21],"nin02":[21],"ryu00":[14,26],"ryu01":[21],"ryu02":[22],"sam01":[35,36],"sui00":[4,5,6,7,23,24,25,26,3],"sui01":[1,0,2,5,3,6,10],"sui02":[1,0,2,5,3,6,10],"sui03":[3],"sui04":[3],"tin03":[17,33],"zac02":[1],"zac03":[10,25]}, true: {"aya02":[1],"aya06":[24,25,9,10,2],"aya16":[8,22],"aya19":[0,10,25,14,29],"bas00":[3],"bas01":[4],"bas02":[14,30],"bas03":[8,9,10,11,47,48,49,50,0,1,2,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76],"bay03":[11,12,30,31,16,17,35,36],"ein02":[24,9,6],"ein03":[5],"gen00":[17,18],"gen01":[32,33],"gen02":[68,67,69,70],"gen04":[31,32],"gen07":[36,37,38,39,0,1,2,3],"hel02":[71,72,75,76,69,70,73,74],"hel05":[9,24],"hel06":[69,70],"hel07":[9,24],"hel10":[1,2],"hel12":[2],"jan04":[32],"jan06":[11,12,30,31,16,17,35,36],"jan07":[33],"kas00":[25,26,37,38,17,18],"kas01":[25,26,38,39,15,16],"kas02":[16,17,32,33],"kas03":[32,33,37,38],"kas04":[32,33],"kas05":[35,36],"kas07":[13,14],"kas18":[3,5,36],"kas20":[26,27,38,39,18,19],"kas21":[26,27,39,40,16,17],"kas22":[19,20,35,36],"kas23":[33,34,38,39],"kas24":[33,34],"kas25":[36,37],"kas27":[14,15],"kas38":[3,5,36],"kas40":[26,27,38,39,18,19],"kas41":[26,27,39,40,16,17],"kas42":[19,20,35,36],"kas43":[33,34,38,39],"kas44":[33,34],"kas45":[36,37],"kas47":[14,15],"kas60":[26,27,38,39,18,19],"kas61":[26,27,39,40,16,17],"kas62":[19,20,35,36],"kas63":[33,34,38,39],"kas64":[33,34],"kas65":[36,37],"kas67":[14,15],"kor07":[15,29],"kor09":[14,15,29,30,2,3,4,5],"kor10":[3,4,5,6],"kor11":[2,3,4,5],"lei00":[24,25,8,9,13,29],"lei01":[24,25,8,9,13,29],"lei03":[23,24,8,9],"lei05":[28,29],"lei06":[0,1],"lei07":[8,9,15,16,25,26,32,33],"lei10":[28,29],"lei13":[8,9,23,24],"lei17":[24,25,8,9,13,29],"lei18":[24,25,8,9,13,29],"lei19":[24,25,8,9,13,29],"lei20":[24,25,8,9,13,29],"lei21":[24,25,8,9,13,29],"lei23":[23,24,8,9],"lei25":[28,29],"lei26":[0,1],"lei27":[8,9,15,16,25,26,32,33],"lei30":[28,29],"lei33":[8,9,23,24],"lei37":[24,25,8,9,13,29],"lei38":[24,25,8,9,13,29],"lei39":[24,25,8,9,13,29],"lei43":[23,24,8,9],"lei45":[28,29],"lei46":[0,1],"lei50":[28,29],"lei65":[28,29],"lei66":[0,1],"lei70":[28,29],"tin01":[21,7],"tin06":[0],"tin07":[0,1,2,3,4,5,6,7],"tin08":[24,25],"tin10":[24,25],"tin12":[13,27],"tin13":[32],"tin14":[3,4,6,7,19,33],"zac02":[1],"zac03":[9,10,26,27,14,15,31,32],"zac06":[1]} };
 var BODY_MESH_STRANDS = { false: {"aya00":[[0,1]],"aya01":[[0,1]],"aya02":[[0,1]],"gok00":[[2,3]],"gok01":[[0,0]],"gok02":[[0,0]],"gok03":[[0,0]],"gok04":[[0,0]],"hik00":[[0,2]],"hik01":[[0,1]],"hik02":[[0,1]],"kas00":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas01":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas02":[[2,6],[4,16],[10,33],[7,23],[13,40]],"kas03":[[2,6],[4,18],[10,35],[7,25],[13,42]],"kas04":[[2,6],[4,16],[10,31],[7,23],[13,38]],"kas05":[[2,6],[4,18],[10,33],[7,25],[13,40]],"kas11":[[0,1]],"kas12":[[0,1]],"kas13":[[0,1]],"kas14":[[0,1]],"kas15":[[0,1]],"kas16":[[0,1]],"kor02":[[2,3]],"kor09":[[0,1]],"kor10":[[0,1]],"kte00":[[2,3]],"kte01":[[2,3]],"lei04":[[7,16],[13,35]],"lei06":[[7,16],[13,34]],"nin00":[[2,6]],"nin01":[[2,6],[3,11],[9,27]],"ryu01":[[2,2]],"ryu02":[[2,3]],"sam00":[[0,0]],"sam03":[[3,7],[9,22]],"sui00":[[2,2]],"tin00":[[4,9],[10,23],[2,3]],"tin01":[[2,3]],"tin02":[[2,3]],"tin03":[[0,0]]}, true: {"aya00":[[0,0]],"aya01":[[0,0]],"aya02":[[2,2]],"aya06":[[13,29],[7,14]],"aya09":[[13,24]],"aya10":[[2,1]],"aya12":[[2,1]],"aya16":[[7,12],[13,26],[0,0]],"bay00":[[0,0]],"bay02":[[0,0]],"bay05":[[3,7],[9,22]],"ein04":[[2,5]],"jan06":[[2,2]],"kas00":[[2,4]],"kas01":[[2,4]],"kas07":[[0,11]],"kas13":[[2,4]],"kas15":[[0,10],[8,19],[14,29],[3,15],[9,25]],"kas17":[[0,11],[7,18],[13,28]],"kas18":[[7,19],[13,33]],"kas20":[[2,5]],"kas21":[[2,5]],"kas27":[[0,12]],"kas33":[[2,6]],"kas35":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas37":[[0,12],[7,19],[13,29]],"kas38":[[7,19],[13,33]],"kas40":[[2,5]],"kas41":[[2,5]],"kas47":[[0,12]],"kas53":[[2,6]],"kas55":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas57":[[0,12],[7,19],[13,29]],"kas60":[[2,5]],"kas61":[[2,5]],"kas67":[[0,12]],"kas73":[[2,6]],"kas75":[[0,11],[8,20],[14,30],[3,16],[9,26]],"kas77":[[0,12],[7,19],[13,29]],"kor02":[[2,3]],"kor03":[[0,2]],"kor04":[[0,2]],"kor08":[[3,7],[9,20]],"kor09":[[2,7],[0,6]],"kor10":[[3,11],[9,24],[0,2]],"kor11":[[0,6]],"kor14":[[3,7],[9,20]],"kor15":[[3,7],[9,20]],"lei15":[[3,5],[9,18]],"lei35":[[3,4],[9,17]],"ryu02":[[0,3]],"ryu03":[[0,3]],"ryu06":[[0,0]],"tin00":[[4,8],[10,21],[2,3]],"tin02":[[2,3]],"tin03":[[2,5]],"tin13":[[2,5]],"tin14":[[0,2],[2,5]]} };
 var DOA2U_HAIR_MODELS = {"ayane":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,19],"bass":[1,6,7],"ein":[0,1,2,3,4,5,6],"genfu":[0,1,2,3,4,5,6,7],"hika":[0,1,2,3,4,5,6,7,8,10,11,12,13],"hitomi":[0,1,2,3,4,5,6,7,8,9,10,11,14,15],"janlee":[2],"leifan":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46],"leon":[0,1,5],"ryu":[0,1,4,5],"tina":[0,1,2,3,4,5,6,7,8,9,10,12,13,14,15,16],"zack":[1,2,5,6]};
-var DOA3_HAIR_MODELS = {"ayane":[0,1,2,3,4],"bass":[0],"brad":[0,1,2,3,4],"christie":[0,1,2,3,4],"ein":[0,1,2],"genfu":[0,1,2,3],"hayate":[0,1,2,3],"hika":[0,1,2,3],"hitomi":[2,4,5,9,10,11],"leifan":[0,1,2,3,4,5,6],"ryu":[0,1,2,3],"tina":[0,1,2,3],"zack":[1,2]};
+var DOA3_HAIR_MODELS = {"ayane":[0,1,2,3,4],"bass":[0],"brad":[0,1,2,3,4],"christie":[0,1,2,3,4],"ein":[0,1,2],"genfu":[0,1,2,3],"hayate":[0,1,2,3],"hika":[0,1,2,3],"hitomi":[2,4,5,7,9,10,11],"leifan":[0,1,2,3,4,5,6],"ryu":[0,1,2,3],"tina":[0,1,2,3],"zack":[1,2]};
 Disc2Skirt.stems = ["aya03","aya04","aya06","aya09","bas05","kas04","kas05","kas11","kas12","kas15","kas24","kas25","kas31","kas35","kas44","kas45","kas51","kas52","kas55","kas64","kas65","kas71","kas72","kas75","kor03","kor07","kor14","kor15","lei09","lei15","lei29","lei35","tin06"];
 Disc2Skirt.panels = {"aya19":[[7,15],[13,30]],"kas04":[[0,4]],"kas05":[[0,4]],"kas11":[[0,3]],"kas24":[[0,5]],"kas25":[[0,5]],"kas31":[[0,5]],"kas44":[[0,5]],"kas45":[[0,5]],"kas51":[[0,5]],"kas64":[[0,5]],"kas65":[[0,5]],"kas71":[[0,5]],"kor07":[[0,2]],"lei04":[[7,12],[13,26]],"lei05":[[7,11],[13,24]],"lei06":[[7,13],[13,26]],"lei10":[[7,11],[13,24]],"lei24":[[7,12],[13,26]],"lei25":[[7,11],[13,24]],"lei26":[[7,13],[13,26]],"lei30":[[7,11],[13,24]],"lei45":[[7,11],[13,24]],"lei46":[[7,13],[13,26]],"lei50":[[7,11],[13,24]],"lei65":[[7,11],[13,24]],"lei66":[[7,13],[13,26]],"lei70":[[7,11],[13,24]]};
 Disc2Skirt.openPanels = {"aya11":[[16,2,1]],"kas09":[[23,2,2]],"kas10":[[23,2,3]],"kas29":[[18,2,5]],"kas30":[[18,2,6]],"kas49":[[17,2,5]],"kas50":[[17,2,6]],"kas69":[[16,2,5]],"kas70":[[16,2,6]],"kor06":[[17,2,3]],"aya00":[[0,2,1]],"aya01":[[0,2,1]],"aya04":[[17,0,0]],"aya05":[[16,2,1],[17,2,1]],"aya18":[[0,1,1],[1,1,1]],"bas00":[[0,0,0],[1,1,2],[2,1,2]],"bas01":[[0,1,2],[1,1,2]],"bas02":[[0,1,1],[1,1,1]],"bas03":[[0,1,4],[1,1,4]],"bas04":[[0,1,1],[1,1,1]],"bas06":[[0,1,1],[1,1,1]],"bas07":[[0,1,1],[1,1,1],[5,0,0]],"bay00":[[6,0,0]],"bay02":[[6,0,0]],"ein00":[[12,0,1]],"ein01":[[12,0,4]],"ein04":[[13,2,5],[14,2,5],[15,2,5]],"ein05":[[12,0,4]],"ein06":[[12,0,4]],"gen00":[[3,2,2],[4,2,2]],"gen01":[[3,2,2],[4,2,2]],"gen02":[[1,2,3],[2,2,3]],"gen03":[[1,2,3]],"gen04":[[3,2,2],[4,2,2]],"gen05":[[1,2,2],[2,2,2],[3,2,2]],"gen06":[[1,2,2],[2,2,2],[3,2,2]],"hel00":[[10,2,1],[11,2,1],[12,2,1],[19,0,0],[20,0,0]],"hel01":[[9,2,1],[10,2,1],[17,0,0],[18,0,0]],"hel02":[[16,0,0],[17,0,0]],"hel03":[[9,2,1],[10,2,1],[17,0,0],[18,0,0]],"hel06":[[10,0,0]],"hel08":[[9,2,1],[10,2,1]],"hel12":[[10,2,1],[11,2,1],[12,0,0]],"jan00":[[0,0,0],[1,0,0]],"jan01":[[0,0,0],[1,0,0]],"jan02":[[2,0,0],[3,0,0]],"jan04":[[0,0,0]],"jan07":[[1,0,0]],"kas00":[[40,2,4],[41,2,4]],"kas01":[[31,2,4],[32,2,4]],"kas07":[[32,2,4]],"kas20":[[35,2,5],[36,2,5]],"kas21":[[35,2,5],[36,2,5]],"kas27":[[27,2,5]],"kas40":[[33,2,5],[34,2,5]],"kas41":[[34,2,5],[35,2,5]],"kas47":[[26,2,5]],"kas60":[[24,2,5],[25,2,5]],"kas61":[[33,2,5],[34,2,5]],"kas67":[[25,2,5]],"kor00":[[16,0,0]],"kor02":[[17,2,3],[18,2,3]],"lei00":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei01":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei02":[[2,1,31],[3,1,31],[5,0,0]],"lei04":[[2,1,31],[3,1,31],[4,2,1],[5,2,1]],"lei07":[[0,2,1],[2,2,1],[5,1,37],[6,1,37]],"lei08":[[2,1,31],[3,1,31]],"lei09":[[2,1,29],[3,1,29]],"lei11":[[2,1,31],[3,1,31],[5,0,0]],"lei12":[[2,1,31],[3,1,31]],"lei13":[[2,1,33],[3,1,33]],"lei14":[[2,1,30],[3,1,30],[5,2,1]],"lei15":[[2,1,29],[3,1,29]],"lei16":[[2,1,29],[3,1,29]],"lei17":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei18":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei19":[[2,1,35],[3,1,35],[11,2,1],[13,2,1]],"lei20":[[16,2,1],[18,2,1]],"lei21":[[16,2,1],[18,2,1]],"lei22":[[10,0,0]],"lei23":[[2,1,33],[3,1,33]],"lei24":[[10,2,1],[11,2,1]],"lei25":[[2,1,31],[3,1,31]],"lei26":[[2,1,31],[3,1,31]],"lei27":[[0,2,1],[2,2,1]],"lei30":[[2,1,31],[3,1,31]],"lei31":[[10,0,0]],"lei34":[[10,2,1]],"lei37":[[16,2,1],[18,2,1]],"lei38":[[16,2,1],[18,2,1]],"lei39":[[16,2,1],[18,2,1]],"leo00":[[0,0,0],[2,1,1]],"leo01":[[0,0,0],[1,1,1]],"leo02":[[0,0,0]],"ryu04":[[0,1,4],[1,1,4],[2,0,3]],"ryu05":[[0,1,4],[1,0,3]],"ryu07":[[0,1,1]],"tin00":[[31,7,13],[32,13,26]],"tin01":[[13,0,2]],"tin06":[[13,0,9]],"tin07":[[13,0,10]],"tin09":[[13,0,2]],"tin16":[[13,2,3]],"zac07":[[0,0,0]]};
@@ -7410,7 +7716,7 @@ function fightPoseMatricesWrist(prepared, pose, splitWrists, wristStrand) {
   var offsets = prepared[0], limbs = prepared[1];
   var bones = [];
   for (var i = 0; i < 32; i++) bones.push(identity());
-  var torso = fightTorso(pose, offsets);
+  var torso = fightTorso(pose, offsets, prepared[2]);
   bones[2] = torso[0]; bones[0] = torso[1]; bones[1] = torso[2];
   [16, 20].forEach(function (i) { bones[i] = moveMatrix(bones[0], offsets[i]); });
   [17, 21].forEach(function (i) { bones[i] = moveMatrix(bones[1], offsets[i]); });
@@ -7424,6 +7730,7 @@ function fightPoseMatricesWrist(prepared, pose, splitWrists, wristStrand) {
     bones[forearm] = wristBlend(bones[forearm], aligned, 0.5);
     bones[inner] = splitWrists ? wristBlend(bones[forearm], aligned, 0.5) : bones[forearm].slice();
   });
+  fightDerivedBones(bones, offsets);
   return bones;
 }
 function fhHairWorlds(session, pose, worldCount) {
@@ -7431,7 +7738,7 @@ function fhHairWorlds(session, pose, worldCount) {
   var wc = worldCount != null ? worldCount : (hair ? hair.worldCount : 0);
   if (session.ultimate) {
     if (wc <= 2) {
-      var torso = fightTorso(pose, session.prepared[0]);
+      var torso = fightTorso(pose, session.prepared[0], session.prepared[2]);
       return [torso[1], torso[2]];
     }
     return fightPoseMatricesWrist(session.prepared, pose, session.splitWrists, hair && hair.wristStrand).slice(0, wc);
@@ -7539,7 +7846,8 @@ function initFightingSecondary(session, fighter) {
   var outfit = session.charRecord ? session.charRecord.outfit_id : 0;
   session.hasHair = strands.length > 0 || fighter === "kasumi" || ((models[fighter] || []).indexOf(outfit) >= 0);
   if (session.hasHair) {
-    try { session.hair = new KasumiHair(session.model, session.cat, ultimate, strands); }
+    try { session.hair = new KasumiHair(session.model, session.cat, ultimate, strands,
+      ultimate && session.stem === "hks00" ? [23] : null); }
     catch (e) { session.hair = null; }
   }
   try {
@@ -8818,7 +9126,343 @@ function ngbPosedParts(model, worlds) {
     parts.push({ obj: obj.index, positions: positions, normals: normals,
       uvs: data.uvs, colors: data.colors, submeshes: submeshes });
   });
+  ngbDrapeScarves(model, parts);
   return parts;
+}
+/* ---------- Ryu's scarf tail: a cloth sheet the game drapes ----------
+   Ryu's scarf tail (the woven black cloth strip hanging from the
+   neck cowl down the back to below the waist) is authored as one
+   submesh of the chest object: a flat sheet at z ~ -0.10 in bind
+   space. The body's back is curved (its surface reaches z ~ -0.13
+   at the chest and the buttocks), so the flat sheet cuts through
+   the back — measured on ryu.kmd, 20 of its 42 vertices sit inside
+   the body at bind (up to 0.033 m deep) and 11-12 in typical motion
+   frames, with the buttock surface poking out through the sheet's
+   middle. The game drapes this cloth onto the back at runtime;
+   NGB carries no cloth record anywhere (inventory-measured: no
+   cloth file, no cloth chunk in the KMD, and the .chr slot contents
+   are undecoded), so there is no game solver to port. The viewer
+   therefore applies a static clearance treatment in the spirit of
+   the fighting titles' SkirtContact: the sheet keeps its authored
+   placement except that any of its vertices found inside the posed
+   body is projected out onto the body surface, so the strip lies
+   on the back instead of passing through it. No motion is
+   invented: vertices already outside the body never move, and the
+   projection is a pure function of the frame being baked.
+   Detection is geometric and measured: a submesh qualifies when
+   its bind-world vertices form a tall (y span >= 0.35 m), thin
+   (z thickness <= 0.05 m), narrow (x span <= 0.35 m) sheet lying
+   wholly behind the back plane (max z <= -0.05), its top within
+   0.45 m of the model's top, and at least a fifth of its vertices
+   inside the body at bind. Over the 12 readable target KMDs this
+   flags exactly the scarf submesh of ryu / ryua / ryuc / ryuf /
+   ryug (obj 0) and r_ryu (obj 2, 84 verts) and nothing in ryub /
+   ryud / ryue / rei / murai / ayane / aya_a. */
+/* Closest point on a triangle to p, with barycentric weights —
+   scalar form, no per-triangle allocation: this runs over the
+   candidate set once per scarf vertex per bake. */
+function ngbClosestOnTri(px, py, pz, a, b, c, out) {
+  var abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  var acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+  var apx = px - a[0], apy = py - a[1], apz = pz - a[2];
+  var d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    out[0] = a[0]; out[1] = a[1]; out[2] = a[2]; out[3] = 1; out[4] = 0; out[5] = 0;
+    return;
+  }
+  var bpx = px - b[0], bpy = py - b[1], bpz = pz - b[2];
+  var d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    out[0] = b[0]; out[1] = b[1]; out[2] = b[2]; out[3] = 0; out[4] = 1; out[5] = 0;
+    return;
+  }
+  var vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    var v1 = d1 / (d1 - d3);
+    out[0] = a[0] + abx * v1; out[1] = a[1] + aby * v1; out[2] = a[2] + abz * v1;
+    out[3] = 1 - v1; out[4] = v1; out[5] = 0;
+    return;
+  }
+  var cpx = px - c[0], cpy = py - c[1], cpz = pz - c[2];
+  var d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = 0; out[4] = 0; out[5] = 1;
+    return;
+  }
+  var vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    var w1 = d2 / (d2 - d6);
+    out[0] = a[0] + acx * w1; out[1] = a[1] + acy * w1; out[2] = a[2] + acz * w1;
+    out[3] = 1 - w1; out[4] = 0; out[5] = w1;
+    return;
+  }
+  var va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+    var w2 = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    out[0] = b[0] + (c[0] - b[0]) * w2; out[1] = b[1] + (c[1] - b[1]) * w2; out[2] = b[2] + (c[2] - b[2]) * w2;
+    out[3] = 0; out[4] = 1 - w2; out[5] = w2;
+    return;
+  }
+  var denom = 1 / (va + vb + vc);
+  var v = vb * denom, w = vc * denom;
+  out[0] = a[0] + abx * v + acx * w; out[1] = a[1] + aby * v + acy * w; out[2] = a[2] + abz * v + acz * w;
+  out[3] = 1 - v - w; out[4] = v; out[5] = w;
+}
+/* Signed distance from p to the nearest of the given triangles
+   (flat arrays: positions, per-vertex normals or null, index
+   triples, per-triangle bboxes), signed by the surface normal at
+   the nearest point (vertex normals interpolated when given, the
+   face normal otherwise). Returns {sd, point, normal} or null.
+   When `dir` is given (the sheet's outward normal at p), triangles
+   whose face normal faces that way (dot > 0.5) form a preferred
+   tier and the nearest of those wins: at the body's back-side
+   corner the geometrically nearest triangle can be a side face,
+   against which an interior vertex reads as outside, while the
+   back surface it actually pierces is a few millimetres farther —
+   measured on r_ryu's bind pose, where exactly that case left one
+   sheet vertex 0.0088 m inside after an untiered pass. */
+function ngbNearestSurface(p, tris, dir) {
+  var best = null, bestSide = null;
+  var hit = [0, 0, 0, 0, 0, 0];
+  for (var i = 0; i < tris.idx.length; i += 3) {
+    var bb = tris.bb[i / 3];
+    if (p[0] < bb[0] - tris.reach || p[0] > bb[3] + tris.reach ||
+        p[1] < bb[1] - tris.reach || p[1] > bb[4] + tris.reach ||
+        p[2] < bb[2] - tris.reach || p[2] > bb[5] + tris.reach) continue;
+    var ia = tris.idx[i], ib = tris.idx[i + 1], ic = tris.idx[i + 2];
+    var a = tris.pos[ia], b = tris.pos[ib], c = tris.pos[ic];
+    if (!a || !b || !c) continue;
+    ngbClosestOnTri(p[0], p[1], p[2], a, b, c, hit);
+    var dx = p[0] - hit[0], dy = p[1] - hit[1], dz = p[2] - hit[2];
+    var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    var fx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+    var fy = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+    var fz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    var facing = true;
+    if (dir) {
+      var fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
+      facing = fl > 1e-12 && (fx * dir[0] + fy * dir[1] + fz * dir[2]) / fl > 0.5;
+    }
+    if (facing ? (best && dist >= best.dist) : (bestSide && dist >= bestSide.dist)) continue;
+    var nx, ny, nz;
+    if (tris.nor) {
+      var na = tris.nor[ia], nb = tris.nor[ib], nc = tris.nor[ic];
+      nx = na[0] * hit[3] + nb[0] * hit[4] + nc[0] * hit[5];
+      ny = na[1] * hit[3] + nb[1] * hit[4] + nc[1] * hit[5];
+      nz = na[2] * hit[3] + nb[2] * hit[4] + nc[2] * hit[5];
+      var nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl < 1e-12) { nx = fx; ny = fy; nz = fz; nl = Math.sqrt(nx * nx + ny * ny + nz * nz); }
+      if (nl < 1e-12) { nx = 0; ny = 0; nz = -1; nl = 1; }
+      nx /= nl; ny /= nl; nz /= nl;
+    } else {
+      var fl2 = Math.sqrt(fx * fx + fy * fy + fz * fz);
+      if (fl2 < 1e-12) { nx = 0; ny = 0; nz = -1; } else { nx = fx / fl2; ny = fy / fl2; nz = fz / fl2; }
+    }
+    var rec = { dist: dist, sd: dx * nx + dy * ny + dz * nz,
+      point: [hit[0], hit[1], hit[2]], normal: [nx, ny, nz] };
+    if (facing) best = rec; else bestSide = rec;
+  }
+  return best || bestSide;
+}
+function ngbTriSet(pos, nor, idx) {
+  var bb = [];
+  for (var i = 0; i < idx.length; i += 3) {
+    var a = pos[idx[i]], b = pos[idx[i + 1]], c = pos[idx[i + 2]];
+    if (!a || !b || !c) { bb.push([0, 0, 0, 0, 0, 0]); continue; }
+    bb.push([Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]), Math.min(a[2], b[2], c[2]),
+      Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1]), Math.max(a[2], b[2], c[2])]);
+  }
+  return { pos: pos, nor: nor, idx: idx, bb: bb, reach: 0 };
+}
+var NGB_SCARF_INSIDE = -0.0005, NGB_SCARF_LIFT = 0.0025;
+/* Detect the scarf sheets of a model (see the block comment above).
+   Cached on the model; the value is a list of
+   {obj, ordinal, verts, tris} or null when the model has none. */
+function ngbScarfSheets(model) {
+  if (model._scarfSheets !== undefined) return model._scarfSheets;
+  model._scarfSheets = null;
+  var bindPos = {}, top = -Infinity;
+  model.objects.forEach(function (obj) {
+    if (obj.info.group !== 1 && obj.info.group !== 4 && !obj.eyeball) return;
+    var data = ngbObjectVertices(model, obj);
+    if (!data) return;
+    var off = model.bindWorld[obj.index];
+    bindPos[obj.index] = data.positions.map(function (v) {
+      return [v[0] + off[0], v[1] + off[1], v[2] + off[2]];
+    });
+    bindPos[obj.index].forEach(function (v) { if (v[1] > top) top = v[1]; });
+  });
+  var candidates = [];
+  model.objects.forEach(function (obj) {
+    var pos = bindPos[obj.index];
+    if (!pos) return;
+    obj.order.forEach(function (ord, ordinal) {
+      if (!ngbExportable(model, obj, ordinal)) return;
+      var tris = ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal));
+      if (tris.length < 24) return;
+      var seen = {}, verts = [];
+      tris.forEach(function (ix) { if (!seen[ix]) { seen[ix] = true; verts.push(ix); } });
+      var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      verts.forEach(function (ix) {
+        var v = pos[ix];
+        for (var a = 0; a < 3; a++) { if (v[a] < mn[a]) mn[a] = v[a]; if (v[a] > mx[a]) mx[a] = v[a]; }
+      });
+      if (mx[1] - mn[1] < 0.35 || mx[2] - mn[2] > 0.05 || mx[0] - mn[0] > 0.35) return;
+      if (mx[2] > -0.05 || mx[1] < top - 0.45) return;
+      candidates.push({ obj: obj.index, ordinal: ordinal, verts: verts, tris: tris });
+    });
+  });
+  if (!candidates.length) return null;
+  /* Penetration gate: build the bind body from every submesh that
+     is not itself a candidate, and keep only the candidates whose
+     vertices actually sit inside it. */
+  var candKey = {};
+  candidates.forEach(function (cd) { candKey[cd.obj + ":" + cd.ordinal] = true; });
+  var bodyPos = [], bodyIdx = [];
+  model.objects.forEach(function (obj) {
+    var pos = bindPos[obj.index];
+    if (!pos) return;
+    var base = bodyPos.length;
+    pos.forEach(function (v) { bodyPos.push(v); });
+    obj.order.forEach(function (ord, ordinal) {
+      if (candKey[obj.index + ":" + ordinal]) return;
+      if (!ngbExportable(model, obj, ordinal)) return;
+      ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal)).forEach(function (ix) {
+        bodyIdx.push(base + ix);
+      });
+    });
+  });
+  var body = ngbTriSet(bodyPos, null, bodyIdx);
+  body.reach = 1e9;
+  var sheets = candidates.filter(function (cd) {
+    var pos = bindPos[cd.obj], inside = 0;
+    cd.verts.forEach(function (ix) {
+      var hit = ngbNearestSurface(pos[ix], body);
+      if (hit && hit.sd < NGB_SCARF_INSIDE) inside++;
+    });
+    return inside >= Math.ceil(cd.verts.length / 5);
+  });
+  model._scarfSheets = sheets.length ? sheets : null;
+  return model._scarfSheets;
+}
+/* Project the scarf sheets' interior vertices onto the posed body
+   surface (see the block comment above). Runs at the end of every
+   ngbPosedParts; a no-op for models without a sheet. */
+function ngbDrapeScarves(model, parts) {
+  var sheets = ngbScarfSheets(model);
+  if (!sheets) return;
+  var sheetKey = {};
+  sheets.forEach(function (sh) { sheetKey[sh.obj + ":" + sh.ordinal] = sh; });
+  /* The sheets' posed bbox, padded: the only body triangles that
+     can be a sheet vertex's nearest surface are the ones meeting
+     it, so the candidate set is collected directly in that box
+     instead of building the whole body's triangle set per bake
+     (the boxed pass plus the scalar closest-point search keeps
+     the drape's share of a bake to a few milliseconds in the Node
+     harness). The same single pass accumulates the body centroid,
+     used to orient the sheets' outward normals (the winding alone
+     does not say which side of the sheet faces out). */
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  sheets.forEach(function (sh) {
+    var part = null;
+    parts.forEach(function (p) { if (p.obj === sh.obj) part = p; });
+    if (!part) return;
+    sh.verts.forEach(function (ix) {
+      var v = part.positions[ix];
+      if (!v) return;
+      for (var a = 0; a < 3; a++) { if (v[a] < mn[a]) mn[a] = v[a]; if (v[a] > mx[a]) mx[a] = v[a]; }
+    });
+  });
+  for (var a = 0; a < 3; a++) { mn[a] -= 0.06; mx[a] += 0.06; }
+  var candPos = [], candNor = [], candIdx = [], nVerts = 0;
+  var centroid = [0, 0, 0];
+  parts.forEach(function (part) {
+    part.positions.forEach(function (v) {
+      centroid[0] += v[0]; centroid[1] += v[1]; centroid[2] += v[2]; nVerts++;
+    });
+    part.submeshes.forEach(function (s) {
+      if (sheetKey[part.obj + ":" + s.ordinal]) return;
+      var tris = s.triangles;
+      for (var i = 0; i + 2 < tris.length; i += 3) {
+        var a = part.positions[tris[i]], b = part.positions[tris[i + 1]], c = part.positions[tris[i + 2]];
+        if (!a || !b || !c) continue;
+        if (Math.max(a[0], b[0], c[0]) < mn[0] || Math.min(a[0], b[0], c[0]) > mx[0] ||
+            Math.max(a[1], b[1], c[1]) < mn[1] || Math.min(a[1], b[1], c[1]) > mx[1] ||
+            Math.max(a[2], b[2], c[2]) < mn[2] || Math.min(a[2], b[2], c[2]) > mx[2]) continue;
+        var base = candPos.length;
+        candPos.push(a, b, c);
+        if (part.normals) candNor.push(part.normals[tris[i]], part.normals[tris[i + 1]], part.normals[tris[i + 2]]);
+        candIdx.push(base, base + 1, base + 2);
+      }
+    });
+  });
+  if (!candIdx.length) return;
+  var cand = ngbTriSet(candPos, candNor.length === candPos.length ? candNor : null, candIdx);
+  cand.reach = 1e9;
+  if (nVerts) centroid = nScale(centroid, 1 / nVerts);
+  sheets.forEach(function (sh) {
+    var part = null;
+    parts.forEach(function (p) { if (p.obj === sh.obj) part = p; });
+    if (!part) return;
+    /* A vertex shared with another submesh of the same object is an
+       anchor of that submesh too; it never moves. (In the measured
+       models the sheet is a vertex island, so nothing is shared.) */
+    var shared = {};
+    part.submeshes.forEach(function (s) {
+      if (sheetKey[part.obj + ":" + s.ordinal]) return;
+      s.triangles.forEach(function (ix) { shared[ix] = true; });
+    });
+    /* The sheet's own outward normal per vertex, from its posed
+       triangles, oriented away from the body: the direction the
+       nearest-surface search prefers its facing tier by. */
+    var outN = {};
+    sh.verts.forEach(function (ix) { outN[ix] = [0, 0, 0]; });
+    for (var t = 0; t + 2 < sh.tris.length; t += 3) {
+      var a = part.positions[sh.tris[t]], b = part.positions[sh.tris[t + 1]], c = part.positions[sh.tris[t + 2]];
+      if (!a || !b || !c) continue;
+      var fn = nCross(nSub(b, a), nSub(c, a));
+      [sh.tris[t], sh.tris[t + 1], sh.tris[t + 2]].forEach(function (ix) {
+        outN[ix][0] += fn[0]; outN[ix][1] += fn[1]; outN[ix][2] += fn[2];
+      });
+    }
+    sh.verts.forEach(function (ix) {
+      var v = part.positions[ix];
+      if (!v) { delete outN[ix]; return; }
+      var n = nUnit(outN[ix], [0, 0, -1]);
+      if (nDot(n, nSub(v, centroid)) < 0) n = nScale(n, -1);
+      outN[ix] = n;
+    });
+    var moved = false;
+    sh.verts.forEach(function (ix) {
+      if (shared[ix]) return;
+      var v = part.positions[ix];
+      if (!v) return;
+      var hit = ngbNearestSurface(v, cand, outN[ix]);
+      if (hit && hit.sd < NGB_SCARF_INSIDE) {
+        part.positions[ix] = nAdd(hit.point, nScale(hit.normal, NGB_SCARF_LIFT));
+        moved = true;
+      }
+    });
+    if (moved && part.normals) {
+      /* Re-shade the moved sheet from its own triangles so the
+         lighting follows the drape instead of the flat rest sheet. */
+      var sums = {};
+      sh.tris.forEach(function (ix) { sums[ix] = [0, 0, 0]; });
+      for (var t = 0; t + 2 < sh.tris.length; t += 3) {
+        var a = part.positions[sh.tris[t]], b = part.positions[sh.tris[t + 1]], c = part.positions[sh.tris[t + 2]];
+        if (!a || !b || !c) continue;
+        var n = nCross(nSub(b, a), nSub(c, a));
+        [sh.tris[t], sh.tris[t + 1], sh.tris[t + 2]].forEach(function (ix) {
+          sums[ix][0] += n[0]; sums[ix][1] += n[1]; sums[ix][2] += n[2];
+        });
+      }
+      Object.keys(sums).forEach(function (ix) {
+        if (shared[ix]) return;
+        var s = sums[ix];
+        part.normals[ix] = nUnit(s, part.normals[ix] || [0, 0, -1]);
+      });
+    }
+  });
 }
 function ngbSmoothedNormalsFromParts(model, obj, positions) {
   var sums = positions.map(function () { return [0, 0, 0]; });
