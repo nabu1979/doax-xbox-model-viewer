@@ -5184,6 +5184,1368 @@ FightingSession.prototype.posedParts = function (slot, tick, onlyObj) {
   }
   return parts;
 };
+/* Body-strand de-penetration, applied to the baked parts of every
+   fighting frame (both titles). Some costumes hang pieces from the
+   chest on body strands — DOA2U Helena's hel05 / hel07 gold chest
+   cords (objects 9 and 24) are the measured case: the strand
+   solver's contacts do not keep them out of the torso, and at
+   motion 603 they sit inside the body for most of the motion
+   (measured on the real ISO, ray-parity test: at the reported
+   frame 101, 73 and 69 of each cord's 160 unique vertices inside,
+   up to 0.043 m deep; obj 24 already has 52 inside at frame 0).
+   The same costume in DOA3 (hik01) carries the cords as cloth
+   objects instead — DOA2U's data has no cloth record for them
+   (Disc2Skirt.forActor returns no entry), so there is no original
+   solver to switch to; and the viewer's own DOA3 cloth pass does
+   not keep hik01's cords out either (measured: 67 of 149 vertices
+   of obj 25 inside at frame 0). So the viewer projects cord-like
+   strand objects' vertices out of the posed body after the bake
+   (the gate at the head of fightingStrandDepenetrate admits only
+   long thin vertex chains — garments a strand merely accents are
+   never touched), the
+   same treatment as the NGB sheets: only vertices at least 0.002 m
+   inside move, onto the nearest body surface plus a 0.0025 m lift,
+   up to three passes; every other part and every outside vertex
+   is untouched, so costumes without body strands and clean frames
+   bake byte-identically. Coincident vertices are de-duplicated by
+   position inside the pass (they must move together or the mesh
+   tears) and the normals around a moved vertex are re-accumulated
+   smoothly from the final positions.
+   The body surface is built from the parts' REAL triangles (each
+   mesh's subset index lists — the faces emitMesh writes to the
+   GLB). An earlier version of this pass read the surface off
+   consecutive position triples, but fighting parts are indexed
+   meshes (positions is a vertex list), so that surface was a
+   phantom: its walls sat between the real ones, and whole classes
+   of penetration against the rendered surface were invisible to
+   the inside test — measured on the real ISO at hel07 motion 605
+   frame 116, the phantom surface read the frame clean while the
+   real surface keeps 64 of obj 9's unique vertices inside
+   (sd < -0.002) and 107 of its 312 triangles crossing body
+   triangles (obj 24: 4 inside, 33 crossing). The same phantom
+   surface is why earlier fixes verified clean on motions 603 /
+   605 yet the cords still pierced the body on device in other
+   motions (and, at the triangle level, in 603 / 605 too). A
+   triangle-crossing stage follows the vertex stages: a cord
+   triangle can slice a body surface while all three of its
+   vertices read outside (a chord cutting a bulge, an edge
+   crossing a fold), which no vertex test can see; crossing
+   triangles are pushed out along the crossed surface's normal,
+   sampled at the triangle's centroid and edge midpoints. */
+var FIGHT_STRAND_INSIDE = -0.002;
+/* A crossing push may only land a vertex near a body surface
+   (within this distance of its nearest wall). The bound is what
+   keeps the crossing cycles stable: a push computed from a
+   stretched triangle otherwise lands its vertices in open space,
+   the stretched triangles "cross" yet more surface, and the
+   feedback runs away — measured at hel07's idle frame, where
+   the cycles pushed one cord's vertices step by step until the
+   part spanned 27 m. A vertex pinned to the surface can still
+   travel any total distance ALONG it, which is what unwinding
+   a threaded cord needs (motion 72's flip buries vertices only
+   ~0.07 m deep, yet freeing them takes more than 0.08 m of
+   cumulative travel along the torso — a total-displacement cap
+   measured there stalls with dozens of crossings left). */
+var FIGHT_STRAND_LAND_DIST = 0.08;
+function fightingPosKey(v) {
+  return Math.round(v[0] * 1e5) + "," + Math.round(v[1] * 1e5) + "," + Math.round(v[2] * 1e5);
+}
+/* Oriented (PCA) spans of a point set: the extents along the
+   principal axes, longest first. A cord swung diagonal or curved
+   inflates its world-axis bounding box — measured on hel07, the
+   cords' axis spans reach 0.37 / 0.23 / 0.08 m at frames where
+   their oriented spans are 0.37 / 0.04 / 0.03 m — so the gate
+   below reads the shape in its own frame, not the world's. */
+function fightingOrientedSpans(points) {
+  var n = points.length;
+  var mean = [0, 0, 0];
+  points.forEach(function (p) { mean[0] += p[0]; mean[1] += p[1]; mean[2] += p[2]; });
+  mean = nScale(mean, 1 / n);
+  var cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  points.forEach(function (p) {
+    var d = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
+    for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) cov[i][j] += d[i] * d[j] / n;
+  });
+  /* Jacobi eigenvalue decomposition of the symmetric covariance. */
+  var a = cov.map(function (row) { return row.slice(); });
+  var v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (var sweep = 0; sweep < 12; sweep++) {
+    var off = Math.sqrt(a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2]);
+    if (off < 1e-14) break;
+    [[0, 1], [0, 2], [1, 2]].forEach(function (pq) {
+      var p = pq[0], q = pq[1];
+      if (Math.abs(a[p][q]) < 1e-15) return;
+      var theta = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]);
+      var c = Math.cos(theta), s = Math.sin(theta), k, x, y;
+      for (k = 0; k < 3; k++) { x = a[k][p]; y = a[k][q]; a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
+      for (k = 0; k < 3; k++) { x = a[p][k]; y = a[q][k]; a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
+      for (k = 0; k < 3; k++) { x = v[k][p]; y = v[k][q]; v[k][p] = c * x - s * y; v[k][q] = s * x + c * y; }
+    });
+  }
+  var spans = [0, 1, 2].map(function (k) {
+    var ax = [v[0][k], v[1][k], v[2][k]];
+    var mn = Infinity, mx = -Infinity;
+    points.forEach(function (p) {
+      var d = (p[0] - mean[0]) * ax[0] + (p[1] - mean[1]) * ax[1] + (p[2] - mean[2]) * ax[2];
+      if (d < mn) mn = d; if (d > mx) mx = d;
+    });
+    return mx - mn;
+  });
+  return spans.sort(function (x, y) { return y - x; });
+}
+/* The real triangles of a posed part: its mesh's subset index
+   lists (the same faces emitMesh writes to the GLB), with the
+   posed vertex normals at the same indices. Falls back to
+   consecutive position triples for a part that carries no mesh. */
+function fightingPartFaces(part, cb) {
+  var pos = part.positions, nor = part.normals;
+  var subsets = part.mesh && part.mesh.subsets;
+  if (subsets && subsets.length) {
+    subsets.forEach(function (sub) {
+      var faces = sub[1];
+      for (var k = 0; k + 2 < faces.length; k += 3) {
+        var ia = faces[k], ib = faces[k + 1], ic = faces[k + 2];
+        var a = pos[ia], b = pos[ib], c = pos[ic];
+        if (!a || !b || !c) continue;
+        cb(a, b, c, nor ? nor[ia] : null, nor ? nor[ib] : null, nor ? nor[ic] : null);
+      }
+    });
+    return;
+  }
+  for (var i = 0; i + 2 < pos.length; i += 3) {
+    cb(pos[i], pos[i + 1], pos[i + 2], nor ? nor[i] : null, nor ? nor[i + 1] : null, nor ? nor[i + 2] : null);
+  }
+}
+/* Segment (p, q) pierces triangle (a, b, c) strictly between its
+   endpoints — the edge test the crossing stage is built from. */
+function fightingSegTri(p, q, a, b, c) {
+  var d = nSub(q, p), e1 = nSub(b, a), e2 = nSub(c, a);
+  var pv = nCross(d, e2);
+  var det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+  if (Math.abs(det) < 1e-12) return false;
+  var inv = 1 / det;
+  var tv = nSub(p, a);
+  var u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+  if (u < -1e-9 || u > 1 + 1e-9) return false;
+  var qv = nCross(tv, e1);
+  var v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+  if (v < -1e-9 || u + v > 1 + 1e-9) return false;
+  var t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+  return t > 1e-9 && t < 1 - 1e-9;
+}
+/* Two triangles intersect when an edge of either pierces the
+   other (coplanar / shared-edge contact reads as no crossing,
+   which is what a cord resting on the surface produces). */
+function fightingTriTri(t1, t2) {
+  var e1 = [[t1[0], t1[1]], [t1[1], t1[2]], [t1[2], t1[0]]];
+  var e2 = [[t2[0], t2[1]], [t2[1], t2[2]], [t2[2], t2[0]]];
+  for (var i = 0; i < 3; i++) if (fightingSegTri(e1[i][0], e1[i][1], t2[0], t2[1], t2[2])) return true;
+  for (var j = 0; j < 3; j++) if (fightingSegTri(e2[j][0], e2[j][1], t1[0], t1[1], t1[2])) return true;
+  return false;
+}
+/* Result-identical accelerated twin of ngbNearestSurface for the
+   depenetration pass below: the pass sets cand.reach = 1e9, so the
+   original's bbox gate never prunes and every query pays a full
+   closest-point computation for every candidate triangle (~3.5k
+   triangles, thousands of queries per bake — measured 0.21 ms per
+   query, ~1 s per bake frame, against 0.13 s for the whole bake
+   before this pass used the real surface). This twin computes the
+   face normal first (cheap), determines the query's tier, and
+   skips a triangle whose bbox's closest possible distance already
+   exceeds that tier's current best by a safe margin — such a
+   triangle's exact distance cannot win, so the returned record is
+   the same one the original search returns (same tiering, same
+   first-wins tie handling, same non-finite skip, same normal
+   interpolation). Only the pass uses it; every other caller keeps
+   ngbNearestSurface. */
+function fightingNearestSurface(p, tris, dir) {
+  var best = null, bestSide = null;
+  var hit = [0, 0, 0, 0, 0, 0];
+  for (var i = 0; i < tris.idx.length; i += 3) {
+    var ia = tris.idx[i], ib = tris.idx[i + 1], ic = tris.idx[i + 2];
+    var a = tris.pos[ia], b = tris.pos[ib], c = tris.pos[ic];
+    if (!a || !b || !c) continue;
+    var fx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+    var fy = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+    var fz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    var facing = true;
+    if (dir) {
+      var fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
+      facing = fl > 1e-12 && (fx * dir[0] + fy * dir[1] + fz * dir[2]) / fl > 0.5;
+    }
+    var tierBest = facing ? best : bestSide;
+    if (tierBest) {
+      var bb = tris.bb[i / 3];
+      var gx = p[0] < bb[0] ? bb[0] - p[0] : (p[0] > bb[3] ? p[0] - bb[3] : 0);
+      var gy = p[1] < bb[1] ? bb[1] - p[1] : (p[1] > bb[4] ? p[1] - bb[4] : 0);
+      var gz = p[2] < bb[2] ? bb[2] - p[2] : (p[2] > bb[5] ? p[2] - bb[5] : 0);
+      var lb = gx * gx + gy * gy + gz * gz;
+      var bd = tierBest.dist;
+      if (lb > bd * bd + bd * bd * 1e-6 + 1e-15) continue;
+    }
+    ngbClosestOnTri(p[0], p[1], p[2], a, b, c, hit);
+    if (!isFinite(hit[0]) || !isFinite(hit[1]) || !isFinite(hit[2])) continue;
+    var dx = p[0] - hit[0], dy = p[1] - hit[1], dz = p[2] - hit[2];
+    var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (facing ? (best && dist >= best.dist) : (bestSide && dist >= bestSide.dist)) continue;
+    var nx, ny, nz;
+    if (tris.nor) {
+      var na = tris.nor[ia], nb = tris.nor[ib], nc = tris.nor[ic];
+      nx = na[0] * hit[3] + nb[0] * hit[4] + nc[0] * hit[5];
+      ny = na[1] * hit[3] + nb[1] * hit[4] + nc[1] * hit[5];
+      nz = na[2] * hit[3] + nb[2] * hit[4] + nc[2] * hit[5];
+      var nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl < 1e-12) { nx = fx; ny = fy; nz = fz; nl = Math.sqrt(nx * nx + ny * ny + nz * nz); }
+      if (nl < 1e-12) { nx = 0; ny = 0; nz = -1; nl = 1; }
+      nx /= nl; ny /= nl; nz /= nl;
+    } else {
+      var fl2 = Math.sqrt(fx * fx + fy * fy + fz * fz);
+      if (fl2 < 1e-12) { nx = 0; ny = 0; nz = -1; } else { nx = fx / fl2; ny = fy / fl2; nz = fz / fl2; }
+    }
+    var rec = { dist: dist, sd: dx * nx + dy * ny + dz * nz,
+      point: [hit[0], hit[1], hit[2]], normal: [nx, ny, nz] };
+    if (facing) best = rec; else bestSide = rec;
+  }
+  return best || bestSide;
+}
+function fightingStrandDepenetrate(session, parts) {
+  if (session._strandTargets === undefined) session._strandTargets = [];
+  if (!session._strandTargets.length) {
+    /* Gate: only a genuinely cord-like strand object qualifies —
+       a real vertex chain (100-800 unique vertices) whose shape,
+       read along its own principal axes, is one long axis
+       (0.25-0.50 m) with a thin cross-section (<= 0.12 m by
+       <= 0.075 m). The previous gate read WORLD-axis spans off
+       the session's first baked frame and locked its verdict in
+       for the whole session: the verdict depended on that frame's
+       pose (a swung cord's axis box thickens past the limits), so
+       unless the first bake happened to be a hanging-straight
+       frame — motion 603 tick 0 was the only opener measured to
+       pass — the cords were never projected at all, in any motion
+       (the on-device report: hel07 motion 605 frame 116 still
+       penetrated, while a 603-first session measured clean).
+       Oriented spans pass the cords at every measured frame of
+       motions 603 and 605 (worst 0.374 / 0.106 / 0.068 m), and
+       the gate is re-evaluated on later bakes while it has
+       admitted nothing, so no single frame's pose can lock the
+       cords out again. The rejects stay rejected with margin:
+       Kasumi's strand-driven top (1431 unique vertices, oriented
+       spans 0.60 / 0.54 / 0.30 m), her straps (<= 93 unique
+       vertices, up to 0.59 m long) and tags (27 unique vertices),
+       and DOA3 hik01's strand-driven garment mesh (0.60 / 0.31 /
+       0.24 m, 5382 soup vertices) — a garment a strand merely
+       accents is posed by its skinning and must not be projected. */
+    var candObjs = {};
+    (session._strandObjs || []).forEach(function (o) { candObjs[o] = true; });
+    parts.forEach(function (part) {
+      if (!candObjs[part.obj]) return;
+      var seen = {}, pts = [];
+      part.positions.forEach(function (v) {
+        var key = fightingPosKey(v);
+        if (!seen[key]) { seen[key] = true; pts.push(v); }
+      });
+      if (pts.length < 100 || pts.length > 800) return;
+      var spans = fightingOrientedSpans(pts);
+      if (spans[0] >= 0.25 && spans[0] <= 0.50 && spans[1] <= 0.12 && spans[2] <= 0.075)
+        session._strandTargets.push(part.obj);
+    });
+  }
+  var targets = session._strandTargets;
+  if (!targets.length) return;
+  var tset = {};
+  targets.forEach(function (o) { tset[o] = true; });
+  var tparts = parts.filter(function (p) { return tset[p.obj]; });
+  if (!tparts.length) return;
+  /* Helena's DOA2U chest cords (hel05 / hel07) do not run the
+     solver below at all — see helGravityDrape. Per the user's
+     decision (2026-12-12), the heavy penetration solve is
+     dropped for these two outfits in favour of a plain gravity
+     drape: root fixed, lengths kept, everything hangs straight
+     down, no body readings of any kind. Full non-penetration
+     is explicitly NOT a goal there any more; a natural look
+     and ordinary playback speed are. Every other costume
+     keeps the solver unchanged. */
+  var helDrape = !!(session.ultimate && (session.stem === "hel05" || session.stem === "hel07"));
+  if (!helDrape) {
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  var centroid = [0, 0, 0], nVerts = 0;
+  parts.forEach(function (part) {
+    part.positions.forEach(function (v) {
+      centroid[0] += v[0]; centroid[1] += v[1]; centroid[2] += v[2]; nVerts++;
+    });
+  });
+  tparts.forEach(function (part) {
+    part.positions.forEach(function (v) {
+      for (var a = 0; a < 3; a++) { if (v[a] < mn[a]) mn[a] = v[a]; if (v[a] > mx[a]) mx[a] = v[a]; }
+    });
+  });
+  for (var a = 0; a < 3; a++) { mn[a] -= 0.06; mx[a] += 0.06; }
+  if (nVerts) centroid = nScale(centroid, 1 / nVerts);
+  var candPos = [], candNor = [], candIdx = [];
+  parts.forEach(function (part) {
+    if (tset[part.obj]) return;
+    fightingPartFaces(part, function (a, b, c, na, nb, nc) {
+      if (Math.max(a[0], b[0], c[0]) < mn[0] || Math.min(a[0], b[0], c[0]) > mx[0] ||
+          Math.max(a[1], b[1], c[1]) < mn[1] || Math.min(a[1], b[1], c[1]) > mx[1] ||
+          Math.max(a[2], b[2], c[2]) < mn[2] || Math.min(a[2], b[2], c[2]) > mx[2]) return;
+      var base = candPos.length;
+      candPos.push(a, b, c);
+      if (na && nb && nc) candNor.push(na, nb, nc);
+      candIdx.push(base, base + 1, base + 2);
+    });
+  });
+  if (!helDrape && !candIdx.length) return;
+  var cand = ngbTriSet(candPos, candNor.length === candPos.length ? candNor : null, candIdx);
+  cand.reach = 1e9;
+  /* Uniform grid over the candidate triangles, built once per
+     pass: the crossing stage and the score below used to test
+     every cord triangle against every candidate (~2.6M bbox
+     rejections per round, up to 48 rounds — the bulk of the
+     multi-second bakes measured on hel05 / hel07, avg 1.2-1.9 s
+     per frame against ~0.15 s for an outfit the gate does not
+     admit). The grid only narrows WHICH triangles get the exact
+     test; every test itself is unchanged, so the stages make the
+     same decisions as the full scan. Oversized triangles (a big
+     dress panel spanning many cells) go on a side list that every
+     query checks. */
+  var candGridCell = 0.03;
+  var candGridDims = [0, 1, 2].map(function (a) {
+    return Math.max(1, Math.ceil((mx[a] - mn[a]) / candGridCell));
+  });
+  var candGrid = {};
+  var candBig = [];
+  var candStamp = new Int32Array(cand.idx.length / 3);
+  var candQueryStamp = 0;
+  for (var cgi = 0; cgi < cand.idx.length / 3; cgi++) {
+    var cbb = cand.bb[cgi];
+    var glo = [0, 0, 0], ghi = [0, 0, 0], gcells = 1;
+    for (var ca = 0; ca < 3; ca++) {
+      glo[ca] = Math.max(0, Math.floor((cbb[ca] - mn[ca]) / candGridCell));
+      ghi[ca] = Math.min(candGridDims[ca] - 1, Math.floor((cbb[ca + 3] - mn[ca]) / candGridCell));
+      gcells *= ghi[ca] - glo[ca] + 1;
+    }
+    if (gcells > 216) { candBig.push(cgi); continue; }
+    for (var gx = glo[0]; gx <= ghi[0]; gx++)
+      for (var gy = glo[1]; gy <= ghi[1]; gy++)
+        for (var gz = glo[2]; gz <= ghi[2]; gz++) {
+          var gk = gx + candGridDims[0] * (gy + candGridDims[1] * gz);
+          (candGrid[gk] = candGrid[gk] || []).push(cgi);
+        }
+  }
+  }
+  /* Visit each candidate triangle whose cells overlap the query
+     box (plus the oversized list), at most once per query; the
+     callback may return true to stop early. */
+  function candEachNear(tmn2, tmx2, cb) {
+    candQueryStamp++;
+    var qlo = [0, 0, 0], qhi = [0, 0, 0], qa;
+    for (qa = 0; qa < 3; qa++) {
+      qlo[qa] = Math.max(0, Math.floor((tmn2[qa] - mn[qa]) / candGridCell));
+      qhi[qa] = Math.min(candGridDims[qa] - 1, Math.floor((tmx2[qa] - mn[qa]) / candGridCell));
+    }
+    var stop = false, bi, cell, ci2, ti;
+    for (bi = 0; bi < candBig.length && !stop; bi++) {
+      ti = candBig[bi];
+      if (candStamp[ti] === candQueryStamp) continue;
+      candStamp[ti] = candQueryStamp;
+      if (cb(ti)) stop = true;
+    }
+    for (var qx = qlo[0]; qx <= qhi[0] && !stop; qx++)
+      for (var qy = qlo[1]; qy <= qhi[1] && !stop; qy++)
+        for (var qz = qlo[2]; qz <= qhi[2] && !stop; qz++) {
+          cell = candGrid[qx + candGridDims[0] * (qy + candGridDims[1] * qz)];
+          if (!cell) continue;
+          for (ci2 = 0; ci2 < cell.length; ci2++) {
+            ti = cell[ci2];
+            if (candStamp[ti] === candQueryStamp) continue;
+            candStamp[ti] = candQueryStamp;
+            if (cb(ti)) { stop = true; break; }
+          }
+        }
+    return stop;
+  }
+  var movedKeys = {};
+  /* Particle system over the stage-entry (raw drape) state —
+     unique vertices, mesh edges, entry edge lengths — shared
+     by the pass's two treatments. Which treatment runs is a
+     costume property, decided once at the top of this pass:
+     Helena's DOA2U chest cords (hel05 / hel07) take the
+     gravity drape (helGravityDrape below): the heavy staged
+     solver the pass used to run — pointwise projections, an
+     escape stage, triangle-crossing cycles, a budgeted
+     particle resolve — made exactly those two outfits bake
+     several times slower than every other outfit on device,
+     and the user chose to drop the solve for them entirely
+     rather than keep paying for it: root fixed, lengths
+     kept, straight down, no body readings, no
+     non-penetration promise. The gate's other admitted
+     costumes (DOA3 Kasumi's skirt panels, DOA3 Tina outfit
+     3) keep a conservative solve in the shipped pass's
+     character — verified escapes, crossed-wall pushes,
+     distance relaxation, per-vertex travel capped at 6 cm,
+     do-no-harm arbitration — because their shipped behaviour
+     was a light touch (a single buried panel vertex freed,
+     6.4 cm of travel at the measured frame) and nothing
+     about them was ever slow. Every reading either
+     treatment makes goes through the candidate grid; there
+     is no full-surface scan and no wall-clock budget
+     anywhere in the pass. */
+  var pIndex = {}, pPos = [], pRows = [], rowPart = [];
+  tparts.forEach(function (part, pi) {
+    var rows = [];
+    part.positions.forEach(function (v, i) {
+      var k = part.obj + "|" + fightingPosKey(v);
+      var id = pIndex[k];
+      if (id === undefined) {
+        id = pPos.length;
+        pIndex[k] = id;
+        pPos.push([v[0], v[1], v[2]]);
+        pRows.push([]);
+      }
+      pRows[id].push([pi, i]);
+      rows.push(id);
+    });
+    rowPart.push(rows);
+  });
+  var nP = pPos.length;
+  var pEntry = pPos.map(function (p) { return [p[0], p[1], p[2]]; });
+  /* Face list per target part as particle-id triples (subset
+     indices where the mesh carries them, consecutive triples
+     otherwise — the same fallback fightingPartFaces uses). */
+  var partTris = tparts.map(function (part, pi) {
+    var rows = rowPart[pi], tris = [];
+    if (part.mesh && part.mesh.subsets && part.mesh.subsets.length) {
+      part.mesh.subsets.forEach(function (sb) {
+        var f = sb[1];
+        for (var k = 0; k + 2 < f.length; k += 3)
+          tris.push([rows[f[k]], rows[f[k + 1]], rows[f[k + 2]]]);
+      });
+    } else {
+      for (var i = 0; i + 2 < rows.length; i += 3)
+        tris.push([rows[i], rows[i + 1], rows[i + 2]]);
+    }
+    return tris;
+  });
+  var edgeSeen = {}, edges = [];
+  partTris.forEach(function (tris) {
+    tris.forEach(function (tri) {
+      for (var e = 0; e < 3; e++) {
+        var u = tri[e], w = tri[(e + 1) % 3];
+        if (u === w || u === undefined || w === undefined) continue;
+        var ek = u < w ? u + "_" + w : w + "_" + u;
+        if (edgeSeen[ek]) continue;
+        edgeSeen[ek] = true;
+        var d = nSub(pEntry[u], pEntry[w]);
+        edges.push([u, w, Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])]);
+      }
+    });
+  });
+  /* Adjacency for cluster building and cheap measurements. */
+  var pAdj = pPos.map(function () { return []; });
+  edges.forEach(function (e) { pAdj[e[0]].push(e[1]); pAdj[e[1]].push(e[0]); });
+  function writeBack() {
+    for (var id = 0; id < nP; id++) {
+      var p = pPos[id], rows = pRows[id];
+      for (var r = 0; r < rows.length; r++)
+        tparts[rows[r][0]].positions[rows[r][1]] = p;
+    }
+  }
+  /* Every reading the solver makes lives inside the candidate
+     box (the cords' entry box plus margin); a particle that
+     leaves it becomes unmeasurable, so positions are clamped
+     back into the box before every measurement. */
+  function clampToBox() {
+    for (var id = 0; id < nP; id++) {
+      var p = pPos[id];
+      for (var a = 0; a < 3; a++) {
+        if (p[a] < mn[a]) p[a] = mn[a];
+        else if (p[a] > mx[a]) p[a] = mx[a];
+      }
+    }
+  }
+  /* Exact nearest-surface readings through the candidate grid
+     (expanding cell rings, capped at 0.09 m — every reading the
+     solver acts on is capped at 0.06 m). Same closest point,
+     same interpolated normal, same signed distance as the
+     pass's untiered full search — only the lookup differs, and
+     the lookup is what the old stages spent their time on. */
+  var gridMemo = {};
+  var gridHit = [0, 0, 0, 0, 0, 0];
+  function gridNearest(p) {
+    var key = fightingPosKey(p);
+    var memo = gridMemo[key];
+    if (memo !== undefined) return memo;
+    var cx = Math.max(0, Math.min(candGridDims[0] - 1, Math.floor((p[0] - mn[0]) / candGridCell)));
+    var cy = Math.max(0, Math.min(candGridDims[1] - 1, Math.floor((p[1] - mn[1]) / candGridCell)));
+    var cz = Math.max(0, Math.min(candGridDims[2] - 1, Math.floor((p[2] - mn[2]) / candGridCell)));
+    var best = null;
+    var stampMark = ++candQueryStamp;
+    function testTri(ti) {
+      if (candStamp[ti] === stampMark) return;
+      candStamp[ti] = stampMark;
+      var ia = cand.idx[ti * 3], ib = cand.idx[ti * 3 + 1], ic = cand.idx[ti * 3 + 2];
+      var a = cand.pos[ia], b = cand.pos[ib], c = cand.pos[ic];
+      if (!a || !b || !c) return;
+      if (best) {
+        var bb = cand.bb[ti];
+        var gx = p[0] < bb[0] ? bb[0] - p[0] : (p[0] > bb[3] ? p[0] - bb[3] : 0);
+        var gy = p[1] < bb[1] ? bb[1] - p[1] : (p[1] > bb[4] ? p[1] - bb[4] : 0);
+        var gz = p[2] < bb[2] ? bb[2] - p[2] : (p[2] > bb[5] ? p[2] - bb[5] : 0);
+        var lb = gx * gx + gy * gy + gz * gz;
+        if (lb > best.dist * best.dist * 1.000001 + 1e-15) return;
+      }
+      ngbClosestOnTri(p[0], p[1], p[2], a, b, c, gridHit);
+      if (!isFinite(gridHit[0]) || !isFinite(gridHit[1]) || !isFinite(gridHit[2])) return;
+      var dx = p[0] - gridHit[0], dy = p[1] - gridHit[1], dz = p[2] - gridHit[2];
+      var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (best && dist >= best.dist) return;
+      var nx, ny, nz;
+      if (cand.nor) {
+        var na = cand.nor[ia], nb = cand.nor[ib], nc = cand.nor[ic];
+        nx = na[0] * gridHit[3] + nb[0] * gridHit[4] + nc[0] * gridHit[5];
+        ny = na[1] * gridHit[3] + nb[1] * gridHit[4] + nc[1] * gridHit[5];
+        nz = na[2] * gridHit[3] + nb[2] * gridHit[4] + nc[2] * gridHit[5];
+        var nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-12) {
+          var fn = nCross(nSub(b, a), nSub(c, a));
+          nx = fn[0]; ny = fn[1]; nz = fn[2]; nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        }
+        if (nl < 1e-12) { nx = 0; ny = 0; nz = -1; nl = 1; }
+        nx /= nl; ny /= nl; nz /= nl;
+      } else {
+        var fn2 = nCross(nSub(b, a), nSub(c, a));
+        var fl = Math.sqrt(fn2[0] * fn2[0] + fn2[1] * fn2[1] + fn2[2] * fn2[2]);
+        if (fl < 1e-12) { nx = 0; ny = 0; nz = -1; } else { nx = fn2[0] / fl; ny = fn2[1] / fl; nz = fn2[2] / fl; }
+      }
+      best = { dist: dist, sd: dx * nx + dy * ny + dz * nz,
+        point: [gridHit[0], gridHit[1], gridHit[2]], normal: [nx, ny, nz] };
+    }
+    candBig.forEach(testTri);
+    var maxRing = Math.max(candGridDims[0], candGridDims[1], candGridDims[2]);
+    for (var r = 0; r <= maxRing; r++) {
+      for (var ox = -r; ox <= r; ox++)
+        for (var oy = -r; oy <= r; oy++)
+          for (var oz = -r; oz <= r; oz++) {
+            if (Math.max(Math.abs(ox), Math.abs(oy), Math.abs(oz)) !== r) continue;
+            var gx2 = cx + ox, gy2 = cy + oy, gz2 = cz + oz;
+            if (gx2 < 0 || gy2 < 0 || gz2 < 0 || gx2 >= candGridDims[0] || gy2 >= candGridDims[1] || gz2 >= candGridDims[2]) continue;
+            var cell = candGrid[gx2 + candGridDims[0] * (gy2 + candGridDims[1] * gz2)];
+            if (!cell) continue;
+            for (var li = 0; li < cell.length; li++) testTri(cell[li]);
+          }
+      if (best && best.dist < r * candGridCell) break;
+      if (r * candGridCell > 0.09) break;
+    }
+    if (best && best.dist > 0.09) best = null;
+    gridMemo[key] = best;
+    return best;
+  }
+  /* Parity surface: every non-target part's real triangles —
+     the FULL body surface, unboxed. An earlier version boxed
+     the surface ±0.44 m around the cords and walked the ray's
+     cells by sampling points along it; both choices made the
+     pass's parity disagree with an exact cast over the real
+     surface (rays cross body parts far outside the box, and a
+     sampled walk skips cells the ray only clips, missing the
+     small triangles registered there — measured at hel07
+     motion 603 frame 101: the shipped measure read parity
+     clean while an exact cast over the full surface found 10
+     cord vertices inside). The surface is therefore complete
+     and the walk below is an exact voxel traversal. Built
+     lazily on first use: a frame whose residue the signed test
+     fully explains never pays for it. */
+  var parBuilt = false;
+  var parPos = [], parIdx = [], parN = 0;
+  var parCell = 0.075;
+  var parMn = [0, 0, 0], parMx = [0, 0, 0], parDims = [1, 1, 1];
+  var parGrid = {}, parBig = [], parStamp = new Int32Array(0), parQueryStamp = 0, parBb = [];
+  function buildParity() {
+    parBuilt = true;
+    parPos = []; parIdx = [];
+    parts.forEach(function (part) {
+      if (tset[part.obj]) return;
+      fightingPartFaces(part, function (a, b, c) {
+        var base = parPos.length;
+        parPos.push(a, b, c);
+        parIdx.push(base, base + 1, base + 2);
+      });
+    });
+    parN = parIdx.length / 3;
+    parMn = [Infinity, Infinity, Infinity]; parMx = [-Infinity, -Infinity, -Infinity];
+    parPos.forEach(function (v) {
+      for (var a = 0; a < 3; a++) {
+        if (v[a] < parMn[a]) parMn[a] = v[a];
+        if (v[a] > parMx[a]) parMx[a] = v[a];
+      }
+    });
+    parDims = [0, 1, 2].map(function (a) {
+      return Math.max(1, Math.ceil((parMx[a] - parMn[a]) / parCell));
+    });
+    parGrid = {}; parBig = [];
+    parStamp = new Int32Array(parN);
+    parBb = [];
+    for (var pti = 0; pti < parN; pti++) {
+      var pa = parPos[parIdx[pti * 3]], pb = parPos[parIdx[pti * 3 + 1]], pc = parPos[parIdx[pti * 3 + 2]];
+      var pbb = [Math.min(pa[0], pb[0], pc[0]), Math.min(pa[1], pb[1], pc[1]), Math.min(pa[2], pb[2], pc[2]),
+                 Math.max(pa[0], pb[0], pc[0]), Math.max(pa[1], pb[1], pc[1]), Math.max(pa[2], pb[2], pc[2])];
+      parBb.push(pbb);
+      var plo = [0, 0, 0], phi = [0, 0, 0], pcells = 1;
+      for (var pa2 = 0; pa2 < 3; pa2++) {
+        plo[pa2] = Math.max(0, Math.floor((pbb[pa2] - parMn[pa2]) / parCell));
+        phi[pa2] = Math.min(parDims[pa2] - 1, Math.floor((pbb[pa2 + 3] - parMn[pa2]) / parCell));
+        pcells *= phi[pa2] - plo[pa2] + 1;
+      }
+      if (pcells > 216) { parBig.push(pti); continue; }
+      for (var px = plo[0]; px <= phi[0]; px++)
+        for (var py = plo[1]; py <= phi[1]; py++)
+          for (var pz = plo[2]; pz <= phi[2]; pz++) {
+            var pk = px + parDims[0] * (py + parDims[1] * pz);
+            (parGrid[pk] = parGrid[pk] || []).push(pti);
+          }
+    }
+  }
+  function parSegTriT(p, q, a, b, c) {
+    var d = nSub(q, p), e1 = nSub(b, a), e2 = nSub(c, a);
+    var pv = nCross(d, e2);
+    var det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+    if (Math.abs(det) < 1e-12) return -1;
+    var inv = 1 / det;
+    var tv = nSub(p, a);
+    var u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+    if (u < -1e-9 || u > 1 + 1e-9) return -1;
+    var qv = nCross(tv, e1);
+    var v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+    if (v < -1e-9 || u + v > 1 + 1e-9) return -1;
+    var t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+    return t > 1e-9 && t < 1 - 1e-9 ? t : -1;
+  }
+  /* Walk every grid cell the segment passes through (exact
+     voxel traversal, Amanatides–Woo), applying cb(triIndex,
+     triVerts) to every parity triangle registered in them.
+     The sampled walk this replaces stepped along the segment
+     and visited only the cells its sample points landed in,
+     which skips cells the segment merely clips — and with
+     them any small triangle registered only there, flipping
+     a crossing count's parity. */
+  function parEachAlong(p, q, cb) {
+    if (!parBuilt) buildParity();
+    if (!parN) return false;
+    parQueryStamp++;
+    var stop = false, si, li;
+    function visit(ti2) {
+      if (stop || parStamp[ti2] === parQueryStamp) return;
+      parStamp[ti2] = parQueryStamp;
+      var ia = parIdx[ti2 * 3], ib = parIdx[ti2 * 3 + 1], ic = parIdx[ti2 * 3 + 2];
+      if (cb(ti2, [parPos[ia], parPos[ib], parPos[ic]])) stop = true;
+    }
+    for (si = 0; si < parBig.length && !stop; si++) visit(parBig[si]);
+    if (stop) return true;
+    var d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    /* Clip the segment against the grid's bounding box. */
+    var t0 = 0, t1 = 1, ax;
+    for (ax = 0; ax < 3; ax++) {
+      if (Math.abs(d[ax]) < 1e-12) {
+        if (p[ax] < parMn[ax] || p[ax] > parMx[ax]) return false;
+      } else {
+        var ta = (parMn[ax] - p[ax]) / d[ax], tb = (parMx[ax] - p[ax]) / d[ax];
+        if (ta > tb) { var tt = ta; ta = tb; tb = tt; }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) return false;
+      }
+    }
+    var cell = [0, 0, 0], step = [0, 0, 0], tMax = [0, 0, 0], tDelta = [0, 0, 0];
+    for (ax = 0; ax < 3; ax++) {
+      var start = p[ax] + d[ax] * t0;
+      cell[ax] = Math.max(0, Math.min(parDims[ax] - 1, Math.floor((start - parMn[ax]) / parCell)));
+      if (Math.abs(d[ax]) < 1e-12) { step[ax] = 0; tMax[ax] = Infinity; tDelta[ax] = Infinity; continue; }
+      step[ax] = d[ax] > 0 ? 1 : -1;
+      var boundary = parMn[ax] + (cell[ax] + (step[ax] > 0 ? 1 : 0)) * parCell;
+      tMax[ax] = (boundary - p[ax]) / d[ax];
+      tDelta[ax] = Math.abs(parCell / d[ax]);
+    }
+    var maxSteps = parDims[0] + parDims[1] + parDims[2] + 3;
+    for (var guard = 0; guard < maxSteps && !stop; guard++) {
+      var cellList = parGrid[cell[0] + parDims[0] * (cell[1] + parDims[1] * cell[2])];
+      if (cellList) {
+        for (li = 0; li < cellList.length && !stop; li++) visit(cellList[li]);
+      }
+      var axis = 0;
+      if (tMax[1] < tMax[axis]) axis = 1;
+      if (tMax[2] < tMax[axis]) axis = 2;
+      if (tMax[axis] > t1 || !isFinite(tMax[axis])) break;
+      cell[axis] += step[axis];
+      tMax[axis] += tDelta[axis];
+      if (cell[axis] < 0 || cell[axis] >= parDims[axis]) break;
+    }
+    return stop;
+  }
+  var PAR_DIRS = [[0, 1, 0], [1, 0, 0], [0, 0, 1]];
+  function parInside(p) {
+    if (!parBuilt) buildParity();
+    if (!parN) return false;
+    var odd = 0;
+    for (var di = 0; di < PAR_DIRS.length; di++) {
+      var dir = PAR_DIRS[di];
+      var q = [p[0] + dir[0] * 3, p[1] + dir[1] * 3, p[2] + dir[2] * 3];
+      var count = 0;
+      parEachAlong(p, q, function (ti, tv) {
+        if (parSegTriT(p, q, tv[0], tv[1], tv[2]) >= 0) count++;
+        return false;
+      });
+      if (count % 2 === 1) odd++;
+    }
+    return odd >= 2;
+  }
+  /* Is a proposed landing outside? The signed reading decides,
+     with parity as a guard — except when the landing hugs the
+     wall it just crossed: parity over the open garment shells
+     reads "inside" for points sitting ON a shell (one ray
+     crossing more or less flips the vote), which would forbid
+     ever exiting through the dress fabric, the exact wall the
+     trapped sections sit under. A landing within 6 mm of a
+     surface that reads signed-outside is on that surface, not
+     inside the volume behind it. */
+  function landingOk(q, permissive) {
+    if (q[0] < mn[0] || q[0] > mx[0] || q[1] < mn[1] || q[1] > mx[1] || q[2] < mn[2] || q[2] > mx[2]) return false;
+    var hq = gridNearest(q);
+    if (hq && hq.sd < FIGHT_STRAND_INSIDE && hq.dist < 0.06) return false;
+    if (!parInside(q)) return true;
+    return !!(permissive && hq && hq.dist < 0.006);
+  }
+  function rayExit(p, permissive) {
+    var dirs = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0]];
+    for (var di = 0; di < dirs.length; di++) {
+      var dir = dirs[di];
+      var q = [p[0] + dir[0] * 3, p[1] + dir[1] * 3, p[2] + dir[2] * 3];
+      var bestT = -1;
+      parEachAlong(p, q, function (ti, tv) {
+        var t = parSegTriT(p, q, tv[0], tv[1], tv[2]);
+        if (t >= 0 && (bestT < 0 || t < bestT)) bestT = t;
+        return false;
+      });
+      if (bestT < 0) continue;
+      var dist = bestT * 3 + 0.005;
+      var landing = [p[0] + dir[0] * dist, p[1] + dir[1] * dist, p[2] + dir[2] * dist];
+      if (!landingOk(landing, permissive)) continue;
+      return landing;
+    }
+    return null;
+  }
+  /* Residue measurement — the solver's single definition of
+     bad. Crossings and deep crossings are read over every
+     target triangle through the candidate grid; inside readings
+     cover every particle on a full pass, and the bad cluster
+     plus its edge neighbours on cheap passes (a vertex can only
+     newly sink next to geometry that moved). Parity is checked
+     on full passes for every vertex not RESTING on a surface:
+     a vertex can sit inside a body volume while its nearest
+     wall's tangent plane reads it outside (deep interior
+     points, garment linings whose normals point into the
+     volume), and only the ray test sees those. A vertex lying
+     on a surface (nearest reading sd >= -0.002 within 2.5 mm)
+     is exempt from the parity count even on thorough passes:
+     over the body's open, layered shells the majority vote of
+     a point sitting in the stack flips with sub-millimetre
+     moves (measured at hel07 motion 603 frame 101, where the
+     on-shell cord vertices read 11-15 crossings on the upward
+     ray and a 3 mm lift along the normal flips some out and
+     others in), so the vote says nothing about such a vertex —
+     while a vertex hovering off the surface in the stack is
+     counted and treated. With thorough=false the parity scan
+     is limited to the bad cluster (the intermediate
+     measurements); the entry and acceptance measurements pass
+     thorough=true. */
+  function measure(full, thorough) {
+    writeBack();
+    var cross = 0, deep = 0, badTris = [], badVerts = {};
+    partTris.forEach(function (tris) {
+      tris.forEach(function (ids) {
+        var tri = [pPos[ids[0]], pPos[ids[1]], pPos[ids[2]]];
+        if (!tri[0] || !tri[1] || !tri[2]) return;
+        var tmn = [Math.min(tri[0][0], tri[1][0], tri[2][0]), Math.min(tri[0][1], tri[1][1], tri[2][1]), Math.min(tri[0][2], tri[1][2], tri[2][2])];
+        var tmx = [Math.max(tri[0][0], tri[1][0], tri[2][0]), Math.max(tri[0][1], tri[1][1], tri[2][1]), Math.max(tri[0][2], tri[1][2], tri[2][2])];
+        var wall = null;
+        candEachNear(tmn, tmx, function (cti) {
+          var bb = cand.bb[cti];
+          if (bb[3] < tmn[0] || bb[0] > tmx[0] || bb[4] < tmn[1] || bb[1] > tmx[1] || bb[5] < tmn[2] || bb[2] > tmx[2]) return false;
+          var ia = cand.idx[cti * 3], ib = cand.idx[cti * 3 + 1], ic = cand.idx[cti * 3 + 2];
+          var bt = [cand.pos[ia], cand.pos[ib], cand.pos[ic]];
+          if (fightingTriTri(tri, bt)) {
+            wall = { v: bt, n: cand.nor ? [cand.nor[ia], cand.nor[ib], cand.nor[ic]] : null };
+            return true;
+          }
+          return false;
+        });
+        if (!wall) return;
+        cross++;
+        var smps = [tri[0], tri[1], tri[2],
+          [(tri[0][0] + tri[1][0] + tri[2][0]) / 3, (tri[0][1] + tri[1][1] + tri[2][1]) / 3, (tri[0][2] + tri[1][2] + tri[2][2]) / 3],
+          [(tri[0][0] + tri[1][0]) / 2, (tri[0][1] + tri[1][1]) / 2, (tri[0][2] + tri[1][2]) / 2],
+          [(tri[1][0] + tri[2][0]) / 2, (tri[1][1] + tri[2][1]) / 2, (tri[1][2] + tri[2][2]) / 2],
+          [(tri[2][0] + tri[0][0]) / 2, (tri[2][1] + tri[0][1]) / 2, (tri[2][2] + tri[0][2]) / 2]];
+        if (!full) smps = smps.slice(0, 4);
+        var mnSd = Infinity;
+        smps.forEach(function (sp) {
+          var h = gridNearest(sp);
+          if (h && h.dist < 0.06 && h.sd < mnSd) mnSd = h.sd;
+        });
+        if (mnSd < FIGHT_STRAND_INSIDE) deep++;
+        badTris.push({ ids: ids, wall: wall });
+        ids.forEach(function (id) { badVerts[id] = true; });
+      });
+    });
+    var scanSet = badVerts;
+    if (!full) {
+      scanSet = {};
+      Object.keys(badVerts).forEach(function (k) { scanSet[k] = true; });
+      edges.forEach(function (e) {
+        if (badVerts[e[0]]) scanSet[e[1]] = true;
+        if (badVerts[e[1]]) scanSet[e[0]] = true;
+      });
+    }
+    var sdIn = 0, parIn = 0, sdHits = {}, parVerts = [];
+    var scanIds = full ? pPos.map(function (_, i) { return i; }) : Object.keys(scanSet).map(Number);
+    scanIds.forEach(function (id) {
+      var h = gridNearest(pPos[id]);
+      if (h && h.sd < FIGHT_STRAND_INSIDE && h.dist < 0.06) {
+        sdIn++;
+        badVerts[id] = true;
+        sdHits[id] = h;
+      } else if (full && (thorough
+                   ? !(h && h.sd >= -0.002 && h.dist <= 0.0025)
+                   : (badVerts[id] && h && h.dist < 0.05)) &&
+                 parInside(pPos[id])) {
+        parIn++;
+        parVerts.push(id);
+        badVerts[id] = true;
+      }
+    });
+    return { cross: cross, deep: deep, sdIn: sdIn, parIn: parIn,
+      score: 2 * deep + cross + 2 * sdIn + parIn,
+      badTris: badTris, badVerts: badVerts, sdHits: sdHits, parVerts: parVerts,
+      exitCache: {} };
+  }
+  var hitArr = [0, 0, 0, 0, 0, 0];
+  /* nUnit with a null fallback throws on a degenerate vector;
+     the solver's derived directions (bisectors, cross products,
+     averaged normals) can degenerate legitimately, so they go
+     through this guard instead. */
+  function unitOrNull(v) {
+    var l = nLen(v);
+    return l < 1e-6 ? null : nScale(v, 1 / l);
+  }
+  function clampStep(d) {
+    var l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (l > 0.02) { var s = 0.02 / l; return [d[0] * s, d[1] * s, d[2] * s]; }
+    return d;
+  }
+  /* The push one crossing triangle demands: the strongest of
+     its vertices' readings against the wall it crosses (the
+     closest point on that wall, read with the wall's own
+     interpolated normal), at 0.6 strength. */
+  function wallPushOf(bt2) {
+    var wall = bt2.wall;
+    var bestPush = null, bestMag = 0;
+    bt2.ids.forEach(function (id) {
+      var v = pPos[id];
+      ngbClosestOnTri(v[0], v[1], v[2], wall.v[0], wall.v[1], wall.v[2], hitArr);
+      if (!isFinite(hitArr[0]) || !isFinite(hitArr[1]) || !isFinite(hitArr[2])) return;
+      if (hitArr[3] < -1e-6 || hitArr[4] < -1e-6 || hitArr[5] < -1e-6) return;
+      var n = null;
+      if (wall.n && wall.n[0] && wall.n[1] && wall.n[2]) {
+        n = unitOrNull([
+          wall.n[0][0] * hitArr[3] + wall.n[1][0] * hitArr[4] + wall.n[2][0] * hitArr[5],
+          wall.n[0][1] * hitArr[3] + wall.n[1][1] * hitArr[4] + wall.n[2][1] * hitArr[5],
+          wall.n[0][2] * hitArr[3] + wall.n[1][2] * hitArr[4] + wall.n[2][2] * hitArr[5]]);
+      }
+      if (!n) {
+        n = unitOrNull(nCross(nSub(wall.v[1], wall.v[0]), nSub(wall.v[2], wall.v[0])));
+        if (!n) return;
+        var bc = [(wall.v[0][0] + wall.v[1][0] + wall.v[2][0]) / 3, (wall.v[0][1] + wall.v[1][1] + wall.v[2][1]) / 3, (wall.v[0][2] + wall.v[1][2] + wall.v[2][2]) / 3];
+        var outward = nSub(bc, centroid);
+        if (n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2] < 0) n = nScale(n, -1);
+      }
+      var sd = (v[0] - hitArr[0]) * n[0] + (v[1] - hitArr[1]) * n[1] + (v[2] - hitArr[2]) * n[2];
+      if (sd >= NGB_SCARF_LIFT) return;
+      var mag = NGB_SCARF_LIFT - sd;
+      if (mag > bestMag) { bestMag = mag; bestPush = nScale(n, mag * 0.6); }
+    });
+    /* A chord crossing — an edge slicing a bulge while all
+       three vertices read outside that wall — is invisible to
+       the vertex readings above; the triangle's samples read
+       against the same wall see it. */
+    var triPts = [pPos[bt2.ids[0]], pPos[bt2.ids[1]], pPos[bt2.ids[2]]];
+    if (triPts[0] && triPts[1] && triPts[2]) {
+      var smps2 = [
+        [(triPts[0][0] + triPts[1][0] + triPts[2][0]) / 3, (triPts[0][1] + triPts[1][1] + triPts[2][1]) / 3, (triPts[0][2] + triPts[1][2] + triPts[2][2]) / 3],
+        [(triPts[0][0] + triPts[1][0]) / 2, (triPts[0][1] + triPts[1][1]) / 2, (triPts[0][2] + triPts[1][2]) / 2],
+        [(triPts[1][0] + triPts[2][0]) / 2, (triPts[1][1] + triPts[2][1]) / 2, (triPts[1][2] + triPts[2][2]) / 2],
+        [(triPts[2][0] + triPts[0][0]) / 2, (triPts[2][1] + triPts[0][1]) / 2, (triPts[2][2] + triPts[0][2]) / 2]];
+      smps2.forEach(function (sp) {
+        ngbClosestOnTri(sp[0], sp[1], sp[2], wall.v[0], wall.v[1], wall.v[2], hitArr);
+        if (!isFinite(hitArr[0]) || !isFinite(hitArr[1]) || !isFinite(hitArr[2])) return;
+        if (hitArr[3] < -1e-6 || hitArr[4] < -1e-6 || hitArr[5] < -1e-6) return;
+        var n = null;
+        if (wall.n && wall.n[0] && wall.n[1] && wall.n[2]) {
+          n = unitOrNull([
+            wall.n[0][0] * hitArr[3] + wall.n[1][0] * hitArr[4] + wall.n[2][0] * hitArr[5],
+            wall.n[0][1] * hitArr[3] + wall.n[1][1] * hitArr[4] + wall.n[2][1] * hitArr[5],
+            wall.n[0][2] * hitArr[3] + wall.n[1][2] * hitArr[4] + wall.n[2][2] * hitArr[5]]);
+        }
+        if (!n) return;
+        var sd = (sp[0] - hitArr[0]) * n[0] + (sp[1] - hitArr[1]) * n[1] + (sp[2] - hitArr[2]) * n[2];
+        if (sd >= NGB_SCARF_LIFT) return;
+        /* A sample's reading against a curved wall inflates
+           with the wall's curvature (a centroid bridging a
+           hollow reads centimetres deep against the tangent
+           plane); cap the depth a sample may claim so its push
+           stays a nudge, not a launch. */
+        var mag = NGB_SCARF_LIFT - Math.max(sd, -0.02);
+        if (mag > bestMag) { bestMag = mag; bestPush = nScale(n, mag * 0.6); }
+      });
+    }
+    return bestPush ? { vec: bestPush, mag: bestMag * 0.6 } : null;
+  }
+  /* Connected clusters of bad vertices (sd-inside, parity-
+     inside, or in a crossing triangle), linked by mesh edges.
+     Returns [{verts:Set-like object, tris:[{ids}]}] where tris
+     are every target triangle touching a cluster vertex. */
+  /* Vertices the parity polish phase has placed on a verified
+     exit and pinned: the mechanisms treat them as anchors, so
+     a proven-good landing is never dragged back into the
+     volume it just left (the pull-back was the oscillation
+     that kept one parity vertex cycling forever). */
+  var pinSet = {};
+  /* The subset of pins that also blocks escapes and cluster
+     moves: the caller's pins (parity-polish landings). Sticky
+     pins below block only the drag-back forces (relaxation
+     and the pushes); a sticky vertex that reads inside again
+     must stay escapable, or the pin becomes a deadlock. */
+  var escPins = {};
+  function relaxStep(st, rounds) {
+    for (var rr = 0; rr < rounds; rr++) {
+      var corr = {};
+      edges.forEach(function (e) {
+        var w0 = st.badVerts[e[0]] && !pinSet[e[0]] ? 1 : 0, w1 = st.badVerts[e[1]] && !pinSet[e[1]] ? 1 : 0;
+        if (!w0 && !w1) return;
+        var a = pPos[e[0]], b = pPos[e[1]];
+        var d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        var len = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (len < 1e-9) return;
+        /* The correction lands on the bad endpoints only: a
+           vertex outside the bad cluster is part of the drape
+           that is already right, and it anchors the cluster
+           instead of being dragged toward it. */
+        var diff = (len - e[2]) / len * 0.5 / (w0 + w1);
+        if (w0) {
+          var ca = corr[e[0]] || (corr[e[0]] = [0, 0, 0]);
+          ca[0] += d[0] * diff; ca[1] += d[1] * diff; ca[2] += d[2] * diff;
+        }
+        if (w1) {
+          var cb2 = corr[e[1]] || (corr[e[1]] = [0, 0, 0]);
+          cb2[0] -= d[0] * diff; cb2[1] -= d[1] * diff; cb2[2] -= d[2] * diff;
+        }
+      });
+      Object.keys(corr).forEach(function (k) {
+        var id = +k, step = clampStep(corr[k]);
+        pPos[id][0] += step[0]; pPos[id][1] += step[1]; pPos[id][2] += step[2];
+      });
+    }
+  }
+  /* Verified escapes for the vertices the current measurement
+     reads as inside: projection landing first, then a parity
+     ray exit, then a multi-direction step search (the two
+     nearest walls' normal bisector, the nearest wall's normal,
+     straight away from its closest point). A landing is kept
+     only when it verifies as outside; unverified landings are
+     never taken. Returns the ids it could not free. */
+  var lastLanded = [];
+  function escapeStep(st, permissive) {
+    var stuck = [];
+    lastLanded = [];
+    Object.keys(st.sdHits).forEach(function (k) {
+      var id = +k;
+      if (escPins[id]) return;
+      var h = st.sdHits[k], p = pPos[id];
+      var landing = nAdd(h.point, nScale(h.normal, NGB_SCARF_LIFT));
+      if (!landingOk(landing, permissive)) landing = rayExit(p, permissive);
+      if (!landing) {
+        var dirs = [];
+        var probe = nAdd(p, nScale(h.normal, -0.03));
+        var h2 = gridNearest(probe);
+        if (h2 && nLen(nSub(h2.point, h.point)) > 0.004) {
+          var bis = unitOrNull(nAdd(h.normal, h2.normal));
+          if (bis) dirs.push(bis);
+        }
+        dirs.push(h.normal);
+        var away = unitOrNull(nSub(p, h.point));
+        if (away) dirs.push(away);
+        var steps = [0.004, 0.008, 0.012, 0.02, 0.03, 0.045, 0.07];
+        outer:
+        for (var di = 0; di < dirs.length; di++) {
+          for (var si2 = 0; si2 < steps.length; si2++) {
+            var q = nAdd(p, nScale(dirs[di], steps[si2]));
+            if (landingOk(q, permissive)) { landing = q; break outer; }
+          }
+        }
+      }
+      if (landing) { p[0] = landing[0]; p[1] = landing[1]; p[2] = landing[2]; lastLanded.push(id); }
+      else stuck.push(id);
+    });
+    st.parVerts.forEach(function (id) {
+      if (escPins[id]) return;
+      var landing = rayExit(pPos[id], permissive);
+      if (landing) { pPos[id][0] = landing[0]; pPos[id][1] = landing[1]; pPos[id][2] = landing[2]; lastLanded.push(id); }
+      else stuck.push(id);
+    });
+    return stuck;
+  }
+  function wallPushStep(st) {
+    var disp = {};
+    st.badTris.forEach(function (bt2) {
+      var bp = wallPushOf(bt2);
+      if (!bp) return;
+      bt2.ids.forEach(function (id) {
+        var cur = disp[id];
+        if (!cur || bp.mag > Math.sqrt(cur[0] * cur[0] + cur[1] * cur[1] + cur[2] * cur[2]))
+          disp[id] = bp.vec;
+      });
+    });
+    Object.keys(disp).forEach(function (k) {
+      var id = +k;
+      if (pinSet[id]) return;
+      var step = clampStep(disp[k]);
+      pPos[id][0] += step[0]; pPos[id][1] += step[1]; pPos[id][2] += step[2];
+    });
+  }
+  /* Wall-plane push: for a crossing whose closest points fall
+     outside the crossed wall triangle (the cord slicing the
+     wall's edge — a corner cut at a crease like the neck /
+     shoulder junction), wallPushOf's barycentric readings all
+     reject and no push exists at all, while the vertices read
+     outside against every nearby sheet. The crossed wall's
+     own PLANE still separates the pair: orient its normal
+     toward the cord triangle's centroid, read the deepest of
+     the triangle's samples (vertices, edge midpoints,
+     centroid) against the plane, and push all three vertices
+     out to the lift distance. The cap keeps a curved wall's
+     plane from claiming more than a nudge. */
+  function planePushStep(st) {
+    var disp = {};
+    function offer(id, vec) {
+      var cur = disp[id];
+      if (!cur || nLen(vec) > nLen(cur)) disp[id] = vec;
+    }
+    st.badTris.forEach(function (bt) {
+      if (!bt.wall || !bt.wall.v) return;
+      var wv = bt.wall.v;
+      var fn = unitOrNull(nCross(nSub(wv[1], wv[0]), nSub(wv[2], wv[0])));
+      if (!fn) return;
+      var a = pPos[bt.ids[0]], b = pPos[bt.ids[1]], c = pPos[bt.ids[2]];
+      if (!a || !b || !c) return;
+      var cen = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+      if (nDot(fn, nSub(cen, wv[0])) < 0) fn = nScale(fn, -1);
+      var smps = [a, b, c, cen,
+        [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
+        [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2, (b[2] + c[2]) / 2],
+        [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2, (c[2] + a[2]) / 2]];
+      var mn = Infinity;
+      smps.forEach(function (sp) {
+        var d = nDot(fn, nSub(sp, wv[0]));
+        if (d < mn) mn = d;
+      });
+      if (mn >= NGB_SCARF_LIFT) return;
+      var mag = Math.min((NGB_SCARF_LIFT - mn) * 0.6, 0.03);
+      var vec = nScale(fn, mag);
+      bt.ids.forEach(function (id) { offer(id, vec); });
+    });
+    Object.keys(disp).forEach(function (k) {
+      var id = +k;
+      if (pinSet[id]) return;
+      var step = clampStep(disp[k]);
+      pPos[id][0] += step[0]; pPos[id][1] += step[1]; pPos[id][2] += step[2];
+    });
+  }
+  /* Gravity drape — the ONLY treatment Helena's DOA2U chest
+     cords (hel05 / hel07) get, per the user's decision to drop
+     the heavy penetration solve for these outfits. The root
+     end of each cord (the end whose entry position is highest
+     when the anchor is first identified, plus its two-hop
+     neighbourhood) keeps its skinned positions: it is sewn to
+     the neckline. Every other vertex is placed in order of
+     geodesic distance from the root: its offset from its
+     already-placed parents keeps the horizontal component
+     (the ribbon's width and sideways bow, as skinned) and
+     puts the rest of the offset's length straight down, so
+     parent distances are preserved while the cord as a whole
+     hangs vertically. A few distance-relaxation sweeps over
+     the cord's own edges even out the greedy placement. No
+     body geometry is read, nothing iterates toward a
+     criterion, and the cost is linear in the cord's size.
+     Non-penetration is not promised: where the body blocks
+     the fall line the cord can still cross it — the user
+     accepted that in exchange for a natural look at ordinary
+     playback speed. */
+  function helGravityDrape() {
+    if (!session._helDrapeAnchors) session._helDrapeAnchors = {};
+    tparts.forEach(function (part, pi) {
+      var inPart = {};
+      partTris[pi].forEach(function (tri) {
+        tri.forEach(function (id) { inPart[id] = true; });
+      });
+      var ids = Object.keys(inPart).map(Number);
+      if (ids.length < 8) return;
+      var pEdges = edges.filter(function (e) { return inPart[e[0]] && inPart[e[1]]; });
+      var lenOf = {};
+      pEdges.forEach(function (e) {
+        lenOf[e[0] < e[1] ? e[0] + "_" + e[1] : e[1] + "_" + e[0]] = e[2];
+      });
+      function edgeLen(a, b) {
+        return lenOf[a < b ? a + "_" + b : b + "_" + a] || 0;
+      }
+      function ident(id) {
+        var r = pRows[id][0];
+        return tparts[r[0]].obj + "|" + r[1];
+      }
+      /* Anchor set: cached per session and costume object,
+         keyed by mesh row so it survives the per-frame
+         particle rebuild. Identified from the first frame
+         whose two cord ends are clearly separated in height;
+         an ambiguous frame (the cord pointing up mid-motion)
+         uses its own top end for that frame only and does not
+         lock the choice in. */
+      var anchors = null;
+      var cached = session._helDrapeAnchors[part.obj];
+      if (cached) {
+        anchors = {};
+        ids.forEach(function (id) { if (cached[ident(id)]) anchors[id] = true; });
+        if (!Object.keys(anchors).length) anchors = null;
+      }
+      if (!anchors) {
+        var seed = ids[0], seedLow = ids[0];
+        ids.forEach(function (id) {
+          if (pEntry[id][1] > pEntry[seed][1]) seed = id;
+          if (pEntry[id][1] < pEntry[seedLow][1]) seedLow = id;
+        });
+        anchors = {};
+        var frontier = [seed];
+        anchors[seed] = true;
+        for (var hop = 0; hop < 2; hop++) {
+          var next = [];
+          frontier.forEach(function (u) {
+            pAdj[u].forEach(function (w) {
+              if (inPart[w] && !anchors[w]) { anchors[w] = true; next.push(w); }
+            });
+          });
+          frontier = next;
+        }
+        if (pEntry[seed][1] - pEntry[seedLow][1] > 0.1) {
+          var store = {};
+          Object.keys(anchors).forEach(function (k) { store[ident(+k)] = true; });
+          session._helDrapeAnchors[part.obj] = store;
+        }
+      }
+      /* Geodesic depth from the anchor set (Dijkstra over the
+         cord's own edges at entry lengths; the cord is ~160
+         vertices, so the naive loop is already trivial). */
+      var depth = {}, parent = {};
+      ids.forEach(function (id) { depth[id] = Infinity; });
+      Object.keys(anchors).forEach(function (k) { depth[+k] = 0; });
+      var settled = {};
+      for (var iter = 0; iter < ids.length; iter++) {
+        var u = -1, ud = Infinity;
+        ids.forEach(function (id) {
+          if (!settled[id] && depth[id] < ud) { ud = depth[id]; u = id; }
+        });
+        if (u < 0) break;
+        settled[u] = true;
+        pAdj[u].forEach(function (w) {
+          if (!inPart[w]) return;
+          var nd = depth[u] + edgeLen(u, w);
+          if (nd < depth[w] - 1e-12) { depth[w] = nd; parent[w] = u; }
+        });
+      }
+      /* Rings: vertices at near-equal geodesic depth form one
+         cross-section of the cord (the anchor is a whole-ring
+         blob, so depth is measured from the nearest sewn
+         vertex and ring mates read near-equal). Ring centres
+         are laid out on the vertical through the anchor ring's
+         centre, spaced by their entry distances, and each
+         vertex keeps its entry offset from its own ring's
+         centre: the cord keeps its cross-section and its
+         length along the chain, and hangs straight down.
+         (Placing vertex-by-vertex instead — keeping each
+         step's horizontal component — reproduced the raw
+         chain path, wrap and all: the horizontal travel has
+         to come from within the cross-sections, never from
+         step-to-step accumulation.) */
+      var medEdge = pEdges.map(function (e) { return e[2]; })
+        .sort(function (a, b) { return a - b; })[Math.floor(pEdges.length / 2)] || 0.01;
+      var band = medEdge * 1.5;
+      var sorted = ids.slice().sort(function (a, b) { return depth[a] - depth[b]; });
+      var rings = [], ringOf = {};
+      sorted.forEach(function (id) {
+        if (!isFinite(depth[id])) return;
+        var cur = rings[rings.length - 1];
+        if (!cur || depth[id] - cur.d0 > band) {
+          cur = { d0: depth[id], verts: [] };
+          rings.push(cur);
+        }
+        cur.verts.push(id);
+        ringOf[id] = rings.length - 1;
+      });
+      var rawC = rings.map(function (r) {
+        var c = [0, 0, 0];
+        r.verts.forEach(function (id) {
+          c[0] += pEntry[id][0]; c[1] += pEntry[id][1]; c[2] += pEntry[id][2];
+        });
+        return nScale(c, 1 / r.verts.length);
+      });
+      var placedC = [];
+      rings.forEach(function (r, k) {
+        if (k === 0) { placedC.push(rawC[0].slice()); return; }
+        var sp = nLen(nSub(rawC[k], rawC[k - 1]));
+        var prev = placedC[k - 1];
+        placedC.push([prev[0], prev[1] - sp, prev[2]]);
+      });
+      ids.forEach(function (id) {
+        if (anchors[id]) return;
+        var k = ringOf[id];
+        if (k === undefined) return;
+        var off = nSub(pEntry[id], rawC[k]);
+        pPos[id] = [placedC[k][0] + off[0], placedC[k][1] + off[1], placedC[k][2] + off[2]];
+      });
+      /* Distance relaxation over the cord's own edges: evens
+         out the greedy placement's kinks. Anchors never move;
+         lengths are the entry lengths, positions are never
+         pulled back toward the entry pose. */
+      for (var sw = 0; sw < 10; sw++) {
+        pEdges.forEach(function (e) {
+          var A = pPos[e[0]], B = pPos[e[1]];
+          var dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
+          var l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (l < 1e-12) return;
+          var wa = anchors[e[0]] ? 0 : 1, wb = anchors[e[1]] ? 0 : 1;
+          if (!wa && !wb) return;
+          var diff = (l - e[2]) / l;
+          var fa = wa / (wa + wb), fb = wb / (wa + wb);
+          A[0] += dx * diff * fa; A[1] += dy * diff * fa; A[2] += dz * diff * fa;
+          B[0] -= dx * diff * fb; B[1] -= dy * diff * fb; B[2] -= dz * diff * fb;
+        });
+      }
+    });
+  }
+  /* ---- driver ----
+     Two treatments, by costume: Helena's DOA2U cords take
+     the gravity drape above; every other admitted costume
+     takes the conservative solve below, arbitrated by the
+     project's measure (crossings, deep crossings,
+     signed-inside vertices, and parity-inside vertices among
+     the implicated set — vertices of crossing triangles near
+     a wall; over the open layered shells an uninvolved
+     vertex's parity vote is shell-stack noise, so parity is
+     only read for implicated vertices). */
+  /* Conservative solve for the gate's remaining costumes
+     (DOA3 Kasumi's skirt panels, DOA3 Tina outfit 3): the
+     treatment the shipped pass has always given them, kept
+     deliberately small — verified per-vertex escapes,
+     crossed-wall pushes, distance relaxation, and a
+     do-no-harm arbitration that restores the best state the
+     rounds found (the entry state is the first checkpoint,
+     so a frame can never come out worse by the measure than
+     it went in). Per-vertex travel is capped at 6 cm from
+     the entry pose, the cap the shipped crossing stage used;
+     a panel vertex the shipped pass freed travelled 6.4 cm,
+     and nothing here may relocate a panel wholesale. The
+     round count is fixed and small: this is a touch-up, not
+     a convergence proof, and these costumes' playback speed
+     was never the problem. */
+  function clampTravel() {
+    for (var id = 0; id < nP; id++) {
+      var dx = pPos[id][0] - pEntry[id][0];
+      var dy = pPos[id][1] - pEntry[id][1];
+      var dz = pPos[id][2] - pEntry[id][2];
+      var d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > 0.0036) {
+        var s = 0.06 / Math.sqrt(d2);
+        pPos[id][0] = pEntry[id][0] + dx * s;
+        pPos[id][1] = pEntry[id][1] + dy * s;
+        pPos[id][2] = pEntry[id][2] + dz * s;
+      }
+    }
+  }
+  function solveConservative() {
+    var st = measure(true, false);
+    if (st.score <= 0) { writeBack(); return; }
+    var bestPos = pPos.map(function (p) { return [p[0], p[1], p[2]]; });
+    var bestScore = st.score;
+    for (var round = 0; round < 24 && st.score > 0; round++) {
+      escapeStep(st, false);
+      wallPushStep(st);
+      planePushStep(st);
+      relaxStep(st, 2);
+      clampTravel();
+      clampToBox();
+      st = measure(true, false);
+      if (st.score < bestScore) {
+        bestScore = st.score;
+        bestPos = pPos.map(function (p) { return [p[0], p[1], p[2]]; });
+      }
+    }
+    for (var aid = 0; aid < nP; aid++) {
+      pPos[aid][0] = bestPos[aid][0]; pPos[aid][1] = bestPos[aid][1]; pPos[aid][2] = bestPos[aid][2];
+    }
+    writeBack();
+  }
+
+  if (helDrape) {
+    helGravityDrape();
+    writeBack();
+  } else {
+    solveConservative();
+  }
+  for (var mid = 0; mid < nP; mid++) {
+    var fp = pPos[mid], ep = pEntry[mid];
+    var mdx = fp[0] - ep[0], mdy = fp[1] - ep[1], mdz = fp[2] - ep[2];
+    if (mdx * mdx + mdy * mdy + mdz * mdz < 1e-18) continue;
+    pRows[mid].forEach(function (row) {
+      movedKeys[tparts[row[0]].obj + "|" + fightingPosKey(fp)] = true;
+    });
+  }
+  if (!Object.keys(movedKeys).length) return;
+  /* Re-shade smoothly: accumulate the final face normals per
+     coincident-position group (the duplicated entries of one cord
+     vertex) and rewrite the normals of the groups a moved vertex
+     belongs to; every other vertex keeps its authored normal. */
+  tparts.forEach(function (part) {
+    if (!part.normals) return;
+    var pos = part.positions;
+    var groups = {};
+    for (var i = 0; i < pos.length; i++) {
+      var key = fightingPosKey(pos[i]);
+      (groups[key] = groups[key] || []).push(i);
+    }
+    var sums = {};
+    fightingPartFaces(part, function (a, b, c) {
+      var keys = [fightingPosKey(a), fightingPosKey(b), fightingPosKey(c)];
+      var touch = keys.some(function (k) { return movedKeys[part.obj + "|" + k]; });
+      if (!touch) return;
+      var n = nCross(nSub(b, a), nSub(c, a));
+      keys.forEach(function (k) {
+        if (!movedKeys[part.obj + "|" + k]) return;
+        var s = sums[k] = sums[k] || [0, 0, 0];
+        s[0] += n[0]; s[1] += n[1]; s[2] += n[2];
+      });
+    });
+    Object.keys(sums).forEach(function (k) {
+      var idxs = groups[k];
+      if (!idxs) return;
+      var n = nUnit(sums[k], part.normals[idxs[0]]);
+      idxs.forEach(function (i) { part.normals[i] = n; });
+    });
+  });
+}
 FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
   var self = this;
   var parts = step("モデル変換", function () {
@@ -5219,6 +6581,7 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
     self.model = model;
     try { return self.posedParts(slot, tick); } finally { self.model = original; }
   });
+  if (self._strandObjs) fightingStrandDepenetrate(self, parts);
   if (collect) return parts.map(function (p) { return { positions: p.positions, normals: p.normals, obj: p.obj }; });
   var doc = new Document();
   delete doc.json.skins;
@@ -7869,6 +9232,22 @@ function initFightingSecondary(session, fighter) {
       catch (e) { session.skirt = null; }
     }
   }
+  /* Objects driven by body strands (strands anchored anywhere but
+     the head): the set fightingStrandDepenetrate keeps out of the
+     body after each bake. Prop strands (handheld attachments) are
+     excluded — a held prop is posed by the hand, not draped. */
+  session._strandObjs = null;
+  if (session.hair) {
+    var strandObjs = {};
+    var propParent = session.hair.propSlot;
+    session.hair.strands.forEach(function (st) {
+      if (st.parent === 1 || st.parent === propParent) return;
+      Object.keys(st.copies || {}).forEach(function (o) { strandObjs[o] = true; });
+      (st.drawObjects || []).forEach(function (o) { strandObjs[o] = true; });
+    });
+    var strandList = Object.keys(strandObjs).map(Number);
+    if (strandList.length) session._strandObjs = strandList;
+  }
 }
 /* Advance the secondary simulation to (slot, tick) and return the frame's
    posed-space data: hair vertex overrides, hair normals, rigid strand
@@ -9078,7 +10457,145 @@ function ngbPoseWorlds(model, rig, values, mode) {
     var lr = locals[k] || ngbBindRotation(model, k);
     worlds[k] = { r: nMul(pw.r, lr), t: nAdd(pw.t, nVec(pw.r, model.objects[k].info.translation)) };
   });
+  /* Head followers (see ngbDetectHeadFollowers): a follower bone's
+     world transform IS the head node's — same origin, same
+     rotation — so copy it over and re-compose the follower's
+     descendants from the copied world. */
+  if (mode === "fk" && rig.headFollowers) {
+    var followerSet = {};
+    Object.keys(rig.headFollowers).forEach(function (b) { followerSet[b] = true; });
+    Object.keys(rig.headFollowers).forEach(function (b) {
+      var h = rig.headFollowers[b];
+      if (worlds[b] && worlds[h]) worlds[b] = { r: worlds[h].r.slice(), t: worlds[h].t.slice() };
+    });
+    var desc = [];
+    model.objects.forEach(function (o) {
+      if (followerSet[o.index]) return;
+      var p = model.parents[o.index], hops = 0;
+      while (p !== undefined && p !== null && hops++ < 64) {
+        if (followerSet[p]) { desc.push(o.index); break; }
+        p = model.parents[p];
+      }
+    });
+    desc.sort(function (a, b) { return rig.depth[a] - rig.depth[b]; });
+    desc.forEach(function (k) {
+      if (limbByUpper[k]) return;
+      var pw = worlds[model.parents[k]];
+      if (!pw) return;
+      var lr = locals[k] || ngbBindRotation(model, k);
+      worlds[k] = { r: nMul(pw.r, lr), t: nAdd(pw.t, nVec(pw.r, model.objects[k].info.translation)) };
+    });
+  }
   return worlds;
+}
+/* Detect "head follower" bones in an FK-bank model: a bone whose
+   bind world origin coincides with the head node's (the end of the
+   neck chain below the chest) and whose motion channel equals the
+   neck chain's composed local rotation — tracked to within 0.1
+   degrees at every sampled frame of at least one motion in which
+   the composed rotation actually varies (so a rigid attachment
+   with a constant channel can never qualify). Ayane's hood node is
+   the measured case (ayane / aya_a node 21, parented to the chest
+   at exactly the head node's bind origin, its channel the neck
+   ∘ head composition): the FK bank carries rotations only, so a
+   plain hierarchy composition leaves the hood behind whenever the
+   neck pitches — the head's origin arcs by (R_neck − I)·T_head
+   (up to ~0.016 m) while the hood's stays on the chest's arc, and
+   in two of her motions the channel itself deviates from the
+   composition by a constant ~10° / ~6°, so the crown and the back
+   of the head poke through the hood shell (measured: up to 31 of
+   the 42 hood-covered head vertices outside the shell, 0.011 m
+   proud, in frames of motions where the channel deviates or the
+   neck pitches; bind and the still-head motions sit at the bind
+   clearance of 6/42 within 0.001 m). The design the data encodes —
+   coincident bind origins, a channel equal to the head chain's
+   rotation — is a hood rigid with the HEAD; ngbPoseWorlds honours
+   it by copying the head node's world transform onto the follower
+   (see there). A follower whose subtree contains a limb upper is
+   refused: its descendants are IK-solved, not composed. */
+function ngbDetectHeadFollowers(model, rig, motionsBySlot, modeOf) {
+  if (rig.chest === null || rig.chest === undefined) return null;
+  var limbUppers = {};
+  (rig.limbs || []).forEach(function (l) { limbUppers[l.upper] = true; });
+  function detailChildren(k) {
+    return (model.children[k] || []).filter(function (c) { return model.objects[c].info.group === 1; });
+  }
+  var start = null;
+  detailChildren(rig.chest).forEach(function (c) {
+    if (start !== null || limbUppers[c] || c === rig.head) return;
+    if (detailChildren(c).length) start = c;
+  });
+  if (start === null) return null;
+  var chain = [start], cur = start;
+  while (true) {
+    var kids = detailChildren(cur);
+    if (!kids.length) break;
+    var cont = kids.filter(function (c) { return detailChildren(c).length > 0; });
+    var pool = cont.length ? cont : kids;
+    var next = pool.reduce(function (best, c) {
+      return nLen(model.objects[c].info.translation) > nLen(model.objects[best].info.translation) ? c : best;
+    }, pool[0]);
+    chain.push(next);
+    if (!detailChildren(next).length) break;
+    cur = next;
+  }
+  var headNode = chain[chain.length - 1];
+  var headOrigin = model.bindWorld[headNode];
+  if (!headOrigin) return null;
+  var fkIndex = {};
+  rig.fkBones.forEach(function (bone, i) { fkIndex[bone] = i; });
+  function localOf(values, bone) {
+    var i = fkIndex[bone];
+    return nEuler(values[3 + 3 * i] * NGB_UNIT, values[4 + 3 * i] * NGB_UNIT, values[5 + 3 * i] * NGB_UNIT);
+  }
+  function angleBetween(r1, r2) {
+    var m = nMul(nTranspose(r1), r2);
+    var c = Math.max(-1, Math.min(1, (m[0] + m[4] + m[8] - 1) / 2));
+    return Math.acos(c);
+  }
+  var slots = Object.keys(motionsBySlot).map(Number).filter(function (slot) { return modeOf(slot) === "fk"; });
+  if (!slots.length) return null;
+  var followers = null;
+  rig.fkBones.forEach(function (b) {
+    if (chain.indexOf(b) >= 0 || b === headNode) return;
+    var bo = model.bindWorld[b];
+    if (!bo) return;
+    var dx = bo[0] - headOrigin[0], dy = bo[1] - headOrigin[1], dz = bo[2] - headOrigin[2];
+    if (dx * dx + dy * dy + dz * dz > 0.0015 * 0.0015) return;
+    /* Refuse a follower whose subtree holds a limb upper. */
+    var refused = false;
+    model.objects.forEach(function (o) {
+      if (refused || !limbUppers[o.index]) return;
+      var p = model.parents[o.index], hops = 0;
+      while (p !== undefined && p !== null && hops++ < 64) { if (p === b) { refused = true; break; } p = model.parents[p]; }
+    });
+    if (refused) return;
+    var qualifies = false;
+    for (var si = 0; si < slots.length && !qualifies; si++) {
+      var motion = motionsBySlot[slots[si]];
+      var frames = [0, Math.floor(motion.frames / 4), Math.floor(motion.frames / 2),
+        Math.floor(motion.frames * 3 / 4), motion.frames];
+      var maxDev = 0, base = null, maxVar = 0;
+      for (var fi = 0; fi < frames.length; fi++) {
+        var values = ngbSampleMotion(motion, frames[fi]);
+        var composed = null;
+        chain.forEach(function (cb) {
+          var lr = localOf(values, cb);
+          composed = composed ? nMul(composed, lr) : lr;
+        });
+        var dev = angleBetween(localOf(values, b), composed);
+        if (dev > maxDev) maxDev = dev;
+        if (base === null) base = composed;
+        else { var va = angleBetween(base, composed); if (va > maxVar) maxVar = va; }
+      }
+      if (maxDev < 0.00175 && maxVar > 0.035) qualifies = true;
+    }
+    if (qualifies) {
+      followers = followers || {};
+      followers[b] = headNode;
+    }
+  });
+  return followers;
 }
 /* Posed parts in model space: rigid objects take their node's world
    transform; skinned (XYZB1) pieces blend their two joints
@@ -9126,7 +10643,9 @@ function ngbPosedParts(model, worlds) {
     parts.push({ obj: obj.index, positions: positions, normals: normals,
       uvs: data.uvs, colors: data.colors, submeshes: submeshes });
   });
+  ngbHangHoodTail(model, parts, worlds);
   ngbDrapeScarves(model, parts);
+  ngbDrapeHairTail(model, parts);
   return parts;
 }
 /* ---------- Ryu's scarf tail: a cloth sheet the game drapes ----------
@@ -9233,6 +10752,15 @@ function ngbNearestSurface(p, tris, dir) {
     var a = tris.pos[ia], b = tris.pos[ib], c = tris.pos[ic];
     if (!a || !b || !c) continue;
     ngbClosestOnTri(p[0], p[1], p[2], a, b, c, hit);
+    /* A degenerate triangle can make the closest-point division
+       0/0 and poison the search: the NaN record compares false
+       against everything, so each later triangle overwrites it
+       and the search degenerates to "the last triangle wins"
+       (measured on DOA2U's triangle soup, where two degenerate
+       triangles in the body set hid a cord vertex's true nearest
+       wall at 0.0003 m behind a 0.177 m false hit). A non-finite
+       closest point is never a nearest surface; skip it. */
+    if (!isFinite(hit[0]) || !isFinite(hit[1]) || !isFinite(hit[2])) continue;
     var dx = p[0] - hit[0], dy = p[1] - hit[1], dz = p[2] - hit[2];
     var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     var fx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
@@ -9345,12 +10873,21 @@ function ngbScarfSheets(model) {
   model._scarfSheets = sheets.length ? sheets : null;
   return model._scarfSheets;
 }
-/* Project the scarf sheets' interior vertices onto the posed body
-   surface (see the block comment above). Runs at the end of every
-   ngbPosedParts; a no-op for models without a sheet. */
-function ngbDrapeScarves(model, parts) {
-  var sheets = ngbScarfSheets(model);
-  if (!sheets) return;
+/* Project the given sheets' interior vertices onto the posed body
+   surface. Shared by the scarf drape (see the block comment above),
+   Rachel's ponytail drape and Ayane's hood-tail drape (see their
+   own block comments below). opts: { passes, excludeObj } — passes
+   repeats the projection per sheet (the body surface is static
+   during the call, so later passes only re-test the moved sheet
+   vertices); excludeObj drops every submesh of one object from the
+   surface (the ponytail's own head object: the tail is rigid with
+   it, so "inside the head" is authored, not a defect). A sheet may
+   carry `anchors`, a set of vertex indices that never move (the
+   ponytail's root rows, buried in the hair mass by construction). */
+function ngbDrapeSheets(model, parts, sheets, opts) {
+  var passes = (opts && opts.passes) || 1;
+  var excludeObj = opts && opts.excludeObj != null ? opts.excludeObj : null;
+  var dirFromCentroid = !!(opts && opts.dirFromCentroid);
   var sheetKey = {};
   sheets.forEach(function (sh) { sheetKey[sh.obj + ":" + sh.ordinal] = sh; });
   /* The sheets' posed bbox, padded: the only body triangles that
@@ -9382,6 +10919,7 @@ function ngbDrapeScarves(model, parts) {
     });
     part.submeshes.forEach(function (s) {
       if (sheetKey[part.obj + ":" + s.ordinal]) return;
+      if (excludeObj !== null && part.obj === excludeObj) return;
       var tris = s.triangles;
       for (var i = 0; i + 2 < tris.length; i += 3) {
         var a = part.positions[tris[i]], b = part.positions[tris[i + 1]], c = part.positions[tris[i + 2]];
@@ -9432,17 +10970,31 @@ function ngbDrapeScarves(model, parts) {
       if (nDot(n, nSub(v, centroid)) < 0) n = nScale(n, -1);
       outN[ix] = n;
     });
+    var anchors = sh.anchors || null;
     var moved = false;
-    sh.verts.forEach(function (ix) {
-      if (shared[ix]) return;
-      var v = part.positions[ix];
-      if (!v) return;
-      var hit = ngbNearestSurface(v, cand, outN[ix]);
-      if (hit && hit.sd < NGB_SCARF_INSIDE) {
-        part.positions[ix] = nAdd(hit.point, nScale(hit.normal, NGB_SCARF_LIFT));
-        moved = true;
-      }
-    });
+    for (var pass = 0; pass < passes; pass++) {
+      var movedThis = false;
+      sh.verts.forEach(function (ix) {
+        if (shared[ix] || (anchors && anchors[ix])) return;
+        var v = part.positions[ix];
+        if (!v) return;
+        /* The hair tail searches with the direction from the body
+           centroid instead of the sheet's own normal: measured at
+           Rachel's bind pose, six tail vertices beside the neck
+           read as inside by their own normal's facing tier while
+           the centroid direction (and a ray-parity test) reads
+           them outside — the sheet normal points along the body
+           there, not away from it. */
+        var dir = dirFromCentroid ? nUnit(nSub(v, centroid), [0, 0, -1]) : outN[ix];
+        var hit = ngbNearestSurface(v, cand, dir);
+        if (hit && hit.sd < NGB_SCARF_INSIDE) {
+          part.positions[ix] = nAdd(hit.point, nScale(hit.normal, NGB_SCARF_LIFT));
+          movedThis = true;
+        }
+      });
+      moved = moved || movedThis;
+      if (!movedThis) break;
+    }
     if (moved && part.normals) {
       /* Re-shade the moved sheet from its own triangles so the
          lighting follows the drape instead of the flat rest sheet. */
@@ -9457,12 +11009,533 @@ function ngbDrapeScarves(model, parts) {
         });
       }
       Object.keys(sums).forEach(function (ix) {
-        if (shared[ix]) return;
+        if (shared[ix] || (anchors && anchors[ix])) return;
         var s = sums[ix];
         part.normals[ix] = nUnit(s, part.normals[ix] || [0, 0, -1]);
       });
     }
   });
+}
+/* Project the scarf sheets' interior vertices onto the posed body
+   surface (see the block comment at ngbScarfSheets). Runs at the end
+   of every ngbPosedParts; a no-op for models without a sheet. */
+function ngbDrapeScarves(model, parts) {
+  var sheets = ngbScarfSheets(model);
+  if (!sheets) return;
+  ngbDrapeSheets(model, parts, sheets, null);
+}
+/* ---------- Rachel's ponytail: a head-rigid hair tail ----------
+   Rachel's ponytail tail is authored as two material layers of one
+   narrow sheet inside the head object (rei obj 4, submeshes 9 and
+   37: 104 vertices each, a 0.05 m wide strip running from the crown
+   at the model's top down the back to y 0.37, 0.45 m long). It is
+   rigid with the head — the KMD carries no hair bone and no strand
+   or cloth record for it (the only other hair pieces, obj 23/24,
+   are undrawn group-5 sheets) — so when a motion pitches the head,
+   the tail sweeps through the neck, shoulders and back. Measured
+   on the real ISO with the shipped pose path (ray-parity inside
+   test against every other drawn object): clean at bind, but
+   28-54 of its 208 vertices inside the body at sampled frames of
+   slots 1 / 2 / 9 / 10, up to 0.076 m deep; slot 3 is clean. The
+   game moves this hair at runtime; with no solver data to port,
+   the viewer applies the scarf treatment's projection to the tail
+   only: vertices found inside the posed body (the head object
+   itself excluded — the tail is rigid with it, so its root rows
+   sit inside the hair mass by construction and are anchored
+   besides) are projected onto the body surface, up to three
+   passes. Vertices already outside never move, so the bind pose
+   and clean motions bake byte-identically. Detection is geometric
+   and measured: a submesh of the object that reaches the model's
+   top qualifies when its bind vertices form a sheet at least
+   0.30 m tall, at most 0.08 m wide and 0.13 m thick, its top
+   within 0.03 m of the model's top and its centroid at least
+   0.03 m behind the centre plane. Over the 14 readable KMDs this
+   flags exactly rei obj 4 submeshes 9 and 37 and nothing else. */
+function ngbHairTailSheets(model) {
+  if (model._hairTailSheets !== undefined) return model._hairTailSheets;
+  model._hairTailSheets = null;
+  var bindPos = {}, objTop = {}, top = -Infinity;
+  model.objects.forEach(function (obj) {
+    if (obj.info.group !== 1 && obj.info.group !== 4 && !obj.eyeball) return;
+    var data = ngbObjectVertices(model, obj);
+    if (!data) return;
+    var off = model.bindWorld[obj.index];
+    bindPos[obj.index] = data.positions.map(function (v) {
+      return [v[0] + off[0], v[1] + off[1], v[2] + off[2]];
+    });
+    var t = -Infinity;
+    bindPos[obj.index].forEach(function (v) { if (v[1] > t) t = v[1]; });
+    objTop[obj.index] = t;
+    if (t > top) top = t;
+  });
+  var sheets = [];
+  model.objects.forEach(function (obj) {
+    var pos = bindPos[obj.index];
+    if (!pos || objTop[obj.index] < top - 0.02) return;
+    obj.order.forEach(function (ord, ordinal) {
+      if (!ngbExportable(model, obj, ordinal)) return;
+      var tris = ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal));
+      if (tris.length < 24) return;
+      var seen = {}, verts = [];
+      tris.forEach(function (ix) { if (!seen[ix]) { seen[ix] = true; verts.push(ix); } });
+      if (verts.length < 60) return;
+      var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      var cz = 0;
+      verts.forEach(function (ix) {
+        var v = pos[ix];
+        cz += v[2];
+        for (var a = 0; a < 3; a++) { if (v[a] < mn[a]) mn[a] = v[a]; if (v[a] > mx[a]) mx[a] = v[a]; }
+      });
+      if (mx[1] - mn[1] < 0.30 || mx[0] - mn[0] > 0.08 || mx[2] - mn[2] > 0.13) return;
+      if (mx[1] < top - 0.03 || cz / verts.length > -0.03) return;
+      var anchors = {};
+      verts.forEach(function (ix) { if (pos[ix][1] >= top - 0.06) anchors[ix] = true; });
+      sheets.push({ obj: obj.index, ordinal: ordinal, verts: verts, tris: tris, anchors: anchors });
+    });
+  });
+  model._hairTailSheets = sheets.length ? sheets : null;
+  return model._hairTailSheets;
+}
+function ngbDrapeHairTail(model, parts) {
+  var sheets = ngbHairTailSheets(model);
+  if (!sheets) return;
+  ngbDrapeSheets(model, parts, sheets, { passes: 3, excludeObj: sheets[0].obj, dirFromCentroid: true });
+  ngbEscapeHairTail(model, parts, sheets);
+}
+/* ---------- Rachel's ponytail: parity-verified escape ----------
+   The projection above cannot clear every vertex: the tail's tip
+   can wedge into the armpit fold, where the arm and torso surfaces
+   meet — the vertex sits essentially ON the union surface (signed
+   distance ~0) yet inside the body volume, and a pointwise
+   projection along either wall's normal slides it along the fold
+   without ever leaving the pocket. Measured on the real ISO after
+   the projection alone (two-ray parity against every other drawn
+   object, the same test the drape's own verification uses): slot 2
+   frame 630 keeps 2 of the 128 non-anchor tail vertices inside,
+   slot 9 frame 212 keeps 12, and a sweep over every third frame of
+   every remaining motion finds 62 frames with residue, worst 12.
+   The escape stage therefore tests insideness by ray parity
+   directly — a uniform grid over the posed body (the tail's own
+   object excluded) accelerates the casts — and moves ONLY the
+   vertices parity reads as inside, each to the closest landing
+   that parity reads as outside AND that is not sunk below a
+   nearby surface (a second, relaxed tier admits landings in the
+   fold gap itself, never deeper than 0.01 m below a surface).
+   Vertices parity reads as outside never move, so frames the
+   projection already clears — bind included — stay byte-identical.
+   Measured with this stage: the two reported frames and the full
+   every-third-frame sweep (1275 frames over slots 1/2/3/9/10/11)
+   all read 0 inside, with the largest single move 0.045 m. */
+var NGB_HAIR_PARITY_DIRS = [
+  nUnit([0.3, 0.87, 0.21], [0, 1, 0]),
+  nUnit([-0.44, 0.29, 0.68], [0, 0, 1])
+];
+function ngbHairRayStore(parts, excludeObj) {
+  var tris = [];
+  parts.forEach(function (part) {
+    if (part.obj === excludeObj) return;
+    var P = part.positions;
+    part.submeshes.forEach(function (sm) {
+      var T = sm.triangles;
+      for (var i = 0; i + 2 < T.length; i += 3) {
+        var a = P[T[i]], b = P[T[i + 1]], c = P[T[i + 2]];
+        if (!a || !b || !c) continue;
+        tris.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      }
+    });
+  });
+  var n = tris.length / 9, cell = 0.05;
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (var i = 0; i < n; i++) for (var k = 0; k < 3; k++) for (var a = 0; a < 3; a++) {
+    var v = tris[i * 9 + k * 3 + a];
+    if (v < mn[a]) mn[a] = v; if (v > mx[a]) mx[a] = v;
+  }
+  var grid = {};
+  for (var j = 0; j < n; j++) {
+    var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (var k2 = 0; k2 < 3; k2++) for (var a2 = 0; a2 < 3; a2++) {
+      var vv = tris[j * 9 + k2 * 3 + a2];
+      if (vv < lo[a2]) lo[a2] = vv; if (vv > hi[a2]) hi[a2] = vv;
+    }
+    var x0 = Math.floor((lo[0] - mn[0]) / cell), x1 = Math.floor((hi[0] - mn[0]) / cell);
+    var y0 = Math.floor((lo[1] - mn[1]) / cell), y1 = Math.floor((hi[1] - mn[1]) / cell);
+    var z0 = Math.floor((lo[2] - mn[2]) / cell), z1 = Math.floor((hi[2] - mn[2]) / cell);
+    for (var x = x0; x <= x1; x++) for (var y = y0; y <= y1; y++) for (var z = z0; z <= z1; z++) {
+      var key = x + "," + y + "," + z;
+      (grid[key] = grid[key] || []).push(j);
+    }
+  }
+  return { tris: tris, cell: cell, mn: mn, grid: grid };
+}
+function ngbHairRayCrossings(store, o, d, maxT) {
+  var tris = store.tris, cell = store.cell, mn = store.mn, grid = store.grid;
+  var cx = Math.floor((o[0] - mn[0]) / cell), cy = Math.floor((o[1] - mn[1]) / cell), cz = Math.floor((o[2] - mn[2]) / cell);
+  var step = [d[0] > 0 ? 1 : -1, d[1] > 0 ? 1 : -1, d[2] > 0 ? 1 : -1];
+  var tDelta = [Math.abs(cell / (d[0] || 1e-12)), Math.abs(cell / (d[1] || 1e-12)), Math.abs(cell / (d[2] || 1e-12))];
+  var tMax = [
+    d[0] !== 0 ? ((mn[0] + (step[0] > 0 ? (cx + 1) * cell : cx * cell)) - o[0]) / d[0] : Infinity,
+    d[1] !== 0 ? ((mn[1] + (step[1] > 0 ? (cy + 1) * cell : cy * cell)) - o[1]) / d[1] : Infinity,
+    d[2] !== 0 ? ((mn[2] + (step[2] > 0 ? (cz + 1) * cell : cz * cell)) - o[2]) / d[2] : Infinity];
+  var seen = {}, hits = [], t = 0, guard = 0;
+  while (t <= maxT && guard++ < 400) {
+    var arr = grid[cx + "," + cy + "," + cz];
+    if (arr) for (var ii = 0; ii < arr.length; ii++) {
+      var ti = arr[ii];
+      if (seen[ti]) continue;
+      seen[ti] = true;
+      var b = ti * 9;
+      var ax = tris[b], ay = tris[b + 1], az = tris[b + 2];
+      var e1x = tris[b + 3] - ax, e1y = tris[b + 4] - ay, e1z = tris[b + 5] - az;
+      var e2x = tris[b + 6] - ax, e2y = tris[b + 7] - ay, e2z = tris[b + 8] - az;
+      var px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x;
+      var det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-12) continue;
+      var inv = 1 / det;
+      var tx = o[0] - ax, ty = o[1] - ay, tz = o[2] - az;
+      var u = (tx * px + ty * py + tz * pz) * inv;
+      if (u < -1e-9 || u > 1 + 1e-9) continue;
+      var qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+      var v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv;
+      if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+      var tt = (e2x * qx + e2y * qy + e2z * qz) * inv;
+      if (tt > 1e-5 && tt <= maxT) hits.push(tt);
+    }
+    if (tMax[0] <= tMax[1] && tMax[0] <= tMax[2]) { cx += step[0]; t = tMax[0]; tMax[0] += tDelta[0]; }
+    else if (tMax[1] <= tMax[2]) { cy += step[1]; t = tMax[1]; tMax[1] += tDelta[1]; }
+    else { cz += step[2]; t = tMax[2]; tMax[2] += tDelta[2]; }
+  }
+  hits.sort(function (a, b2) { return a - b2; });
+  var out = [];
+  for (var h = 0; h < hits.length; h++) if (!out.length || hits[h] - out[out.length - 1] > 1e-6) out.push(hits[h]);
+  return out;
+}
+function ngbHairInside(store, p) {
+  for (var i = 0; i < NGB_HAIR_PARITY_DIRS.length; i++) {
+    if (ngbHairRayCrossings(store, p, NGB_HAIR_PARITY_DIRS[i], 3).length % 2 === 0) return false;
+  }
+  return true;
+}
+function ngbEscapeHairTail(model, parts, sheets) {
+  var tailObj = sheets[0].obj;
+  var part = null;
+  parts.forEach(function (p) { if (p.obj === tailObj) part = p; });
+  if (!part) return;
+  /* Unique non-anchor positions across the sheets (the two layers
+     are coincident; an escape decision is a function of position
+     and body geometry only, so both layers land identically). */
+  var anchors = {};
+  sheets.forEach(function (sh) { Object.keys(sh.anchors || {}).forEach(function (ix) { anchors[ix] = true; }); });
+  var uniq = {}, uniqList = [];
+  sheets.forEach(function (sh) {
+    sh.verts.forEach(function (ix) {
+      if (anchors[ix]) return;
+      var v = part.positions[ix];
+      if (!v) return;
+      var key = Math.round(v[0] * 1e6) + "," + Math.round(v[1] * 1e6) + "," + Math.round(v[2] * 1e6);
+      if (!uniq[key]) { uniq[key] = { p: v, verts: [] }; uniqList.push(uniq[key]); }
+      uniq[key].verts.push(ix);
+    });
+  });
+  if (!uniqList.length) return;
+  /* Cheap pre-test on a boxed surface set: parity residue can only
+     sit within the fold neighbourhood of the body surface (after
+     the projection every measured residue vertex was within
+     0.034 m of it); when every tail vertex is farther than 0.06 m
+     from the body the escape cannot have anything to do. */
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  uniqList.forEach(function (u) {
+    for (var a = 0; a < 3; a++) { if (u.p[a] < mn[a]) mn[a] = u.p[a]; if (u.p[a] > mx[a]) mx[a] = u.p[a]; }
+  });
+  for (var a2 = 0; a2 < 3; a2++) { mn[a2] -= 0.08; mx[a2] += 0.08; }
+  var bPos = [], bNor = [], bIdx = [];
+  parts.forEach(function (pt) {
+    if (pt.obj === tailObj) return;
+    var base = bPos.length;
+    pt.positions.forEach(function (v) { bPos.push(v); });
+    if (pt.normals) pt.normals.forEach(function (v) { bNor.push(v); });
+    pt.submeshes.forEach(function (sm) {
+      var T = sm.triangles;
+      for (var i = 0; i + 2 < T.length; i += 3) {
+        var a = pt.positions[T[i]], b = pt.positions[T[i + 1]], c = pt.positions[T[i + 2]];
+        if (!a || !b || !c) continue;
+        if (Math.max(a[0], b[0], c[0]) < mn[0] || Math.min(a[0], b[0], c[0]) > mx[0] ||
+            Math.max(a[1], b[1], c[1]) < mn[1] || Math.min(a[1], b[1], c[1]) > mx[1] ||
+            Math.max(a[2], b[2], c[2]) < mn[2] || Math.min(a[2], b[2], c[2]) > mx[2]) continue;
+        bIdx.push(base + T[i], base + T[i + 1], base + T[i + 2]);
+      }
+    });
+  });
+  if (!bIdx.length) return;
+  var tset = ngbTriSet(bPos, bNor.length === bPos.length ? bNor : null, bIdx);
+  tset.reach = 1e9;
+  var near = false;
+  for (var u2 = 0; u2 < uniqList.length; u2++) {
+    var hh = ngbNearestSurface(uniqList[u2].p, tset);
+    if (hh && hh.dist < 0.06) { near = true; break; }
+  }
+  if (!near) return;
+  var store = ngbHairRayStore(parts, tailObj);
+  var movedSheets = {};
+  uniqList.forEach(function (u) {
+    if (!ngbHairInside(store, u.p)) return;
+    var p = u.p;
+    var h1 = ngbNearestSurface(p, tset);
+    if (!h1) return;
+    var dirs = [];
+    function pushDir(d) {
+      var l = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      if (l > 1e-9) dirs.push([d[0] / l, d[1] / l, d[2] / l]);
+    }
+    pushDir(h1.normal);
+    pushDir([p[0] - h1.point[0], p[1] - h1.point[1], p[2] - h1.point[2]]);
+    [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+     [1, 0, 1], [1, 0, -1], [-1, 0, 1], [-1, 0, -1], [0, 1, 1], [0, 1, -1]].forEach(pushDir);
+    var steps = [0.004, 0.008, 0.012, 0.02, 0.03, 0.045, 0.065, 0.09];
+    var cands = [];
+    dirs.forEach(function (d) {
+      var hits = ngbHairRayCrossings(store, p, d, 0.12);
+      if (hits.length) cands.push({ d: d, st: hits[0] + 0.0028 });
+      if (hits.length > 1) cands.push({ d: d, st: hits[1] + 0.0028 });
+      steps.forEach(function (st) { cands.push({ d: d, st: st }); });
+    });
+    cands.sort(function (a, b) { return a.st - b.st; });
+    var best = null, tested = 0;
+    for (var ci = 0; ci < cands.length; ci++) {
+      if (tested++ > 140) break;
+      var q = [p[0] + cands[ci].d[0] * cands[ci].st, p[1] + cands[ci].d[1] * cands[ci].st, p[2] + cands[ci].d[2] * cands[ci].st];
+      if (ngbHairInside(store, q)) continue;
+      var hq = ngbNearestSurface(q, tset);
+      if (hq && hq.sd < -0.002 && hq.dist < 0.06) continue;
+      best = q; break;
+    }
+    if (!best) {
+      for (var cj = 0; cj < cands.length; cj++) {
+        var q2 = [p[0] + cands[cj].d[0] * cands[cj].st, p[1] + cands[cj].d[1] * cands[cj].st, p[2] + cands[cj].d[2] * cands[cj].st];
+        if (ngbHairInside(store, q2)) continue;
+        var hq2 = ngbNearestSurface(q2, tset);
+        if (hq2 && hq2.sd < -0.01 && hq2.dist < 0.06) continue;
+        best = q2; break;
+      }
+    }
+    if (!best) return;
+    u.verts.forEach(function (ix) { part.positions[ix] = best; });
+    sheets.forEach(function (sh) {
+      if (sh.verts.some(function (ix) { return u.verts.indexOf(ix) >= 0; })) movedSheets[sh.ordinal] = sh;
+    });
+  });
+  /* Re-shade each sheet the escape moved, from its own triangles,
+     exactly as the projection's re-shade does. */
+  Object.keys(movedSheets).forEach(function (key) {
+    var sh = movedSheets[key];
+    if (!part.normals) return;
+    var sums = {};
+    sh.tris.forEach(function (ix) { sums[ix] = [0, 0, 0]; });
+    for (var t = 0; t + 2 < sh.tris.length; t += 3) {
+      var a = part.positions[sh.tris[t]], b = part.positions[sh.tris[t + 1]], c = part.positions[sh.tris[t + 2]];
+      if (!a || !b || !c) continue;
+      var n = nCross(nSub(b, a), nSub(c, a));
+      [sh.tris[t], sh.tris[t + 1], sh.tris[t + 2]].forEach(function (ix) {
+        sums[ix][0] += n[0]; sums[ix][1] += n[1]; sums[ix][2] += n[2];
+      });
+    }
+    Object.keys(sums).forEach(function (ix) {
+      if (anchors[ix]) return;
+      part.normals[ix] = nUnit(sums[ix], part.normals[ix] || [0, 0, -1]);
+    });
+  });
+}
+/* ---------- Ayane's hood tail: a chest-rigid cloth sheet ----------
+   The cloth hanging behind Ayane's hood is the back rows of the
+   chest object's cape submesh (ayane / aya_a obj 2 submesh 4): a
+   regular 7-wide grid — an anchor row at the cape's back edge
+   (bind y ~0.40) and three free rows below it (y 0.358 / 0.309 /
+   0.261, z <= -0.085) — hanging down the back. It has no bone of
+   its own and there is no cloth record in the KMD (the hood's
+   dedicated bone, node 21, drives only the hood shell and its
+   channel is the head's rotation composed in chest space; the
+   tail is not part of it), so the sheet follows the chest
+   rigidly: it never penetrates (measured on the real ISO: 0 of
+   21 vertices inside at bind and across motion 001, floating a
+   constant ~0.03 m off the back), but when the torso pitches it
+   keeps its bind orientation relative to the chest and juts out
+   behind her like a stiff board instead of hanging. The game's
+   runtime cloth is not in the data, so the viewer approximates
+   the hang: each free row's direction is counter-rotated by a
+   progressive fraction (K = 0.65 of the chest's rotation away
+   from bind, a third of it per row from the anchor down) of the
+   chest's world rotation, keeping every row's authored length
+   and shape; the scarf projection then runs as a backstop so the
+   hung sheet still cannot enter the body. At bind the chest
+   rotation is the identity, so the bind pose is byte-identical.
+   Measured with the prototype of this exact math: motion 001's
+   tip segment sits 14-24 degrees from straight down across the
+   motion (61 degrees rigid at the last frame), the sheet's
+   minimum clearance to the back shrinks from a constant
+   0.030 m float to contact distance at the bent frames, and no
+   vertex enters the body at any sampled frame. Detection is
+   geometric and measured (see ngbHoodTail): over the 14 readable
+   KMDs it flags exactly ayane / aya_a obj 2 submesh 4. */
+var NGB_HOOD_HANG_K = 0.65;
+function nAxisAngle(m) {
+  var tr = m[0] + m[4] + m[8];
+  var angle = Math.acos(Math.min(1, Math.max(-1, (tr - 1) / 2)));
+  if (angle < 1e-9) return { axis: [1, 0, 0], angle: 0 };
+  var axis = [m[7] - m[5], m[2] - m[6], m[3] - m[1]];
+  var l = nLen(axis);
+  if (l < 1e-9) return { axis: [1, 0, 0], angle: angle };
+  return { axis: nScale(axis, 1 / l), angle: angle };
+}
+function nRotAxis(axis, angle) {
+  var x = axis[0], y = axis[1], z = axis[2];
+  var c = Math.cos(angle), s = Math.sin(angle), C = 1 - c;
+  return [c + x * x * C, x * y * C - z * s, x * z * C + y * s,
+          y * x * C + z * s, c + y * y * C, y * z * C - x * s,
+          z * x * C - y * s, z * y * C + x * s, c + z * z * C];
+}
+function nRotBetween(a, b) {
+  var ax = nCross(a, b), s = nLen(ax), c = nDot(a, b);
+  if (s < 1e-9) {
+    if (c > 0) return N_IDENT.slice();
+    return nRotAxis(nUnit(nCross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]), [1, 0, 0]), Math.PI);
+  }
+  return nRotAxis(nScale(ax, 1 / s), Math.atan2(s, c));
+}
+function ngbHoodTail(model) {
+  if (model._hoodTail !== undefined) return model._hoodTail;
+  model._hoodTail = null;
+  var scarfKey = {};
+  (ngbScarfSheets(model) || []).forEach(function (sh) { scarfKey[sh.obj + ":" + sh.ordinal] = true; });
+  var bindPos = {}, top = -Infinity;
+  model.objects.forEach(function (obj) {
+    if (obj.info.group !== 1 && obj.info.group !== 4 && !obj.eyeball) return;
+    var data = ngbObjectVertices(model, obj);
+    if (!data) return;
+    var off = model.bindWorld[obj.index];
+    bindPos[obj.index] = data.positions.map(function (v) {
+      return [v[0] + off[0], v[1] + off[1], v[2] + off[2]];
+    });
+    bindPos[obj.index].forEach(function (v) { if (v[1] > top) top = v[1]; });
+  });
+  var found = null;
+  model.objects.forEach(function (obj) {
+    if (found) return;
+    var pos = bindPos[obj.index];
+    if (!pos || obj.skinned || obj.info.group !== 1) return;
+    var omn = [Infinity, Infinity, Infinity], omx = [-Infinity, -Infinity, -Infinity];
+    pos.forEach(function (v) {
+      for (var a = 0; a < 3; a++) { if (v[a] < omn[a]) omn[a] = v[a]; if (v[a] > omx[a]) omx[a] = v[a]; }
+    });
+    if (omx[1] > top - 0.10 || omx[1] - omn[1] < 0.25 || omx[0] - omn[0] < 0.25) return;
+    obj.order.forEach(function (ord, ordinal) {
+      if (found || scarfKey[obj.index + ":" + ordinal]) return;
+      if (!ngbExportable(model, obj, ordinal)) return;
+      var tris = ngbStripTriangles(ngbSubmeshIndices(model, obj, ordinal));
+      if (tris.length < 24) return;
+      var seen = {}, verts = [];
+      tris.forEach(function (ix) { if (!seen[ix]) { seen[ix] = true; verts.push(ix); } });
+      var sheet = verts.filter(function (ix) {
+        return pos[ix][2] <= -0.085 && pos[ix][1] >= top - 0.50 && pos[ix][1] <= top - 0.33;
+      });
+      if (sheet.length < 15 || sheet.length > 45) return;
+      var sorted = sheet.slice().sort(function (a, b) { return pos[b][1] - pos[a][1]; });
+      var rows = [];
+      sorted.forEach(function (ix) {
+        var last = rows[rows.length - 1];
+        if (last && Math.abs(pos[last[0]][1] - pos[ix][1]) <= 0.02) last.push(ix);
+        else rows.push([ix]);
+      });
+      if (rows.length < 4) return;
+      var uniform = rows.every(function (r) {
+        return r.length >= 5 && r.length <= 9 && r.length === rows[0].length;
+      });
+      if (!uniform) return;
+      var anchorBand = verts.filter(function (ix) {
+        return pos[ix][2] <= -0.085 && pos[ix][1] > top - 0.33 && pos[ix][1] <= top - 0.28;
+      });
+      if (anchorBand.length < 5) return;
+      var sx = 0;
+      sheet.forEach(function (ix) { sx += pos[ix][0]; });
+      if (Math.abs(sx / sheet.length - (omn[0] + omx[0]) / 2) > 0.03) return;
+      function centroidOf(idxs) {
+        var c = [0, 0, 0];
+        idxs.forEach(function (ix) { c[0] += pos[ix][0]; c[1] += pos[ix][1]; c[2] += pos[ix][2]; });
+        return nScale(c, 1 / idxs.length);
+      }
+      var freeVerts = [];
+      rows.slice(1).forEach(function (r) { r.forEach(function (ix) { freeVerts.push(ix); }); });
+      /* Only the tail grid's own triangles (every vertex in the
+         anchor or a free row) go to the drape: the cape shares the
+         submesh, and its authored normals must not be re-shaded
+         when the tail moves. */
+      var tailSet = {};
+      rows[0].forEach(function (ix) { tailSet[ix] = true; });
+      freeVerts.forEach(function (ix) { tailSet[ix] = true; });
+      var tailTris = [];
+      for (var t = 0; t + 2 < tris.length; t += 3) {
+        if (tailSet[tris[t]] && tailSet[tris[t + 1]] && tailSet[tris[t + 2]])
+          tailTris.push(tris[t], tris[t + 1], tris[t + 2]);
+      }
+      found = {
+        obj: obj.index, ordinal: ordinal, tris: tailTris,
+        anchorRow: rows[0], rows: rows.slice(1), freeVerts: freeVerts,
+        bindAnchor: centroidOf(rows[0]),
+        bindRows: rows.slice(1).map(centroidOf)
+      };
+    });
+  });
+  model._hoodTail = found;
+  return model._hoodTail;
+}
+function ngbHangHoodTail(model, parts, worlds) {
+  var tail = ngbHoodTail(model);
+  if (!tail) return;
+  var part = null;
+  parts.forEach(function (p) { if (p.obj === tail.obj) part = p; });
+  if (!part) return;
+  var wld = worlds[tail.obj];
+  if (!wld) return;
+  var R = wld.r;
+  var aa = nAxisAngle(R);
+  function centroidOf(idxs) {
+    var c = [0, 0, 0];
+    idxs.forEach(function (ix) {
+      var v = part.positions[ix];
+      c[0] += v[0]; c[1] += v[1]; c[2] += v[2];
+    });
+    return nScale(c, 1 / idxs.length);
+  }
+  var prevBind = tail.bindAnchor;
+  var prevNew = centroidOf(tail.anchorRow);
+  /* At bind the chest rotation is the identity and the hang must
+     leave the pose byte-identical; skip the (then meaningless)
+     counter-rotation arithmetic entirely below a microradian. */
+  var hangRows = aa.angle >= 1e-6 ? tail.rows : [];
+  hangRows.forEach(function (rowIx, ri) {
+    var curC = centroidOf(rowIx);
+    var bindDir = nSub(tail.bindRows[ri], prevBind);
+    var L = nLen(bindDir);
+    var rigidDir = nUnit(nVec(R, nUnit(bindDir, [0, -1, 0])), [0, -1, 0]);
+    var frac = NGB_HOOD_HANG_K * (ri + 1) / tail.rows.length;
+    var counter = nRotAxis(aa.axis, -frac * aa.angle);
+    var newDir = nUnit(nVec(counter, rigidDir), rigidDir);
+    var curDir = nUnit(nSub(curC, prevNew), rigidDir);
+    var rot = nRotBetween(curDir, newDir);
+    var target = nAdd(prevNew, nScale(newDir, L));
+    var rotC = nAdd(prevNew, nVec(rot, nSub(curC, prevNew)));
+    var shift = nSub(target, rotC);
+    rowIx.forEach(function (ix) {
+      part.positions[ix] = nAdd(nAdd(prevNew, nVec(rot, nSub(part.positions[ix], prevNew))), shift);
+      if (part.normals) part.normals[ix] = nVec(rot, part.normals[ix]);
+    });
+    prevBind = tail.bindRows[ri];
+    prevNew = target;
+  });
+  var sheetVerts = tail.anchorRow.concat(tail.freeVerts);
+  var anchorSet = {};
+  tail.anchorRow.forEach(function (ix) { anchorSet[ix] = true; });
+  ngbDrapeSheets(model, parts, [{
+    obj: tail.obj, ordinal: tail.ordinal, verts: sheetVerts, tris: tail.tris, anchors: anchorSet
+  }], null);
 }
 function ngbSmoothedNormalsFromParts(model, obj, positions) {
   var sums = positions.map(function () { return [0, 0, 0]; });
@@ -10322,43 +12395,40 @@ NgbSession._init = function (session, fighter, outfitId, kmdBytes, bankBytesList
       delete trackCounts[slot];
     });
   }
-  /* Ryu exclusion (user's instruction, 2026-12-06): motion ID 000 is
-     not offered, and neither is any other motion whose decoded track
-     data is identical to 000's in full. Identity is judged on the
-     parsed track data itself (every track's keys), never on IDs or
-     names, so byte-level duplicates under different IDs — including
-     IDs that merely share a bank offset — all go. Other characters'
-     catalogs are untouched. */
-  if (fighter === "ryu" && motionsBySlot[0]) {
-    var refData = JSON.stringify([motionsBySlot[0].frames, motionsBySlot[0].tracks]);
-    Object.keys(motionsBySlot).forEach(function (k) {
-      var slot = Number(k);
-      var m = motionsBySlot[slot];
-      if (JSON.stringify([m.frames, m.tracks]) === refData) {
-        delete catalog[slot];
-        delete motionsBySlot[slot];
-        delete trackCounts[slot];
-      }
-    });
-  }
-  /* Murai exclusion (user's instruction, 2026-12-06): same treatment
-     as Ryu above — motion ID 000 is not offered, and neither is any
-     other motion whose decoded track data is identical to 000's in
-     full. Identity is judged on the parsed track data itself (every
-     track's keys), never on IDs or names. His single bank sits at
-     base 0, so the picker IDs are the slot numbers themselves. Other
-     characters' catalogs are untouched. */
-  if (fighter === "murai" && motionsBySlot[0]) {
-    var muraiRefData = JSON.stringify([motionsBySlot[0].frames, motionsBySlot[0].tracks]);
-    Object.keys(motionsBySlot).forEach(function (k) {
-      var slot = Number(k);
-      var m = motionsBySlot[slot];
-      if (JSON.stringify([m.frames, m.tracks]) === muraiRefData) {
-        delete catalog[slot];
-        delete motionsBySlot[slot];
-        delete trackCounts[slot];
-      }
-    });
+  /* Ryu / Murai exclusions (user's instruction, 2026-12-06;
+     lifted 2026-12-12 so the poses could be re-checked through
+     the current pose path, then reinstated the same day at the
+     user's instruction: the re-check confirmed on device that
+     the poses now draw correctly, but they are not wanted after
+     all): motion ID 000 and every motion whose decoded track
+     data is identical to 000's are not offered. Measured on the
+     real ISO with this identity test (same frame count and the
+     same decoded key lists on every track): Ryu's bank holds
+     1890 motions, of which 1633 are 000 itself or an exact
+     duplicate, leaving a catalog of 257; Murai's holds 801, of
+     which 754, leaving 47. The 2026-12-12 probe also verified
+     every such duplicate samples frame-for-frame identically
+     to 000. The banks themselves are parsed whole; only the
+     catalog entries go. Murai's nunchaku is unaffected: the
+     duplicates' weapon-bank records are the 1-frame fillers, so
+     the grip measurement below still runs over exactly the 33
+     authored motions and yields the same grip as with the full
+     set (verified 2026-12-12). The Ayane and Rachel exclusions
+     above are NOT affected and stay. */
+  if (fighter === "ryu" || fighter === "murai") {
+    var ngbRef0 = motionsBySlot[0];
+    if (ngbRef0) {
+      var ngbRefKey = JSON.stringify([ngbRef0.frames, ngbRef0.tracks]);
+      Object.keys(motionsBySlot).forEach(function (k) {
+        var m = motionsBySlot[k];
+        if (JSON.stringify([m.frames, m.tracks]) === ngbRefKey) {
+          var slot = Number(k);
+          delete catalog[slot];
+          delete motionsBySlot[slot];
+          delete trackCounts[slot];
+        }
+      });
+    }
   }
   /* Eyeballs (Rachel / Ayane; measured on the real ISO, 2026-12-06):
      their face textures paint no open eye — Rachel's face texture
@@ -10411,6 +12481,13 @@ NgbSession._init = function (session, fighter, outfitId, kmdBytes, bankBytesList
     if (n === 3 + 3 * rig.fkBones.length) return "fk";
     return "none";
   };
+  /* Head followers (Ayane's hood; see ngbDetectHeadFollowers):
+     detected from the model's bind origins and the bank's own
+     channels, so both of Ayane's costumes qualify from their own
+     data and no other fighter does. Set before the bind worlds are
+     composed below; at bind the follower's world already equals
+     the head's, so the bind pose is unchanged. */
+  rig.headFollowers = ngbDetectHeadFollowers(model, rig, motionsBySlot, session._modeOf);
   /* Bind-pose channel values (all zero). The FK layout reads
      values[3 + 3*i .. 5 + 3*i] per fkBone, so the array must cover
      3 + 3 * fkBones.length entries — a fixed 64 ran short for the

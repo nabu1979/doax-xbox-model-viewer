@@ -884,7 +884,76 @@
     function doaxCacheKey(isoKey, charKey, outfitId) {
       return "v4|doax|" + isoKey + "|" + charKey + "|" + outfitId;
     }
-    /* Fighting key v39: v38 char records predate DOA3 かすみ's
+    /* Fighting key v44: v43 GLBs run the strand depenetration
+       solver on Helena's hel05 / hel07 chest cords, which made
+       those two outfits bake several times slower than every
+       other outfit on device (the playback slowdown the user
+       reported). Per the user's decision the cords no longer
+       run any penetration solve at all: a plain gravity drape
+       keeps the sewn root end at its skinned position and
+       hangs each cross-section ring straight down at its
+       entry spacing, keeping the ring's cross-section offsets
+       — root fixed, lengths kept, no body readings, cost
+       linear in the cord's size. Full non-penetration is
+       explicitly not promised for these cords any more; the
+       measured bake time is back at the level of outfits the
+       pass does not touch (see DATA-PLAN). The solver itself
+       still runs for the other gate-admitted costumes
+       (DOA3 Kasumi's skirt panels, DOA3 Tina outfit 3).
+       Never serve v43 again.
+       (v43: v42 GLBs carry the first real-surface
+       pass, whose crossing cycles scan the whole candidate
+       surface every round (the device slowdown reported for
+       hel05 / hel07 only) and whose pointwise stages cannot move
+       a cord section threaded through the torso or sandwiched
+       under the dress shells. The pass now serves its crossing
+       tests from a spatial grid and adds a budgeted particle
+       resolve stage (rigid cluster moves along the crossed
+       walls and along their tangents, parity ray exits, verified
+       escapes, best-checkpoint arbitration against the
+       stage-entry state), cutting the named worst frames' deep
+       crossings by 60-100% and the two outfits' bake times by
+       roughly 2-4x in the build VM (see DATA-PLAN). Never serve
+       v42 again.
+       (v42: v41 GLBs bake Helena's hel05 / hel07
+       chest cords against a phantom body surface — the strand
+       depenetration built its triangles from consecutive position
+       triples, but fighting parts are indexed meshes whose real
+       triangles live in their subsets' index lists, so the pass
+       projected the cords out of a surface that is not the
+       rendered one and the cords kept crossing the real surface
+       (measured against the real triangles at motion 605 frame
+       116: 107 of obj 9's 312 triangles crossing, 64 vertices
+       inside — reported on device as still penetrating, in 605
+       and in motions beyond 603 / 605). The pass now builds the
+       real indexed surface, adds a triangle-crossing elimination
+       stage (push rounds and settles in cycles, landings verified
+       against the surface, per-vertex travel in the stage capped
+       at 6 cm, and a do-no-harm check that discards a cycle
+       result measuring worse than the state it started from),
+       and re-shades over the real faces. Measured with
+       the real triangles at the reported frames (603 frame 102,
+       605 frame 116, both outfits): zero cord triangles cross the
+       body and no vertex sits inside the body volume (generalized
+       winding = 0); four obj-9 vertices at 605 frame 116 still
+       read 2.3 mm inside against the nearest surface, the
+       curved-landing residue class. Other motions improve but
+       are not all penetration-free yet — deep-fold and
+       through-torso frames keep residual crossings (see
+       DATA-PLAN). Never serve v41 again.)
+       (v41: v40 GLBs bake Helena's hel05 / hel07
+       chest cords unprojected whenever the session's first baked
+       frame was not a hanging-straight pose — the strand
+       depenetration gate read world-axis spans off that one frame
+       and locked its verdict in, so a swung cord's thickened axis
+       box failed the gate and no frame of the session was ever
+       projected (motion 605 frame 116 reported still penetrating
+       on device). The gate now reads oriented (PCA) spans and is
+       re-evaluated while it has admitted nothing, and a verified
+       escape stage frees the vertices the pointwise projection
+       leaves wedged between two walls (motion 603 ticks 345 /
+       445). Never serve v40 again.
+       (v39: v38 char records predate DOA3 かすみ's
        kas10 costume (outfit 10) and DOA3 ヒトミ's kor07 costume
        (outfit 7) — menu-external pairs the executable's costume-ID
        table registers but its menu tables never list, appended at
@@ -1213,9 +1282,9 @@
        v4, whose char records carry no hairGroups, so a v4 entry
        would keep presenting the combined (costume × hair) entries
        as separate outfits instead of one costume with a separate
-       hair selection.)))))))))))))))))))))))))) */
+       hair selection.))))))))))))))))))))))))))) */
     function fightCacheKey(isoKey, titleId, fighter, outfitId) {
-      return "v39|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "v44|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     /* DOAX: readCharacter result, from cache when possible. Resolves
        {res, fromCache} on a miss and {cached, fromCache:true} on a hit:
@@ -1295,7 +1364,24 @@
        are untouched.
        Resolves {session, fromCache} or {cached, fromCache:true}. */
     function ngbCacheKey(isoKey, fighter, outfitId) {
-      return "ngb-v21|ngb|" + isoKey + "|" + fighter + "|" + outfitId;
+      /* v25 (2026-12-12): v24 GLBs bake Rachel's ponytail with up
+         to 12 of its 128 non-anchor vertices still inside the body
+         by ray parity (the projection cannot leave the armpit
+         fold's pocket; a parity-verified escape stage now runs
+         after it), and Ayane's hood shell on the chest's arc
+         instead of the head's world transform, so her crown pokes
+         through it whenever the neck pitches (the hood node is now
+         detected as a head follower and posed with the head node's
+         world). Never serve v24 again.
+         (v24: v23 (2026-12-12): Ryu's and Murai's 2026-12-06 motion
+         exclusions are reinstated (the same-day restore was
+         confirmed on device to draw correctly, but the poses are
+         not wanted after all), so v22 entries carry the full
+         restored catalogs (Ryu 1890 / Murai 801 instead of
+         257 / 47) and must not be reused.
+         (v22: the exclusions were lifted, so v21 entries carried
+         pre-restore catalogs.)) */
+      return "ngb-v25|ngb|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     function fetchNgbSession(titleId, fighter, outfitId) {
       var entry0 = S.discs[titleId];
