@@ -22,6 +22,16 @@
 //   running). The client upserts this row during the pass (not only
 //   at the end), so Muse can read back through
 //   listClosetGenerationStatus whether generation has finished.
+// - mesh_diagnostics: one row per runtime lined-pair census report
+//   the client sends for a DOA2U costume with no table entry (the
+//   bas05 jacket investigation): the census's own per-object /
+//   per-subset measurements on the device's real ISO data — base
+//   textures, coincident-pair tallies, the orientation audit's
+//   normal/facing statistics, which repairs were marked, and
+//   whether they actually fired at bake time — stored as one
+//   formatted plain-text report per costume session, so Muse can
+//   read back through listMeshDiagnostics exactly what the
+//   detection saw instead of guessing at the next fix.
 // - closet_images: one row per generated closet rack image kept as
 //   a space asset (the image bytes themselves live in ctx.blobs
 //   under `blobKey`). The user explicitly permitted (2026-12-07)
@@ -32,6 +42,17 @@
 //   what is already kept, uploads each newly generated image, and
 //   backfills images it holds only locally. Muse reads the kept
 //   set back through listClosetImages.
+// - model_textures: one row per real texture image the client
+//   reports for a model stem (the image bytes themselves live in
+//   ctx.blobs under `blobKey`). Currently used only for ein06
+//   (DOA2U アイン衣装06): when ein06 is opened, the client sends
+//   the actual images of every texture obj 4's subsets use
+//   (tex21–tex40), so Muse can read them back through
+//   listModelTextures / getModelTexture and identify — from the
+//   real images, not aggregates — which texture the flat white
+//   rectangular faces on the jacket front are drawn with. The
+//   user explicitly approved this diagnostic upload
+//   (2026-12-25: 「そうしてね」). Upserted per (stem, texIndex).
 
 import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
@@ -90,6 +111,47 @@ export const closetImages = sqliteTable(
     uniqueIndex("closet_images_iso_costume_unique").on(
       table.isoKey,
       table.costumeId,
+    ),
+  ],
+);
+
+export const meshDiagnostics = sqliteTable("mesh_diagnostics", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  stem: text("stem").notNull(),
+  title: text("title").notNull(),
+  character: text("character").notNull(),
+  report: text("report").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const modelTextures = sqliteTable(
+  "model_textures",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    stem: text("stem").notNull(),
+    texIndex: integer("tex_index").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    blobKey: text("blob_key").notNull(),
+    byteSize: integer("byte_size").notNull(),
+    // The PNG bytes, base64-encoded, are also kept in the row
+    // itself: ctx.blobs can mint a URL and report metadata but
+    // offers no byte-read, so getModelTexture returns the image
+    // data (base64) from this column.
+    imageBase64: text("image_base64").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("model_textures_stem_tex_unique").on(
+      table.stem,
+      table.texIndex,
     ),
   ],
 );

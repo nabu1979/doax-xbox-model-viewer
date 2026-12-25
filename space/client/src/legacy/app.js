@@ -658,6 +658,110 @@
       }).join("\n\n");
     }
 
+    /* ================= mesh diagnostics (server-side history) =================
+       The runtime lined-pair census's reports of what it
+       measured on this device's ISO (pipeline.js sends one per
+       DOA2U costume session with no table entry: per object /
+       subset / texture — pair tallies, normal-vs-facing
+       statistics, marked repairs, and whether they fired at
+       bake). Stored server-side like the error log, read back
+       here and through the space's listMeshDiagnostics action,
+       so the next fix for a defect like bas05's belly band is
+       chosen from measurements, not from another guess. */
+    var meshDiagCache = [];
+    function refreshMeshDiag() {
+      var bridge = serverLogBridge();
+      if (!bridge || !bridge.listMeshDiagnostics) return Promise.resolve(meshDiagCache);
+      return bridge.listMeshDiagnostics().then(function (entries) {
+        if (Array.isArray(entries)) meshDiagCache = entries;
+        return meshDiagCache;
+      }).catch(function () { return meshDiagCache; });
+    }
+    function readMeshDiag() { return meshDiagCache; }
+    function clearMeshDiag() {
+      meshDiagCache = [];
+      var bridge = serverLogBridge();
+      if (bridge && bridge.clearMeshDiagnostics) {
+        try {
+          var cleared = bridge.clearMeshDiagnostics();
+          if (cleared && cleared.catch) cleared.catch(function () { /* ignore */ });
+        } catch (ignore) { /* ignore */ }
+      }
+    }
+    function meshDiagText() {
+      var list = readMeshDiag();
+      if (!list.length) return "メッシュ診断レポートはまだ記録されていません。";
+      return list.map(function (en, i) {
+        return "----- " + (i + 1) + "件目 -----\n"
+          + "時刻: " + en.time + "\n"
+          + "タイトル: " + en.title + "\n"
+          + "キャラクター: " + en.char + "\n"
+          + "stem: " + en.stem + "\n\n"
+          + en.report;
+      }).join("\n\n");
+    }
+    function openMeshDiagDialog() {
+      renderMeshDiagDialog();
+      refreshMeshDiag().then(function () {
+        if (!$("backdrop").hidden && $("dlgTitle").textContent === "メッシュ診断") renderMeshDiagDialog();
+      });
+    }
+    function renderMeshDiagDialog() {
+      var list = readMeshDiag();
+      openDialog("メッシュ診断");
+      var body = $("dlgBody");
+      var actions = document.createElement("div");
+      actions.className = "log-actions";
+      var btnCopy = document.createElement("button");
+      btnCopy.type = "button"; btnCopy.className = "btn"; btnCopy.textContent = "全文をコピー";
+      btnCopy.disabled = !list.length;
+      btnCopy.addEventListener("click", function () {
+        var text = meshDiagText();
+        function done() { btnCopy.textContent = "コピーしました"; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () { copyTextFallback(text); done(); });
+        } else { copyTextFallback(text); done(); }
+      });
+      var btnSave = document.createElement("button");
+      btnSave.type = "button"; btnSave.className = "btn"; btnSave.textContent = "ファイルに保存";
+      btnSave.disabled = !list.length;
+      btnSave.addEventListener("click", function () {
+        downloadBlob(new Blob([meshDiagText()], { type: "text/plain;charset=utf-8" }), "doax-mesh-diagnostics.txt");
+      });
+      var btnClear = document.createElement("button");
+      btnClear.type = "button"; btnClear.className = "btn"; btnClear.textContent = "レポートを消去";
+      btnClear.disabled = !list.length;
+      var armed = false;
+      btnClear.addEventListener("click", function () {
+        if (!armed) { armed = true; btnClear.textContent = "本当に消去する"; return; }
+        clearMeshDiag();
+        openMeshDiagDialog();
+      });
+      actions.appendChild(btnCopy); actions.appendChild(btnSave); actions.appendChild(btnClear);
+      body.appendChild(actions);
+      if (!list.length) {
+        var empty = document.createElement("div");
+        empty.className = "dialog-empty";
+        empty.textContent = "記録はまだありません（テーブル未収載のDOA2U衣装を開くと、その衣装のcensus実測が1件記録されます）";
+        body.appendChild(empty);
+        return;
+      }
+      list.slice().reverse().forEach(function (en) {
+        var entry = document.createElement("div");
+        entry.className = "log-entry";
+        var head = document.createElement("div");
+        head.className = "log-head";
+        var when = en.time;
+        try { when = new Date(en.time).toLocaleString("ja-JP"); } catch (e) { /* keep ISO */ }
+        head.textContent = when + "／" + en.title + "／" + en.char + "／" + en.stem;
+        var pre = document.createElement("pre");
+        pre.className = "log-pre";
+        pre.textContent = en.report;
+        entry.appendChild(head); entry.appendChild(pre);
+        body.appendChild(entry);
+      });
+    }
+
     /* ================= IndexedDB (FileSystemFileHandle persistence) ================= */
     /* One shared connection for every store access: opening a
        fresh connection per get/put made bulk readers (the
@@ -884,7 +988,60 @@
     function doaxCacheKey(isoKey, charKey, outfitId) {
       return "v4|doax|" + isoKey + "|" + charKey + "|" + outfitId;
     }
-    /* Fighting key v44: v43 GLBs run the strand depenetration
+    /* Fighting key v48: v47 GLBs cull DOA2U バース衣装05
+       (bas05)'s belly-band pair on its measured subsets, but
+       the band stays inverted on device — bright white from
+       the front, grey from the back, the far side's lining
+       showing through the culled near side. The band's pair
+       is wound inside-out against its authored normals, so
+       culling alone shows the wrong sheet. The census now
+       audits each pair sheet's geometric facing against its
+       authored vertex normals and bakeFrame writes the
+       subsets it flags un-reversed at emit time, turning
+       their front faces back onto the authored normals
+       before the same culling runs; pairs whose facings
+       agree with their normals (aya09's skirt included)
+       bake exactly as v47. Never serve v47 again. (v47:
+       v46 GLBs take the runtime lined-pair
+       census's word at object-wide texture granularity for
+       DOA2U バース衣装05 (bas05): every subset drawn with a
+       paired texture is one-sided, and a pair is qualified
+       against the textures' object-wide totals. On device the
+       jacket then read right except around the belly, where
+       the colors stayed inverted (the user's re-report: only
+       the belly area, possibly its upper and lower parts
+       swapped). The census now qualifies pairs per subset pair
+       — the granularity the offline censuses always tallied —
+       and carries the measured subsets into the culling, so a
+       regional sub-pair outvoted by the object-wide totals is
+       culled on its own subsets and a single-sheet subset that
+       merely shares a paired texture keeps its double-sided
+       material; a pair that qualifies only object-wide keeps
+       the v46 treatment. Entered stems keep the table exactly.
+       Never serve v46 again. (v46: v45 GLBs bake DOA2U バース
+       衣装05 (bas05) — a costume with no ULTIMATE_LINED_SKIRTS
+       entry — with its jacket's coincident exterior/lining
+       sheets both double-sided, so the lining's color showed
+       on the outside (reported as the upper-garment problem
+       at motion 000 tick 0). The runtime census behind v45
+       read only the session's cloth objects, and a jacket is
+       an ordinary skinned object (the table's own jacket
+       entries are objs 0 / 2 / 4 / 9), so it could never see
+       one; the census now reads every object of the rest
+       mesh. Entered stems keep the table exactly and
+       pair-less costumes are unchanged. Never serve v45
+       again. (v45: v44 GLBs bake DOA2U あやね衣装09
+       (aya09) — a Disc2Skirt costume with no
+       ULTIMATE_LINED_SKIRTS entry — with its skirt's coincident
+       exterior/lining sheets both double-sided, so the lining's
+       color showed on the outside (reported at motion 041
+       tick 34). The bake now runs the coincident-pair census
+       on the rest mesh of any DOA2U cloth costume the table
+       does not list and one-sides a substantial pair's
+       materials on its own object, exactly as a table entry
+       does; entered stems and pair-less skirts are unchanged.
+       Never serve v44 again.
+       (v44: v43 GLBs run the strand depenetration
        solver on Helena's hel05 / hel07 chest cords, which made
        those two outfits bake several times slower than every
        other outfit on device (the playback slowdown the user
@@ -1282,9 +1439,506 @@
        v4, whose char records carry no hairGroups, so a v4 entry
        would keep presenting the combined (costume × hair) entries
        as separate outfits instead of one costume with a separate
-       hair selection.))))))))))))))))))))))))))) */
+       hair selection.)))))))))))))))))))))))))))))) */
+    /* v51: the census gained a REGION audit (pipeline.js):
+       connected areas inside one subset whose facings and
+       authored normals disagree — bas05's belly area, which
+       the user corrected is a region of the jacket itself,
+       not a separate band part, and which every subset-level
+       fix (v46–v49) was structurally unable to reach — now
+       take region repairs (per-triangle normal recompute or
+       winding reversal) at bake time, so v50 GLBs, which bake
+       those regions unrepaired, must not be served. The bump
+       also forces the fresh bake that produces the diagnostic
+       report (detectLinedSkirtSpecs.lastReport) on device. */
+    /* v53: DOA2U アイン衣装01 (ein01) joins
+       ULTIMATE_LINED_SKIRTS (obj 4: exterior 27・28・29 /
+       lining 35, the legacy form, from the on-device mesh
+       diagnostic on the real ISO — see pipeline.js), so v51
+       GLBs, which bake ein01's jacket lining double-sided and
+       show the white band around its waist, must not be
+       served. The key skips v52: that was the rolled-back
+       build whose widened detection broke unrelated costumes,
+       and its cached GLBs must never be served either. ein06
+       is unchanged in this bump: its table entry was already
+       complete, and the v51 region audit cannot fire on it —
+       the census (detectLinedSkirtSpecs, the region audit's
+       only caller path) runs only for stems with NO table
+       entry; a listed stem's _linedAuto is [] and
+       regionFixByObj stays empty (pipeline.js bakeFrame).
+       bas05, which has no table entry, keeps the region audit
+       exactly as in v51. */
+    /* v54: ein06 (DOA2U アイン衣装06) — obj 4 alone now also
+       takes the v51 region audit, on top of its unchanged
+       table entry ([4, [[21, 22, 23], 26], [[38], 40]]) and
+       its one-siding (see detectEin06Obj4RegionSpecs in
+       pipeline.js): the flat rectangular faces on the jacket
+       torso in the user's on-device screenshot are left to
+       the region audit's own measured classification (winding
+       reversal / normal recompute per connected region), with
+       no texture or subset guessed. v53 GLBs bake ein06's
+       obj 4 without any region repair, so they must not be
+       served. No other stem's bake changes in this bump:
+       ein01 / ein04 / ein05 keep _linedAuto = [] and bas05
+       keeps the full census exactly as in v51. */
+    /* v55: ein06 (DOA2U アイン衣装06) — when ein06 is opened,
+       the real images of obj 4's textures (tex21–tex40) are
+       now reported to the server store (pipeline.js
+       extractEin06Obj4Textures / sendEin06Obj4Textures, the
+       user-approved diagnostic for identifying the texture
+       behind the jacket front's flat white rectangular faces
+       from the actual images). The report normally rides the
+       first bake, so v54 GLBs — a cache hit on one would skip
+       the bake and no report would ever be sent — must not be
+       served. No rendering changes in this bump: ein06's
+       display, its table one-siding and the region audit are
+       exactly as in v54, and no other stem changes at all.
+       (A cached open under v55 also sends the same set from
+       the cache entry's stored model bytes — see
+       sendEin06TexturesForCachedEntry below — so later cache
+       hits report too; the server upserts per texture.) */
+    /* v56: ein06 (DOA2U アイン衣装06) — its obj-4 diagnostic
+       report gains the per-subset bind-pose position ranges
+       and the subset 27 vs 8/25 XY-overlap Z tallies (see
+       formatEin06Obj4PositionSection in pipeline.js), the
+       user-approved measurement for deciding the vest sheet's
+       front/back relation to the jacket front panels from
+       real data. The report rides the first bake (the mesh
+       diagnostic has no cached-open path), so v55 GLBs — a
+       cache hit on one would skip the bake and the new report
+       would never be sent — must not be served. No rendering
+       changes in this bump: ein06's display, its table
+       one-siding, the region audit and the texture report
+       are exactly as in v55, and no other stem changes. */
+    /* v57: ein06 (DOA2U アイン衣装06) — obj 4 subset 27 (the
+       vest, tex34) now takes a ~5 mm inward offset at bind
+       pose toward the torso's vertical axis in the XZ plane
+       (see applyEin06Obj4VestInset in pipeline.js), because
+       the on-device diagnostic (id 33) measured the vest
+       sheet and the jacket front panels (subsets 8 / 25) at
+       nearly the same depth where they overlap (Z mean
+       difference 0.3–3 mm), so locally forward vest
+       triangles showed as white plates over the jacket.
+       Skinning applies to the inset positions as before.
+       v56 GLBs bake the vest at its retail depth, so they
+       must not be served. No other subset, no other stem
+       (ein01 / ein04 / ein05 / bas05 included), the table
+       one-siding, the region audit, the texture report and
+       the diagnostics are unchanged in this bump. */
+    /* v58: ein06 (DOA2U アイン衣装06) — the obj 4 subset 27
+       vest inset (v57) is reordered on the joints path of
+       posedParts: it now applies to bendJoint's return value
+       (local space, before the rigid transform) instead of
+       to the freshly read mesh, because bendJoint overwrites
+       its targeted vertices with the CAT-authored positions
+       and erased a pre-bend inset on exactly those vertices
+       (see applyEin06Obj4VestInset in pipeline.js). The
+       primary and accessory paths keep their v57 order. The
+       bake diagnostic's "bake時の適用" section also gains
+       one line recording the inset's moved-vertex counts per
+       path (expected 70 on the path that draws obj 4), so
+       the firing is verifiable on device. v57 GLBs may bake
+       the vest at its retail depth on the joints path, so
+       they must not be served. No other subset, no other
+       stem, the table one-siding, the region audit, the
+       regionFixes order/conditions and the texture report
+       are unchanged in this bump. */
+    /* v59: ein06 (DOA2U アイン衣装06) — DIAGNOSTIC TEST,
+       not a fix: obj 4 subset 27 (the vest, tex34) is hidden
+       from the bake's draw entirely (see the emit loop in
+       FightingSession.bakeFrame in pipeline.js), to settle
+       whether the white plates on the jacket front are
+       subset 27 at all. The v58 diagnostic proved the
+       v57/v58 inward offset fires on all 70 vest vertices
+       (primary=70) yet the display did not change. If the
+       plates vanish with the vest hidden, they were subset
+       27; if they remain, they are another subset and every
+       operation on 27 stops. The v57/v58 inset is frozen in
+       place (not removed) but cannot affect the display
+       while the subset is hidden. The bake diagnostic's
+       "bake時の適用" section records the hiding in one
+       line. v58 GLBs bake the vest visible, so they must
+       not be served. No other subset, no other stem, the
+       table one-siding, the region audit, the regionFixes
+       order/conditions and the texture report are unchanged
+       in this bump. */
+    /* v60: ein06 (DOA2U アイン衣装06) — the v59 diagnostic
+       test is over: subset 27 (the vest) is restored to the
+       draw (the hide is removed from bakeFrame's emit loop),
+       so the display is back to the v58 state, with the
+       v57/v58 inward inset still in place and untouched.
+       The test settled its question on device: the white
+       plates vanished with the vest hidden, so they ARE
+       subset 27. ein06's obj-4 diagnostic report also gains
+       a skin-weight section (see formatEin06Obj4WeightSection
+       in pipeline.js): subset 27's and subsets 8/25's
+       dominant-bone distributions and compositions, and the
+       nearest-vertex dominant-bone match / mismatch counts,
+       measured from the retail bind pose. v59 GLBs bake the
+       vest hidden, so they must not be served; the bump also
+       forces the fresh bake that sends the new report. No
+       other subset, no other stem, the table one-siding, the
+       region audit, the regionFixes order/conditions and the
+       texture report are unchanged in this bump. */
+    /* v61: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v60 (v58-state) display,
+       the v57/v58 inward inset and every other rendering
+       path untouched. ein06's obj-4 diagnostic report gains
+       a depth (protrusion) section (see
+       formatEin06Obj4DepthSection in pipeline.js): for each
+       subset 27 (vest) triangle, the barycentric-Z
+       difference against the subset 8/25 (jacket front
+       panel) surface at the triangle centroid's (x, y),
+       measured on the retail bind pose — compared count,
+       diff > 0 count, max diff, positive-diff mean and the
+       0–2 / 2–5 / 5–10 / over-10 mm distribution, plus the
+       no-counterpart count. The weight section closed the
+       skinning candidate (both sheets single-bone), so this
+       measured protrusion is what decides any further
+       adjustment. v60 GLBs are display-identical, but the
+       diagnostic rides the first bake and has no cached-open
+       path, so the bump forces the fresh bake that sends
+       the new report. No other subset, no other stem, the
+       table one-siding, the region audit, the regionFixes
+       order/conditions and the texture report are unchanged
+       in this bump. */
+    /* v62: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v61 (v58-state) display,
+       the v57/v58 inward inset and every other rendering
+       path untouched. ein06's obj-4 diagnostic report gains
+       an all-subset ray measurement section (see
+       formatEin06Obj4RaySection in pipeline.js): for each
+       subset 27 (vest) triangle, a ray from its centroid
+       along its geometric normal (outward) and the reverse
+       (inward) against every other subset of obj 4, first
+       hit distance and subset — outward coverage count with
+       max/mean distance, the protruding-triangle count
+       with maximum protrusion, and the pierced-subset
+       breakdown. The v61 depth section measured the vest
+       behind the front panels (8/25) everywhere they
+       overlap in XY, with most vest triangles outside the
+       panels' range entirely, so the counterpart subset is
+       now measured instead of assumed. v61 GLBs are
+       display-identical, but the diagnostic rides the
+       first bake and has no cached-open path, so the bump
+       forces the fresh bake that sends the new report. No
+       other subset, no other stem, the table one-siding,
+       the region audit, the regionFixes order/conditions
+       and the texture report are unchanged in this bump. */
+    /* v63: ein00 + ein06 — NO display change for either
+       stem: both displays are exactly the v62 displays and
+       every rendering path is untouched. Two diagnostic
+       additions only. (1) ein00's mesh diagnostic report
+       gains a texture colour census section (see
+       formatEin00TextureColorSection in pipeline.js): for
+       every texture of the model, the mean R / G / B over
+       all its pixels and the R・G・B ordering (the purple
+       test: R and B both above G), decoded through the
+       texture report's own real data path (texturePayloads
+       + texDecode) — so the purple sheet's texture number
+       can be read off the numbers as well as the reported
+       images. (2) ein06's obj-4 ray section gains the
+       positions it lacked (see formatEin06Obj4RaySection
+       in pipeline.js): the centroid list (x, y, z, model
+       units, 3 decimals) of the subset-27 triangles whose
+       outward ray found nothing outside them, and their
+       distribution against subset 27's full width / height
+       (the centroids' X / Y ranges, each also as the
+       percentage span of the full range) — what decides
+       whether those exposed triangles are the jacket's
+       legitimate front opening or a sheet poking past the
+       shell. v62 GLBs are display-identical, but both
+       diagnostics ride the first bake and have no
+       cached-open path, so the bump forces the fresh bake
+       that sends the new reports. readMesh, the census,
+       the one-siding, the inward inset, the table, and
+       every other stem are unchanged in this bump. */
+    /* v64: generic inward lining-shell rule in the runtime
+       census (pipeline.js, inwardShellSubsetsForMesh): on
+       the census path (stems with no ULTIMATE_LINED_SKIRTS
+       entry), a subset the census's radial audit measured
+       at 15 % radial-outward or less over at least 20
+       triangles is an inward lining shell and is drawn
+       single-sided (front) through cullSkirtBackfaces'
+       existing one-sided material mechanism — ein00's
+       obj 1 subset 21 (tex27, 486 triangles, radial-
+       outward 9/486 = 2 %, diagnostic id 68) is the
+       measured case: a torso-wide purple lining shell
+       whose double-sided drawing showed on the jacket's
+       outside and below the hem, while the original's
+       front-only rendering never shows an inward sheet
+       from outside. Subsets the pair detection already
+       one-sides are never re-marked, and the bake's
+       diagnostic report records each shell subset (obj,
+       subset, texture, triangles, radial-outward ratio)
+       in its "bake時の適用" section. Display changes
+       ONLY for census-path costumes carrying such a
+       shell; readMesh, the tables, the pair detection,
+       the region audit, ein06's inward inset and every
+       other stem are unchanged. The bump forces fresh
+       bakes so cached v63 GLBs (double-sided shells) are
+       not reused. */
+    /* v65: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v64 display and every
+       rendering path is untouched. ein06's diagnostic
+       report gains one section only (see
+       formatEin06CrossObjectRaySection in pipeline.js):
+       the cross-object ray measurement — the subset 27
+       (vest) triangles whose bind-pose outward ray found
+       no covering face inside obj 4 (26 on device,
+       centroids across the vest's lower band to the belly)
+       are ray-cast again on the POSED geometry of the
+       bake that sends the report (all objects, display
+       space), from each triangle's posed centroid along
+       its posed outward normal, against every triangle
+       except obj 4 subset 27 itself; each reports its
+       first hit's object / subset / texture / distance or
+       「全オブジェクトでも覆いなし」, with the per-object
+       tally and the uncovered count, and the section names
+       the bake frame it measured. v64 GLBs are
+       display-identical, but the diagnostic rides the
+       first bake and has no cached-open path, so the bump
+       forces the fresh bake that sends the new report.
+       readMesh, the census, the one-siding (table / pair
+       detection / inward-shell rule), the inward inset,
+       the region audit and every other stem are unchanged
+       in this bump. */
+    /* v66: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v65 display and every
+       rendering path is untouched. ein06's diagnostic
+       report gains one section only (see
+       formatEin06Obj4TextureSampleSection in
+       pipeline.js): the texture-sample measurement —
+       for every triangle of obj 4 subset 27 (the vest),
+       its UV barycentre and the actual tex34 colour
+       sampled there at the nearest texel, decoded
+       through the texture report's own real data path
+       (texturePayloads + texDecode); subset 27's overall
+       UV range and its sampled colours' luminance
+       quartiles; and, as controls, the same UV range
+       and aggregates for subset 8 (tex27, jacket front)
+       and subset 29 (tex36, white shirt). This follows
+       the v65 cross-object ray result (no other object
+       covers the vest's band) and the user's reading of
+       the screenshot: the vest sheet itself renders
+       mostly pale with a few dark squares in the vest's
+       real colour, so the vest's own texture lookup is
+       what these samples decide. v65 GLBs are
+       display-identical, but the diagnostic rides the
+       first bake and has no cached-open path, so the
+       bump forces the fresh bake that sends the new
+       report. readMesh, the census, the one-siding
+       (table / pair detection / inward-shell rule), the
+       inward inset, the region audit, the existing ray
+       sections and every other stem are unchanged in
+       this bump. */
+    /* v67: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v66 display and every
+       rendering path is untouched. ein06's diagnostic
+       report gains one section only (see
+       formatEin06GlbTextureSection in pipeline.js): the
+       GLB-side texture measurement — the bake's OWN packed
+       GLB is parsed back, and for obj 4 subset 27 (the
+       vest) it reports the image index its GLB material
+       references, that embedded image sampled at every
+       triangle's UV barycentre computed from the UV values
+       written into the GLB (same triangle numbering as the
+       v66 texture-sample section), the GLB-side UV range
+       and sample-luminance aggregate, the embedded image's
+       dimensions, and whether it is identical to tex34
+       (exact pixel comparison against the model's own
+       tex34, FNV-1a hashes printed); the same measurement
+       for subset 29 (tex36) rides along as the control.
+       This follows the v66 result: tex34 itself holds no
+       pale colour and every subset-27 triangle samples
+       dark on the source side, so the pale colour enters
+       between the written GLB and the screen — whether
+       the GLB's embedded image is already pale (or is not
+       tex34 at all) is what these numbers decide. v66 GLBs
+       are display-identical, but the diagnostic rides the
+       first bake and has no cached-open path, so the bump
+       forces the fresh bake that sends the new report.
+       readMesh, the census, the one-siding (table / pair
+       detection / inward-shell rule), the inward inset,
+       the region audit, the existing diagnostic sections,
+       the GLB's written content itself and every other
+       stem are unchanged in this bump. */
+    /* v68: ein06 (DOA2U アイン衣装06) — the v57/v58 inward
+       inset is REMOVED entirely: applyEin06Obj4VestInset,
+       its three posedParts call sites (primary / accessory /
+       joints), its _vestInsetMoved recording variable and
+       the "bake時の適用" moved-vertex-count line are all
+       deleted from pipeline.js, so obj 4 subset 27 (the
+       vest, tex34) is posed at its retail positions exactly
+       as readMesh returns them. Basis, measured on device:
+       the cross-object ray section found the white shirt
+       (subset 29, tex36) 0.7–1.7 mm OUTSIDE the vest's band
+       triangles with the inset in effect, while without it
+       the shirt sits ~4 mm inside the vest — the 5 mm inset
+       pushed the vest behind the shirt, whose coarse faces
+       then covered it (the pale plate with a few dark vest
+       squares showing through gaps in the user's
+       screenshot), while the GLB-side measurement proved
+       subset 27's material, embedded image (tex34-identical),
+       UVs and sampled colours are all correct. Removing the
+       inset restores at least the pre-v57 relation (vest in
+       front of the shirt); any symptom remaining after that
+       is the original problem, to be re-taken separately.
+       v67 GLBs bake the vest 5 mm inward, so they must not
+       be served. readMesh, the census, the one-siding
+       (table / pair detection / inward-shell rule — ein06's
+       table entry unchanged), the region audit, every
+       diagnostic section (ray / cross-object ray /
+       texture-sample / GLB-side included) and every other
+       stem are unchanged in this bump. */
+    /* v69: ein06 (DOA2U アイン衣装06) — NO display change:
+       the display is exactly the v68 display and every
+       rendering path is untouched. ein06's diagnostic
+       report gains one section only (see
+       formatEin06GlbNormalSection in pipeline.js): the
+       GLB-side NORMAL measurement — the bake's OWN packed
+       GLB is parsed back, and for obj 4 subset 27 (the
+       vest) it reports the distribution of the primitive's
+       written NORMAL accessor (per-component min / max /
+       mean, non-unit-length count, direction concentration
+       as the most common quantised direction's share and
+       the mean resultant length), the per-vertex dot
+       products against readMesh's normals for the same
+       vertices (min / mean, counts below 0.9 / 0.5 / 0),
+       and the GLB material's actual property values
+       (baseColorFactor, metallicFactor, roughnessFactor,
+       alphaMode, doubleSided); subset 8 (tex27, jacket
+       front) is measured identically as the control. This
+       follows the v68 result: removing the inward inset
+       changed nothing on screen, and every earlier
+       measurement (source data, UVs, texture, the GLB's
+       embedded image and material assignment, covering
+       layers) is proven correct — the one stage never
+       measured is the normals written into the GLB, and a
+       normal field collapsed toward one direction matches
+       the symptom (most of the vest washed pale and flat
+       under the key light, a few differently-pointing
+       triangles staying dark). v68 GLBs are
+       display-identical, but the diagnostic rides the
+       first bake and has no cached-open path, so the bump
+       forces the fresh bake that sends the new report.
+       readMesh, the census, the one-siding (table / pair
+       detection / inward-shell rule), the region audit,
+       the existing diagnostic sections, the GLB's written
+       content itself and every other stem are unchanged
+       in this bump. */
+    /* v70: ein06 (DOA2U アイン衣装06) — TEMPORARY isolation
+       test, NOT a fix: in pipeline.js addMaterials, the one
+       material named "ein06_34" (stem ein06's tex34 material,
+       the one obj 4 subset 27 — the vest — uses) is written
+       into the GLB without its baseColorTexture and with
+       emissiveFactor [1, 0, 0], so subset 27 renders as one
+       uniform unlit red. Every measurement so far (source
+       data, UVs, the GLB's embedded image, material values,
+       written normals, covering layers) is proven correct,
+       yet most of subset 27's range draws pale and flat on
+       screen; this bump decides the one remaining split —
+       whether the pale plate is subset 27's own drawing
+       (it turns red) or something else (it does not). The
+       name is stem + "_" + texture index, so the change can
+       only ever land on ein06's tex34 material. No other
+       material, primitive, geometry, UV or normal changes,
+       and readMesh, the census, the one-siding (table / pair
+       detection / inward-shell rule), the region audit and
+       every diagnostic section are unchanged in this bump.
+       v69 GLBs carry the unmodified material, so they must
+       not be served. How the test looks on the real ISO
+       awaits the device check. */
+    /* v71: the v70 red test is REMOVED (2026-12-25,
+       user-asked): addMaterials writes ein06_34 exactly
+       like every other textured material again
+       (baseColorTexture restored, no emissiveFactor). The
+       test's result stood: the vest's range lost its
+       texture on screen, so the pale plate is subset 27's
+       own drawing and the bake's material does reach the
+       screen. The device-side scene measurement also showed
+       two other objects' primitives (mesh_2_4, mesh_21_5)
+       using ein06_34, which looked like a bake-side
+       material mix-up; the bake-side investigation closed
+       it as NOT a bug — the texture index in a subset
+       record indexes the model's single global texture
+       table (readMesh validates it against the model
+       header's count; texturePayloads decodes that table),
+       and the full-model census from the device's real ISO
+       (2026-12-24) records tex34 in the subset records of
+       obj 5 (subset 4 — the scene's mesh_2_4), obj 33
+       (subset 5 — mesh_21_5), obj 34 and obj 36 as well as
+       obj 4. Those primitives really reference tex34 and
+       sample their own UV regions of the shared image, so
+       the shared material is by design; the emitMesh /
+       addMaterials key (the subset's material value) is
+       unchanged. The bump exists because v70 GLBs carry
+       the texture-less red test material and must not be
+       served. No other material, primitive, geometry, UV
+       or normal changes, and readMesh, the census, the
+       one-siding (table / pair detection / inward-shell
+       rule), the region audit and every diagnostic section
+       are unchanged in this bump. How ein06 looks on the
+       real ISO after this removal awaits the device
+       check. */
+    /* v72: ein06 (DOA2U アイン衣装06) — user-approved
+       APPEARANCE correction for the vest, NOT a fix for the
+       cause (2026-12-25): in pipeline.js, after
+       cullSkirtBackfaces, applyEin06VestDarkening re-points
+       obj 4 subset 27's primitive alone at a dedicated clone
+       of its material whose baseColorFactor is
+       [0.45, 0.45, 0.45, 1]. Why a correction: every measured
+       stage (source data, UVs, embedded image, material
+       values, written normals, the loader's material, the
+       draw-time scene) is correct, yet subset 27 renders
+       pale — tex34's sampled mean luminance is about 87
+       (99-triangle census) while the plate on screen renders
+       roughly twice as bright, and 0.45 is that measured
+       ratio. The shared material ein06_34 itself is NOT
+       modified: obj 5 / obj 33 / obj 34 / obj 36 subsets
+       reference tex34 too and keep the original material;
+       only subset 27's primitive gets the clone. No conflict
+       with the one-siding: tex34 is not among ein06's obj-4
+       lined-pair textures (21・22・23 / 26, 38 / 40) and
+       subset 27 is not an inward-shell subset, so
+       cullSkirtBackfaces never re-points this primitive, and
+       the darkening clones its current material exactly once
+       (name-marker guard against stacking). No other stem,
+       subset, material, geometry, UV or texture image
+       changes, and readMesh, the census, the one-siding
+       (table / pair detection / inward-shell rule), the
+       region audit and every diagnostic section are
+       unchanged in this bump. The bump exists because v71
+       GLBs carry subset 27 without the correction and must
+       not be served. How ein06 looks on the real ISO with
+       the correction awaits the device check. */
+    /* v73: ein06 (DOA2U アイン衣装06) — the ein06 work is
+       CLOSED, unresolved: the cause of obj 4 subset 27 (the
+       vest, tex34) rendering pale was never identified, and
+       the investigation ends here. REMOVED in this bump:
+       (1) the v72 appearance correction — applyEin06VestDarkening
+       in pipeline.js (obj 4 subset 27 re-pointed at a clone
+       with baseColorFactor [0.45, 0.45, 0.45, 1]) is deleted
+       together with its bake call site: on the real device
+       the user confirmed the display did not change at all,
+       so an ineffective correction is not kept, and ein06
+       renders exactly as it did before v72; (2) the two
+       ein06-only probes in this file — the load-side material
+       measurement (ein06LoadProbe / snapshots in showGlb) and
+       the render-side scene measurement (ein06SceneProbe,
+       armed in showGlb and fired from the render loop) — are
+       deleted with all their call sites, so ein06 loads no
+       longer send a diagnostic report every time. KEPT
+       unchanged: ein06's ULTIMATE_LINED_SKIRTS table entry,
+       the generic inward-shell rule (the ein00 fix), every
+       bake-side diagnostic section in pipeline.js (including
+       ein06's obj-4 sections), and the mesh-diagnostic /
+       model-texture reporting mechanisms themselves. No
+       other stem, subset, material, geometry, UV or texture
+       image changes. The bump exists because v72 GLBs carry
+       the darkening clone and must not be served. */
     function fightCacheKey(isoKey, titleId, fighter, outfitId) {
-      return "v44|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "v73|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     /* DOAX: readCharacter result, from cache when possible. Resolves
        {res, fromCache} on a miss and {cached, fromCache:true} on a hit:
@@ -1794,6 +2448,20 @@
       }
       search.oninput = function () { state.query = search.value.trim(); render(); };
       render();
+      /* Open with the cursor on the list, not in the search box:
+         with the search field focused, the on-screen keyboard pops
+         up every time the costume / motion picker opens (user's
+         report, 2026-12-25). Focus the selected row instead (or
+         the first row when nothing is selected) so the list side
+         holds the cursor; preventScroll because render() already
+         positioned the list at the selection. */
+      var initialRow =
+        body.querySelector('.pick-row[aria-checked="true"]') ||
+        body.querySelector(".pick-row");
+      if (initialRow && typeof initialRow.focus === "function") {
+        try { initialRow.focus({ preventScroll: true }); }
+        catch (e) { initialRow.focus(); }
+      }
     }
 
     /* ================= title switching ================= */
@@ -2379,6 +3047,16 @@
         if ($("panelSettings").hidden) return;
         var n = readErrorLog().length;
         var sub = logRow.querySelector(".opt-sub");
+        if (sub) sub.textContent = n ? n + "件の記録があります" : "記録はまだありません";
+      });
+      var diagSec = section("メッシュ診断");
+      var diagCount = readMeshDiag().length;
+      var diagRow = optButtonRow("メッシュ診断", diagCount ? diagCount + "件の記録があります" : "記録はまだありません", "開く", false, function () { closePanels(); openMeshDiagDialog(); });
+      diagSec.appendChild(diagRow);
+      refreshMeshDiag().then(function () {
+        if ($("panelSettings").hidden) return;
+        var n = readMeshDiag().length;
+        var sub = diagRow.querySelector(".opt-sub");
         if (sub) sub.textContent = n ? n + "件の記録があります" : "記録はまだありません";
       });
     }
@@ -3970,7 +4648,59 @@
       S.lastFrame = -1;
       S.lastBlink = -1;
     }
+    /* ein06 texture diagnostic on a CACHED open (2026-12-25,
+       user-approved): a cache hit builds no session and runs
+       no bake, so the bakeFrame report in pipeline.js never
+       fires for it. The cache entry still carries the finished
+       model bytes, so the same texture set (ein06 obj 4,
+       tex21–tex40) is sent from those bytes here instead —
+       once per entry object; the server upserts per texture,
+       so a later re-send would only replace identical images.
+       ein06 ONLY, fire-and-forget: reporting must never break
+       a cached open. Display is untouched. */
+    var ein06TexSentEntries = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    function sendEin06TexturesForCachedEntry(entry) {
+      try {
+        if (!entry || entry.kind !== "fight2" || !entry.model) return;
+        var stem = entry.stem || (entry.charRecord && entry.charRecord.stem) || "";
+        if (String(stem).toLowerCase() !== "ein06") return;
+        if (ein06TexSentEntries) {
+          if (ein06TexSentEntries.has(entry)) return;
+          ein06TexSentEntries.add(entry);
+        }
+        if (P && P.sendEin06Obj4Textures) P.sendEin06Obj4Textures(entry.model, stem);
+      } catch (ignore) { /* reporting must never break the viewer */ }
+    }
+    /* ein00 texture diagnostic on a CACHED open (2026-12-25,
+       user-asked): the same arrangement as the ein06 hook
+       above — a cache hit runs no bake, so the bakeFrame
+       report in pipeline.js never fires for it, and the cache
+       entry's stored model bytes carry the whole texture set
+       (ALL of ein00's textures — see extractEin00AllTextures
+       in pipeline.js) instead. Once per entry object; the
+       server upserts per texture, so a later re-send would
+       only replace identical images. ein00 ONLY,
+       fire-and-forget: reporting must never break a cached
+       open. Display is untouched, and fightCacheKey is NOT
+       bumped for this: the fresh-bake path fires on a cache
+       miss and this hook covers cache hits, so every open of
+       ein00 reports. */
+    var ein00TexSentEntries = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    function sendEin00TexturesForCachedEntry(entry) {
+      try {
+        if (!entry || entry.kind !== "fight2" || !entry.model) return;
+        var stem = entry.stem || (entry.charRecord && entry.charRecord.stem) || "";
+        if (String(stem).toLowerCase() !== "ein00") return;
+        if (ein00TexSentEntries) {
+          if (ein00TexSentEntries.has(entry)) return;
+          ein00TexSentEntries.add(entry);
+        }
+        if (P && P.sendEin00AllTextures) P.sendEin00AllTextures(entry.model, stem);
+      } catch (ignore) { /* reporting must never break the viewer */ }
+    }
     function adoptCachedFighting(entry) {
+      sendEin06TexturesForCachedEntry(entry);
+      sendEin00TexturesForCachedEntry(entry);
       S.session = null;
       S.sessionChar = entry.charRecord;
       S.catalog = entry.catalog || [];

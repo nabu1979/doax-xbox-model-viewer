@@ -2155,13 +2155,22 @@ function drawPalette(rig, model, draw, mesh) {
   }
   return [ops, weights];
 }
-function emitMesh(doc, label, oid, mesh, attrs, mats, skin) {
+function emitMesh(doc, label, oid, mesh, attrs, mats, skin, flipSubsets) {
   var j = doc.json, primitives = [];
-  mesh.subsets.forEach(function (sub) {
+  mesh.subsets.forEach(function (sub, subsetIndex) {
     var texture = sub[0], faces = sub[1];
     if (!mats.has(texture)) { mats.set(texture, j.materials.length); j.materials.push(null); }
     var triangles = [];
-    for (var k = 0; k < faces.length; k += 3) { triangles.push([faces[k]]); triangles.push([faces[k + 2]]); triangles.push([faces[k + 1]]); }
+    /* flipSubsets (a census orientation audit result, fighting
+       bakes only): subsets whose retail winding runs against
+       their authored normals are written un-reversed, so their
+       front faces follow the authored normals like every other
+       subset's reversed write does. Index order only. */
+    var flip = !!(flipSubsets && flipSubsets[subsetIndex]);
+    for (var k = 0; k < faces.length; k += 3) {
+      if (flip) { triangles.push([faces[k]]); triangles.push([faces[k + 1]]); triangles.push([faces[k + 2]]); }
+      else { triangles.push([faces[k]]); triangles.push([faces[k + 2]]); triangles.push([faces[k + 1]]); }
+    }
     primitives.push({ attributes: Object.assign({}, attrs), material: mats.get(texture),
       indices: doc.accessor(triangles, "SCALAR", 5123, 34963) });
   });
@@ -2260,9 +2269,35 @@ function addMaterials(doc, label, model, mats) {
         j.textures.push({ source: index });
         var minAlpha = 255;
         for (var q2 = 3; q2 < rgba.length; q2 += 4) minAlpha = Math.min(minAlpha, rgba[q2]);
-        j.materials[mats.get(key)] = { name: name, doubleSided: true,
+        var material = { name: name, doubleSided: true,
           alphaMode: minAlpha < 255 ? "BLEND" : "OPAQUE",
           pbrMetallicRoughness: { baseColorTexture: { index: index }, metallicFactor: 0, roughnessFactor: 1 } };
+        /* The v70 ein06_34 isolation test (baseColorTexture
+           removed, emissiveFactor [1, 0, 0]) is REMOVED
+           (2026-12-25, user-asked): the material is written
+           exactly like every other textured material again.
+           The test did its job — the vest's range lost its
+           texture on screen, proving the plate is subset
+           27's own drawing and the bake's material reaches
+           the screen. The follow-up suspicion, that other
+           objects' primitives (obj 5 subset 4, obj 33
+           subset 5) sharing this material were a bake-side
+           mix-up, did not hold: the texture index a subset
+           record carries is an index into the model's one
+           global texture table (readMesh validates it
+           against the model header's texture count, and
+           texturePayloads decodes that same table), and
+           the full-model census measured on the device's
+           real ISO (2026-12-24) records tex34 in the
+           subset records of obj 5, 33, 34 and 36 as well
+           as obj 4 — those primitives really do reference
+           tex34, each sampling its own UV region of the
+           shared image. The mats key (the subset's
+           material value itself) was therefore already
+           correct and is unchanged; splitting materials
+           per object would hand those primitives a wrong,
+           duplicate image. */
+        j.materials[mats.get(key)] = material;
       });
     });
   });
@@ -3938,17 +3973,34 @@ var ULTIMATE_LINED_SKIRTS = {
   jan00: [0, [[6], 10], [[7], 11], [[8], 12]],
   jan01: [0, [[6], 10], [[7], 11], [[8], 12]],
   jan04: [0, [6, 7, 8], 11], jan07: [0, [10, 11, 12], 15],
-  /* ein04 / ein05 / ein06 (measured on the real ISO): the jacket
-     is obj 4. ein04 / ein05 line with a single texture, so they
-     take the legacy form; ein06 carries two lining systems on
-     the one object (exterior 21・22・23 / lining 26 and exterior
-     38 / lining 40), which the single-pair form cannot express
-     — hence the pair list. These stems' winding is measured
-     correct in retail (exterior outward / lining inward,
-     agreeing with the authored normals), and DOA2U never runs a
-     re-wind on this table, so only cullSkirtBackfaces' one-sided
-     materials take effect. No absolute orientation pass applies
-     to these stems. */
+  /* ein01 / ein04 / ein05 / ein06 (measured on the real ISO):
+     the jacket is obj 4. ein01 / ein04 / ein05 line with a
+     single texture, so they take the legacy form; ein06 carries
+     two lining systems on the one object (exterior 21・22・23 /
+     lining 26 and exterior 38 / lining 40), which the
+     single-pair form cannot express — hence the pair list.
+     These stems' winding is measured correct in retail
+     (exterior outward / lining inward, agreeing with the
+     authored normals), and DOA2U never runs a re-wind on this
+     table, so only cullSkirtBackfaces' one-sided materials take
+     effect. No absolute orientation pass applies to these
+     stems.
+     ein01 (added later, from the on-device mesh diagnostic on
+     the real ISO, recorded 2026-12-25T03:22:16Z): obj 4's tex35
+     is the lining — subsets 14/15/16, 241 triangles in total,
+     radial-outward 0 % (every triangle faces inward), the same
+     shape as ein05's tex35. Subset 14 (148 triangles, centre
+     Y -0.003, Y range [-0.181, 0.209]) sits exactly where the
+     reported white band wraps the jacket's waist. Exact
+     coincident pairs are few because this stem splits its two
+     sheets on different diagonals (the ein05 pattern): tex27↔35
+     10 pairs, tex28↔35 1 pair. tex29 shares the band's lower
+     edge (Y -0.181) and is outward 124/124, so the exterior set
+     is 27・28・29. tex33/tex34 stay out: they form a separate
+     single pair (tex33↔34, 1 pair) and tex34's outward ratio
+     splits by subset, so they are not part of this lining
+     system. */
+  ein01: [4, [27, 28, 29], 35],
   ein04: [4, [23, 25], 26], ein05: [4, [26, 28, 29], 35],
   ein06: [4, [[21, 22, 23], 26], [[38], 40]],
   /* aya01 / aya04 (measured on the real ISO): aya01's skirt is
@@ -4100,18 +4152,96 @@ function linedSkirtMesh(mesh, stem, obj) {
    gameMesh, and emitMesh's per-triangle reversal already compensates
    the mirrored winding — what was missing is purely this per-surface
    culling the original applies). */
-function cullSkirtBackfaces(doc, stem, mats, ultimate) {
+function cullSkirtBackfaces(doc, stem, mats, ultimate, extraSpecs, diagOut) {
   var specs = linedSpecs(ultimate ? ULTIMATE_LINED_SKIRTS : LINED_SKIRTS, stem.toLowerCase());
+  if (extraSpecs && extraSpecs.length) specs = specs.concat(extraSpecs);
   if (!specs.length) return;
   var j = doc.json, clones = {};
   specs.forEach(function (spec) {
+    var nodeName = stem + "_obj_" + spec.obj, meshIdx = [];
+    j.nodes.forEach(function (n) { if (n.name === nodeName && n.mesh !== undefined) meshIdx.push(n.mesh); });
+    /* Firing record for the diagnostic report (diagOut, only
+       bakeFrame passes it): whether this spec's node was in
+       the baked document at all and how many primitives it
+       actually re-materialed — the difference between "the
+       census marked it" and "the fix fired", which the bas05
+       reports could never separate before. */
+    var rec = diagOut ? { obj: spec.obj, nodeFound: meshIdx.length > 0, primsChanged: 0 } : null;
+    if (rec) diagOut.push(rec);
+    if (!meshIdx.length) return;
+    /* Inward lining shells (census specs only — see
+       inwardShellSubsetsForMesh): one-side exactly the
+       marked subsets' primitives — emitMesh emits one
+       primitive per subset, in subset order, so the
+       primitive index is the subset index — by pointing
+       them at one-sided clones of their own materials.
+       Only the marked primitive's material reference
+       changes, so another subset sharing the same material
+       keeps the original double-sided one. These subsets
+       are disjoint from the pair subsets by construction,
+       so the pair handling below is unaffected. The clones
+       go in a SEPARATE map from the pair handling's
+       `clones`: the texture-wide sweep below re-points
+       every primitive whose material is a key of `clones`,
+       so a shell clone registered there would one-side
+       every other primitive sharing that material. */
+    if (spec.inwardShellSubsets && spec.inwardShellSubsets.length) {
+      var shellSet = {}, shellClones = {};
+      spec.inwardShellSubsets.forEach(function (sh) { shellSet[sh.si] = true; });
+      meshIdx.forEach(function (mi) {
+        j.meshes[mi].primitives.forEach(function (prim, pi) {
+          if (!shellSet[pi]) return;
+          if (!(prim.material in shellClones)) {
+            shellClones[prim.material] = j.materials.length;
+            j.materials.push(Object.assign({}, j.materials[prim.material], { doubleSided: false }));
+          }
+          prim.material = shellClones[prim.material];
+          if (rec) rec.primsChanged++;
+        });
+      });
+    }
+    /* Census specs (detectLinedSkirtSpecs) carry pairSubsets:
+       the subsets each pair was actually measured on. When any
+       pair is subset-restricted, one-side only the primitives
+       those subsets emitted — emitMesh emits one primitive per
+       subset, in subset order, and the census and the bake read
+       the same readMesh subsets, so the indices line up — for
+       the pair's own two textures. A subset that merely shares
+       a paired texture (a single-sheet band or facing) is not
+       part of the pair and keeps its double-sided material; a
+       pair with subsets null qualified only object-wide and
+       keeps the texture-wide treatment below. Table specs carry
+       no pairSubsets and always take the texture-wide path. */
+    if (spec.pairSubsets && spec.pairSubsets.some(function (s) { return !!s; })) {
+      var keyByMaterial = {};
+      mats.forEach(function (index, key) { keyByMaterial[index] = key; });
+      meshIdx.forEach(function (mi) {
+        j.meshes[mi].primitives.forEach(function (prim, pi) {
+          var key = keyByMaterial[prim.material];
+          if (key === undefined) return;
+          var base = linedBaseTexture(key);
+          if (base === null) return;
+          for (var k = 0; k < spec.pairs.length; k++) {
+            var subs = spec.pairSubsets[k];
+            if (subs && subs.indexOf(pi) < 0) continue;
+            var pair = spec.pairs[k];
+            if (pair[0].indexOf(base) < 0 && pair[1] !== base) continue;
+            if (!(prim.material in clones)) {
+              clones[prim.material] = j.materials.length;
+              j.materials.push(Object.assign({}, j.materials[prim.material], { doubleSided: false }));
+            }
+            prim.material = clones[prim.material];
+            if (rec) rec.primsChanged++;
+            break;
+          }
+        });
+      });
+      return;
+    }
     var textures = [];
     spec.pairs.forEach(function (pair) {
       textures = textures.concat(pair[0], [pair[1]]);
     });
-    var nodeName = stem + "_obj_" + spec.obj, meshIdx = [];
-    j.nodes.forEach(function (n) { if (n.name === nodeName && n.mesh !== undefined) meshIdx.push(n.mesh); });
-    if (!meshIdx.length) return;
     /* A listed texture matches every material keyed by that base
        texture: the plain number key, a layered [texture, reflection]
        key, or a UvOverlay on that base (readMesh keys a subset by
@@ -4122,15 +4252,9 @@ function cullSkirtBackfaces(doc, stem, mats, ultimate) {
        texture and never match. The clone is still applied only to
        this spec's meshes, so other objects sharing a matched
        material keep the original. */
-    function baseTextureOf(key) {
-      if (typeof key === "number") return key;
-      if (Array.isArray(key)) return key[0];
-      if (key instanceof UvOverlay) return key.base;
-      return null;
-    }
     textures.forEach(function (texture) {
       mats.forEach(function (source, key) {
-        if (baseTextureOf(key) !== texture) return;
+        if (linedBaseTexture(key) !== texture) return;
         if (!(source in clones)) {
           clones[source] = j.materials.length;
           j.materials.push(Object.assign({}, j.materials[source], { doubleSided: false }));
@@ -4139,9 +4263,2801 @@ function cullSkirtBackfaces(doc, stem, mats, ultimate) {
     });
     meshIdx.forEach(function (mi) {
       j.meshes[mi].primitives.forEach(function (prim) {
-        if (prim.material in clones) prim.material = clones[prim.material];
+        if (prim.material in clones) {
+          prim.material = clones[prim.material];
+          if (rec) rec.primsChanged++;
+        }
       });
     });
+  });
+}
+/* Base texture of a subset material key, shared by
+   cullSkirtBackfaces and the lined-pair census below: the plain
+   number key itself, a layered [texture, reflection] key's first
+   entry, or a UvOverlay's base. ReflectionTexture /
+   DiffuseMaterial keys carry no base color texture and return
+   null. */
+function linedBaseTexture(key) {
+  if (typeof key === "number") return key;
+  if (Array.isArray(key)) return key[0];
+  if (key instanceof UvOverlay) return key.base;
+  return null;
+}
+/* linedPairSpecsForMesh: the coincident-pair census behind the
+   hand-maintained LINED_SKIRTS tables, run on one mesh. A lined
+   sheet is what the offline censuses measured: two subsets of
+   the object draw the SAME triangles (identical vertex
+   positions, any winding) under different base textures with
+   opposite geometric facing — the exterior wound out, the
+   lining wound in. The offline censuses tallied those pairs PER
+   SUBSET PAIR (tin06 obj 9: tex31 subset 2 ↔ tex35 subset 6,
+   71 pairs; tex32 subset 3 ↔ the same lining subset, 10), and
+   this census qualifies them at that granularity first: a
+   subset pair qualifies when its coincident opposite pairs are
+   substantial — at least 20 of them, and at least a fifth of
+   the smaller SUBSET's triangles (the measured pairs run
+   43–304 pairs at 34–100 %; the overlaps the censuses rejected
+   as seams are 4 mixed-facing triangles). Subset granularity
+   matters both ways: a regional sub-pair (a jacket's belly
+   band pairing against a lining texture whose object-wide
+   total is the whole garment's) is outvoted by the object-wide
+   ratio even though it is unanimous on its own subsets, and a
+   texture the pair qualifies says nothing about the object's
+   OTHER subsets drawn with it (a single-sheet waistband strip
+   sharing the exterior texture is not part of the pair and
+   must keep its double-sided material). A texture pair with no
+   qualifying subset pair still qualifies object-wide under the
+   original aggregate rule (aggregate count against the smaller
+   texture total on the object), with no subset restriction —
+   the behaviour the first runtime census shipped with — so a
+   pair spread thinly over many subset pairs is not lost.
+   Same-texture pairs never qualify (inseparable by texture, as
+   with aya00 / jan06), and neither do opposite-tessellation
+   sheets (gok03's diagonal-split pair shares no exact triangle;
+   it carries a hand entry). Returns {pairs, normalFixes}:
+   pairs a list of {pair, subsets, flips} — pair in linedSpecs
+   form ([[exterior], lining]), subsets the subset indices the
+   pair was measured on, or null when the pair qualified only
+   object-wide, and flips the measured subsets whose winding
+   the orientation audit below found reversed (empty when
+   none) — and normalFixes the subset indices the second
+   audit at the end of the function marks for normal repair
+   (single sheets whose authored normals run against their
+   own facings; disjoint from every pair sheet).
+   ORIENTATION AUDIT (bas05's belly band, the user's second
+   re-report: after the subset-granular census the jacket read
+   right except a band around the belly, bright white from the
+   front and grey from the back — the signature of the near
+   side of a culled pair vanishing and the far side's lining
+   showing through, i.e. a pair whose sheets are wound against
+   the convention the culling relies on): culling can only
+   show the sheet whose winding faces out, so a pair qualifies
+   for it only if each sheet's geometric facing agrees with
+   its own authored vertex normals — the exterior's normals
+   point out and its winding faces out, the lining's point in
+   and it faces in. The census therefore also tallies, per
+   subset pair, how the two facings relate to the authored
+   normals (each triangle's authored normal is the sum of its
+   vertices' normals):
+   - opposite facing, facings agreeing with the authored
+     normals on both sheets — or disagreeing on exactly one,
+     the shared-vertex case, where both sheets carry the same
+     authored normals and the winding is the only signal:
+     the legacy pair; culled, never flipped.
+   - opposite facing, BOTH sheets' facings against their
+     authored normals: the pair is wound inside-out (a wrap
+     panel or band authored against the garment's strip
+     direction reads exactly like this). Culled as-is, its
+     near side is back-facing from every outside view and the
+     far side's lining shows through — the bas05 band. When
+     such instances are near-unanimous over the subset pair
+     (>= 90 % of its opposite instances, and themselves
+     substantial), both subsets are marked for reversal:
+     emitMesh then writes their triangles un-reversed, which
+     turns each sheet's front faces back onto its authored
+     normals, and the culling shows the exterior outside.
+   - the SAME geometric facing on both sheets, with authored
+     normals opposed and exactly one sheet's facing against
+     its authored normals: one sheet of the pair is wound
+     flipped, so the pair never entered the opposite tally at
+     all and both sheets stayed double-sided, the flipped one
+     shading inverted. Such a subset pair qualifies on the
+     same thresholds, and the disagreeing subset alone is
+     marked for reversal; reversed, the sheets face oppositely
+     again and the culling separates them as usual.
+   A subset that any qualifying subset pair leaves unflipped
+   is never flipped (a sheet shared between a flipped pair
+   and a sound pair keeps its winding), and a pair that
+   qualifies only object-wide carries no flips — its subsets
+   cannot be attributed. Flips change index order only, at
+   emit time; positions, normals and UVs are untouched. */
+function linedPairSpecsForMesh(mesh) {
+  var positions = mesh.positions, normals = mesh.normals || [], totals = {}, subsetTotals = [], subsetTex = [], groups = {};
+  var auditTotal = [], auditDisagree = [], auditRadialOut = [], auditRadialCount = [];
+  /* Per-subset position bounds / centroid, for the diagnostic
+     report only (detectLinedSkirtSpecs.lastReport): a suspect
+     region like bas05's belly area is identifiable in the
+     report by the height band it spans. */
+  var subsetBox = [];
+  /* Per-triangle records for the REGION audit below: facing,
+     authored-normal sum, centroid and vertex indices of every
+     non-degenerate triangle, per subset. */
+  var triInfo = [];
+  mesh.subsets.forEach(function (sub, si) {
+    var tex = linedBaseTexture(sub[0]);
+    subsetTex[si] = tex;
+    var faces = sub[1];
+    if (tex !== null) {
+      subsetTotals[si] = faces.length / 3;
+      totals[tex] = (totals[tex] || 0) + faces.length / 3;
+    }
+    for (var k = 0; k + 2 < faces.length; k += 3) {
+      var tri = [faces[k], faces[k + 1], faces[k + 2]];
+      var pts = tri.map(function (ix) { return positions[ix]; });
+      var bb = subsetBox[si] || (subsetBox[si] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity], sum: [0, 0, 0], n: 0 });
+      pts.forEach(function (p) {
+        for (var ax2 = 0; ax2 < 3; ax2++) {
+          if (p[ax2] < bb.min[ax2]) bb.min[ax2] = p[ax2];
+          if (p[ax2] > bb.max[ax2]) bb.max[ax2] = p[ax2];
+          bb.sum[ax2] += p[ax2];
+        }
+        bb.n++;
+      });
+      var u = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]];
+      var v = [pts[2][0] - pts[0][0], pts[2][1] - pts[0][1], pts[2][2] - pts[0][2]];
+      var n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      if (n[0] === 0 && n[1] === 0 && n[2] === 0) continue;
+      var an = [0, 0, 0];
+      tri.forEach(function (ix) {
+        var nv = normals[ix];
+        if (nv) for (var axis = 0; axis < 3; axis++) an[axis] += nv[axis];
+      });
+      (triInfo[si] = triInfo[si] || []).push({ ord: k / 3, n: n, an: an, verts: tri,
+        cx: (pts[0][0] + pts[1][0] + pts[2][0]) / 3,
+        cy: (pts[0][1] + pts[1][1] + pts[2][1]) / 3,
+        cz: (pts[0][2] + pts[1][2] + pts[2][2]) / 3 });
+      /* Subset orientation audit tallies (the normal repair
+         below): how often this subset's geometric facings
+         disagree with its own authored normals, and whether
+         its facings run radially outward from the object's
+         vertical axis — the offline censuses' facing
+         criterion. Tallied for every subset, textured or
+         not; the pairing itself still only sees textured
+         subsets, exactly as before. */
+      if (an[0] !== 0 || an[1] !== 0 || an[2] !== 0) {
+        auditTotal[si] = (auditTotal[si] || 0) + 1;
+        if (n[0] * an[0] + n[1] * an[1] + n[2] * an[2] < 0)
+          auditDisagree[si] = (auditDisagree[si] || 0) + 1;
+        var cx = (pts[0][0] + pts[1][0] + pts[2][0]) / 3,
+            cz = (pts[0][2] + pts[1][2] + pts[2][2]) / 3;
+        if (Math.hypot(cx, cz) >= 0.05) {
+          auditRadialCount[si] = (auditRadialCount[si] || 0) + 1;
+          if (n[0] * cx + n[2] * cz > 0)
+            auditRadialOut[si] = (auditRadialOut[si] || 0) + 1;
+        }
+      }
+      if (tex === null) continue;
+      var key = tri.map(function (ix) { return positions[ix].join(","); }).sort().join("|");
+      (groups[key] = groups[key] || []).push([tex, n, si, an, k / 3]);
+    }
+  });
+  var pairCounts = {}, subsetPairCounts = {}, subsetFlipCounts = {}, subsetSameCounts = {}, sameFlipSide = {};
+  /* Triangles taking part in any coincident cross-subset,
+     cross-texture instance, keyed "subset:ordinal" — the
+     region audit below reports (and for winding flips defers
+     to) pair participation per region, not just per subset. */
+  var pairedTri = {};
+  Object.keys(groups).forEach(function (key) {
+    var list = groups[key];
+    for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) {
+      if (list[i][0] === list[j][0]) continue;
+      if (list[i][2] === list[j][2]) continue;
+      pairedTri[list[i][2] + ":" + list[i][4]] = true;
+      pairedTri[list[j][2] + ":" + list[j][4]] = true;
+      var a = list[i][1], b = list[j][1];
+      var sk = Math.min(list[i][2], list[j][2]) + "," + Math.max(list[i][2], list[j][2]);
+      var agreeI = a[0] * list[i][3][0] + a[1] * list[i][3][1] + a[2] * list[i][3][2] >= 0;
+      var agreeJ = b[0] * list[j][3][0] + b[1] * list[j][3][1] + b[2] * list[j][3][2] >= 0;
+      if (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0) {
+        var pk = Math.min(list[i][0], list[j][0]) + "," + Math.max(list[i][0], list[j][0]);
+        pairCounts[pk] = (pairCounts[pk] || 0) + 1;
+        subsetPairCounts[sk] = (subsetPairCounts[sk] || 0) + 1;
+        if (!agreeI && !agreeJ) subsetFlipCounts[sk] = (subsetFlipCounts[sk] || 0) + 1;
+      } else {
+        /* Same geometric facing: a pair only when the authored
+           normals oppose each other and exactly one sheet's
+           facing is against its own normals (that sheet is the
+           flipped one). Both-agreeing is two sheets genuinely
+           facing the same way; both-against puts both authored
+           normals on the same side too, so neither is a pair. */
+        var anA = list[i][3], anB = list[j][3];
+        if (anA[0] * anB[0] + anA[1] * anB[1] + anA[2] * anB[2] >= 0) continue;
+        if (agreeI === agreeJ) continue;
+        subsetSameCounts[sk] = (subsetSameCounts[sk] || 0) + 1;
+        var fk = sk + "|" + (agreeI ? list[j][2] : list[i][2]);
+        sameFlipSide[fk] = (sameFlipSide[fk] || 0) + 1;
+      }
+    }
+  });
+  function substantial(count, smaller) {
+    return count >= 20 && smaller > 0 && count >= smaller / 5;
+  }
+  var subsetsByPair = {}, flipYes = {}, flipNo = {};
+  var subsetPairKeys = {};
+  Object.keys(subsetPairCounts).forEach(function (sk) { subsetPairKeys[sk] = true; });
+  Object.keys(subsetSameCounts).forEach(function (sk) { subsetPairKeys[sk] = true; });
+  Object.keys(subsetPairKeys).forEach(function (sk) {
+    var ab = sk.split(",").map(Number);
+    var smaller = Math.min(subsetTotals[ab[0]] || 0, subsetTotals[ab[1]] || 0);
+    var opp = subsetPairCounts[sk] || 0, same = subsetSameCounts[sk] || 0;
+    if (!substantial(opp, smaller) && !substantial(same, smaller)) return;
+    var pk = Math.min(subsetTex[ab[0]], subsetTex[ab[1]]) + "," + Math.max(subsetTex[ab[0]], subsetTex[ab[1]]);
+    var set = subsetsByPair[pk] || (subsetsByPair[pk] = {});
+    set[ab[0]] = true; set[ab[1]] = true;
+    /* Flip votes from this subset pair: near-unanimous flipped
+       instances reverse both sheets; a same-facing pair
+       reverses only its disagreeing sheet, when that side is
+       near-unanimous too. Any subset this pair does not vote
+       to flip is marked unflipped, and an unflipped mark from
+       any qualifying pair vetoes the subset's flip outright. */
+    var votes = {};
+    if (substantial(opp, smaller) && (subsetFlipCounts[sk] || 0) >= 20 &&
+        (subsetFlipCounts[sk] || 0) >= opp * 0.9) {
+      votes[ab[0]] = true; votes[ab[1]] = true;
+    }
+    if (substantial(same, smaller)) {
+      ab.forEach(function (si) {
+        if ((sameFlipSide[sk + "|" + si] || 0) >= same * 0.9) votes[si] = true;
+      });
+    }
+    ab.forEach(function (si) {
+      if (votes[si]) flipYes[si] = true; else flipNo[si] = true;
+    });
+  });
+  var pairs = [], pairKeys = {};
+  Object.keys(pairCounts).forEach(function (pk) { pairKeys[pk] = true; });
+  Object.keys(subsetsByPair).forEach(function (pk) { pairKeys[pk] = true; });
+  Object.keys(pairKeys).forEach(function (pk) {
+    var ab = pk.split(",").map(Number), count = pairCounts[pk] || 0;
+    var set = subsetsByPair[pk];
+    if (set) {
+      var subsets = Object.keys(set).map(Number).sort(function (x, y) { return x - y; });
+      pairs.push({ pair: [[ab[0]], ab[1]], subsets: subsets,
+        flips: subsets.filter(function (si) { return flipYes[si] && !flipNo[si]; }) });
+      return;
+    }
+    var smaller = Math.min(totals[ab[0]] || 0, totals[ab[1]] || 0);
+    if (substantial(count, smaller))
+      pairs.push({ pair: [[ab[0]], ab[1]], subsets: null, flips: [] });
+  });
+  /* SUBSET NORMAL REPAIR (bas05's belly band, the user's third
+     re-report: after the subset census and the orientation
+     flips the band STILL read inverted — blown white from the
+     front, flat grey from the back, while the strap and pocket
+     subsets interleaved with it shaded normally): that
+     signature is not a sheet-selection defect at all. Under
+     the viewer's camera-following key light, a surface reads
+     bright exactly where its shading normals point at the
+     camera and falls to ambient where they point away; the
+     band's visible shading normals point toward the
+     character's front on BOTH halves — the subset's authored
+     vertex normals run frontward across the whole wrap while
+     its positions and winding wrap the torso correctly. No
+     coincident-pair mechanism can see that: the band is a
+     single sheet with no partner, so the censuses above
+     never touched it, and reversing triangles cannot change
+     a double-sided sheet's shading. What identifies the
+     defect class in the mesh itself is the disagreement
+     between the subset's two orientation signals: on every
+     measured retail garment the winding agrees with the
+     authored normals on ~99-100 % of triangles (tin06 obj 9:
+     324/324, 90/90, 339/350, 461/465), while a frontward-
+     normals band disagrees on its whole back half (~50 %).
+     A subset is therefore marked for normal repair when its
+     facings disagree with its authored normals on a
+     substantial share of its triangles (>= 20 and >= a
+     quarter, of >= 40 tallied), its facings are coherently
+     radially outward (>= 80 % of the triangles far enough
+     from the object's vertical axis to judge, >= 20 of
+     them — the guard that keeps mixed-facing offset parts
+     like leo02 obj 0's subsets 4 / 18, at ~45 % outward,
+     out), and it takes no substantial part in any coincident
+     pair (pair sheets are the pair machinery's, untouched;
+     seam-level coincidence is a handful of instances, far
+     under the 20 floor). bakeFrame then recomputes the
+     marked subsets' vertex normals from the posed geometry
+     (repairPosedSubsetNormals), which restores the radial
+     normal field the rest of the garment shades with.
+     Positions, indices, UVs and materials are untouched. */
+  var participation = [];
+  [subsetPairCounts, subsetSameCounts].forEach(function (table) {
+    Object.keys(table).forEach(function (sk) {
+      var ab = sk.split(",").map(Number);
+      participation[ab[0]] = (participation[ab[0]] || 0) + table[sk];
+      participation[ab[1]] = (participation[ab[1]] || 0) + table[sk];
+    });
+  });
+  var normalFixes = [];
+  mesh.subsets.forEach(function (sub, si) {
+    if ((participation[si] || 0) >= 20) return;
+    var total = auditTotal[si] || 0, dis = auditDisagree[si] || 0;
+    if (total < 40 || dis < 20 || dis * 4 < total) return;
+    var rc = auditRadialCount[si] || 0, ro = auditRadialOut[si] || 0;
+    if (rc < 20 || ro * 5 < rc * 4) return;
+    normalFixes.push(si);
+  });
+  /* REGION AUDIT (bas05, the user's correction after v49:
+     the grey area is NOT a separate band part — it is a
+     region OF the jacket itself, i.e. a contiguous area
+     inside one subset of the garment, the rest of which
+     shades correctly). Every subset-level mechanism above
+     is structurally blind to that shape: the anomalous
+     triangles are a minority of their subset, so the
+     subset's disagreement ratio stays under the normal
+     repair's quarter threshold, and a garment subset that
+     takes part in the lining pair is excluded from the
+     repair outright by the participation guard. This audit
+     therefore works at the granularity the defect has:
+     per subset, the triangles whose geometric facing
+     disagrees with their authored normals are grouped into
+     connected components (shared vertices), and each
+     component is classified by which of its two orientation
+     signals runs radially outward from the object's
+     vertical axis:
+     - facings radial (>= 80 %), authored normals not
+       (<= 20 %): the region's NORMALS are wrong (bas05's
+       belly area under the v49 reading — frontward normals
+       on a correctly wound wrap). Marked 'normals':
+       bakeFrame recomputes those triangles' posed vertex
+       normals from the posed geometry. Pair participation
+       does NOT block this: the pair machinery separates
+       sheets by winding and material and never touches
+       normals, so repairing a paired sheet's normals
+       cannot disturb it — the v49 guard conflated the two.
+     - authored normals radial (>= 80 %), facings not
+       (<= 20 %): the region's WINDING is reversed. Marked
+       'flip': bakeFrame reverses those triangles in the
+       posed part before the emit. Pair-participating
+       subsets are excepted — their winding is the pair
+       machinery's domain (the v48 subset flips) and a
+       region flip there could fight the culling.
+     - anything else (mixed signals, too few triangles,
+       too few radially classifiable triangles): no repair;
+       the region is still reported, with the reason.
+     A component qualifies at >= 20 triangles (the census's
+     usual floor; seam-level disagreement is a handful of
+     scattered triangles and forms no such component). A
+     subset already marked for whole-subset normal repair
+     keeps that repair; its components are reported but not
+     double-marked. */
+  var regionFixes = [], diagRegions = [];
+  mesh.subsets.forEach(function (sub, si) {
+    var infos = triInfo[si] || [];
+    var dis = infos.filter(function (t) {
+      if (!(t.an[0] || t.an[1] || t.an[2])) return false;
+      return t.n[0] * t.an[0] + t.n[1] * t.an[1] + t.n[2] * t.an[2] < 0;
+    });
+    if (!dis.length) return;
+    var parent = dis.map(function (_, ix) { return ix; });
+    function find(x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
+    var byVertex = {};
+    dis.forEach(function (t, ix) {
+      t.verts.forEach(function (v) {
+        if (byVertex[v] === undefined) byVertex[v] = ix;
+        else { var ra = find(byVertex[v]), rb = find(ix); if (ra !== rb) parent[ra] = rb; }
+      });
+    });
+    var comps = {};
+    dis.forEach(function (t, ix) {
+      var r = find(ix);
+      (comps[r] = comps[r] || []).push(t);
+    });
+    Object.keys(comps).forEach(function (r) {
+      var tris = comps[r];
+      var classifiable = 0, facingRadial = 0, normalRadial = 0, paired = 0;
+      var ymin = Infinity, ymax = -Infinity, cySum = 0;
+      tris.forEach(function (t) {
+        cySum += t.cy;
+        t.verts.forEach(function (v) {
+          var y = positions[v][1];
+          if (y < ymin) ymin = y;
+          if (y > ymax) ymax = y;
+        });
+        if (pairedTri[si + ":" + t.ord]) paired++;
+        if (Math.hypot(t.cx, t.cz) >= 0.05) {
+          classifiable++;
+          if (t.n[0] * t.cx + t.n[2] * t.cz > 0) facingRadial++;
+          if (t.an[0] * t.cx + t.an[2] * t.cz > 0) normalRadial++;
+        }
+      });
+      var kind = null, reason = null;
+      if (tris.length < 20) reason = "三角形 " + tris.length + " < 20（継ぎ目級）";
+      else if (classifiable < 20) reason = "放射判定可能な三角形 " + classifiable + " < 20";
+      else if (facingRadial * 5 >= classifiable * 4 && normalRadial * 5 <= classifiable) {
+        if (normalFixes.indexOf(si) >= 0) reason = "subset全体の法線修復が優先される";
+        else kind = "normals";
+      } else if (normalRadial * 5 >= classifiable * 4 && facingRadial * 5 <= classifiable) {
+        if ((participation[si] || 0) >= 20) reason = "ペア参加subsetのため巻き反転はペア側の処理に委ねる";
+        else kind = "flip";
+      } else reason = "幾何・法線のどちらが放射方向か判定できず";
+      if (kind) regionFixes.push({ subset: si, kind: kind,
+        tris: tris.map(function (t) { return t.ord; }).sort(function (x, y) { return x - y; }) });
+      diagRegions.push({ subset: si, count: tris.length, paired: paired,
+        classifiable: classifiable, facingRadial: facingRadial, normalRadial: normalRadial,
+        ymin: ymin === Infinity ? null : ymin, ymax: ymax === -Infinity ? null : ymax,
+        cy: tris.length ? cySum / tris.length : null, kind: kind, reason: reason });
+    });
+  });
+  /* DIAGNOSTIC SNAPSHOT (bas05, the user's fourth re-report:
+     four census-based fixes in a row — v46 object-wide, v47
+     subset, v48 flips, v49 normal repair — each missed on
+     device, because none of them could be checked against
+     what the census actually saw on the real ISO, which only
+     exists on the user's device). The census therefore also
+     returns everything it measured, per subset and per subset
+     pair, with the tallies behind every threshold it applied:
+     detectLinedSkirtSpecs formats this into a plain-text
+     report that bakeFrame sends to the server-side diagnostic
+     store (reportMeshDiagnostic), where it can be read back
+     through listMeshDiagnostics. The snapshot changes no
+     decision above: pairs and normalFixes are computed exactly
+     as before. */
+  var diag = {
+    texTotals: totals,
+    subsets: mesh.subsets.map(function (sub, si) {
+      var bb2 = subsetBox[si];
+      return { si: si, tex: subsetTex[si],
+        tris: subsetTotals[si] || (sub[1].length / 3),
+        auditTotal: auditTotal[si] || 0, disagree: auditDisagree[si] || 0,
+        radialCount: auditRadialCount[si] || 0, radialOut: auditRadialOut[si] || 0,
+        participation: participation[si] || 0,
+        ymin: bb2 ? bb2.min[1] : null, ymax: bb2 ? bb2.max[1] : null,
+        cx: bb2 && bb2.n ? bb2.sum[0] / bb2.n : null,
+        cy: bb2 && bb2.n ? bb2.sum[1] / bb2.n : null,
+        cz: bb2 && bb2.n ? bb2.sum[2] / bb2.n : null };
+    }),
+    subsetPairs: Object.keys(subsetPairKeys).map(function (sk) {
+      var ab = sk.split(",").map(Number);
+      var smaller = Math.min(subsetTotals[ab[0]] || 0, subsetTotals[ab[1]] || 0);
+      var opp = subsetPairCounts[sk] || 0, same = subsetSameCounts[sk] || 0;
+      return { a: ab[0], b: ab[1], texA: subsetTex[ab[0]], texB: subsetTex[ab[1]],
+        opp: opp, same: same, flipBoth: subsetFlipCounts[sk] || 0,
+        sameFlipA: sameFlipSide[sk + "|" + ab[0]] || 0,
+        sameFlipB: sameFlipSide[sk + "|" + ab[1]] || 0,
+        smaller: smaller,
+        oppOk: substantial(opp, smaller), sameOk: substantial(same, smaller) };
+    }),
+    regions: diagRegions
+  };
+  return { pairs: pairs, normalFixes: normalFixes, regionFixes: regionFixes, diag: diag };
+}
+/* detectLinedSkirtSpecs: the runtime census for DOA2U costumes
+   ULTIMATE_LINED_SKIRTS does not list — aya09 is the first
+   reported case (its skirt's lining showed on the outside at
+   motion 041 tick 34, and the stem has no table entry, so both
+   of its skirt sheets stayed double-sided), and bas05 the
+   second (the same defect on the jacket, reported as the
+   upper-garment problem at motion 000 tick 0). EVERY object of
+   the model is examined, on the model's rest mesh, so the
+   result is frame-independent and is computed once per session:
+   the lined sheet is not always a cloth object — the table's
+   own jacket entries (kor04 obj 2, jan00 obj 0, ein04 obj 4,
+   aya04 obj 0, tin06 obj 9, leo02 obj 0) are ordinary skinned
+   objects, and the first version of this census, which read
+   only the session's cloth objects, could never see a jacket
+   at all (a jacket-only costume has no cloth objects to read).
+   A costume carrying no qualifying pair on any object gets no
+   spec and bakes exactly as before; a spec for an object the
+   bake never emits is inert, as cullSkirtBackfaces matches
+   nodes by name in the baked document. Each spec also carries
+   pairSubsets, parallel to pairs: the subsets each pair was
+   measured on (null for a pair that qualified only object-wide),
+   so cullSkirtBackfaces one-sides the measured subsets rather
+   than every subset that shares their textures — bas05's
+   re-report after the object-wide census (the jacket right
+   except around the belly, where the colors read inverted) is
+   the case that needs both directions of that precision: a
+   belly-band sub-pair the object-wide totals outvote, and
+   single-sheet subsets sharing a paired texture that are not
+   part of any pair. Each spec also carries pairFlips, parallel
+   to pairs: the subsets the census's orientation audit found
+   wound against their authored normals (bas05's second
+   re-report: the belly band stayed inverted under the subset
+   census — bright from the front, grey from the back — the
+   band's pair being wound inside-out, so culling showed the
+   far side's lining through it). bakeFrame reverses those
+   subsets' triangles at emit time, before the same culling
+   runs, so their front faces follow their authored normals
+   again. Each spec also carries normalFixSubsets: single
+   sheets the census's second audit found with authored
+   normals running against their own facings (bas05's third
+   re-report: the band unchanged by the flips — it is such a
+   sheet, not a pair member at all); bakeFrame recomputes
+   those subsets' posed normals from their geometry before
+   the emit. The census also leaves a full diagnostic report
+   of what it measured on this device's ISO in
+   detectLinedSkirtSpecs.lastReport (bas05's fourth
+   re-report: after four straight fixes built on readings of
+   the defect rather than measurements of it, the next fix
+   waits on this report); bakeFrame sends it, with the bake's
+   own firing record appended, to the server-side diagnostic
+   store on the session's first bake. */
+/* formatLinedCensusReport: the diagnostic report's text form
+   (see the DIAGNOSTIC SNAPSHOT note in linedPairSpecsForMesh).
+   One block per object of the model — including objects where
+   the census found nothing and objects it could not read, so
+   an absence in the report is itself evidence — with, per
+   subset: its base texture, triangle count, the orientation
+   audit's tallies (authored-normal disagreements and radial
+   outward facings, as counts and percents), its coincident-
+   pair participation, and the height band it spans (the field
+   that identifies a part like bas05's belly band); per subset
+   pair: the opposite / same-facing tallies with the smaller
+   subset's size and whether each tally met the qualification
+   thresholds; and the census's verdict for every subset —
+   which pair it joined, whether it was flip-marked, whether
+   it was normal-repair-marked, or exactly which guard kept it
+   out of the normal repair. Numbers only, straight from the
+   census's own tallies; nothing here re-derives a decision. */
+function formatLinedCensusReport(perObject) {
+  function pct(part, whole) {
+    return whole > 0 ? Math.round(100 * part / whole) + "%" : "-";
+  }
+  function num(x) {
+    return x === null || x === undefined ? "-" : String(Math.round(x * 1000) / 1000);
+  }
+  var lines = [];
+  var pairObjs = [], fixObjs = [], regionObjs = [], shellObjs = [];
+  perObject.forEach(function (po) {
+    if (!po.spec) return;
+    if (po.spec.pairs.length) pairObjs.push(po.obj);
+    if (po.spec.normalFixSubsets.length) fixObjs.push(po.obj + ":[" + po.spec.normalFixSubsets.join(",") + "]");
+    if (po.spec.regionFixes && po.spec.regionFixes.length)
+      regionObjs.push(po.obj + ":[" + po.spec.regionFixes.map(function (r) {
+        return "subset" + r.subset + "/" + (r.kind === "normals" ? "法線" : "反転") + "/" + r.tris.length + "件";
+      }).join(", ") + "]");
+    if (po.spec.inwardShellSubsets && po.spec.inwardShellSubsets.length)
+      shellObjs.push(po.obj + ":[" + po.spec.inwardShellSubsets.map(function (sh) {
+        return "subset" + sh.si;
+      }).join(",") + "]");
+  });
+  lines.push("=== 実行時census診断（静止メッシュ実測） ===");
+  lines.push("ペア検出オブジェクト: " + (pairObjs.length ? pairObjs.join(", ") : "なし"));
+  lines.push("法線修復マーク: " + (fixObjs.length ? fixObjs.join(" / ") : "なし"));
+  lines.push("領域修復マーク: " + (regionObjs.length ? regionObjs.join(" / ") : "なし"));
+  lines.push("内向き裏地シェル片面化: " + (shellObjs.length ? shellObjs.join(" / ") : "なし"));
+  perObject.forEach(function (po) {
+    lines.push("");
+    if (!po.diag) {
+      lines.push("[オブジェクト " + po.obj + "] 読み取り失敗: " + (po.error || "不明"));
+      return;
+    }
+    var d = po.diag, spec = po.spec;
+    lines.push("[オブジェクト " + po.obj + "] subset数 " + d.subsets.length);
+    var tt = Object.keys(d.texTotals).sort(function (x, y) { return Number(x) - Number(y); })
+      .map(function (t) { return "tex" + t + "=" + d.texTotals[t]; });
+    if (tt.length) lines.push("  テクスチャ別三角形数: " + tt.join(", "));
+    d.subsets.forEach(function (s) {
+      lines.push("  subset " + s.si + ": tex=" + (s.tex === null ? "なし" : s.tex)
+        + " 三角形=" + s.tris
+        + " 監査=" + s.auditTotal
+        + " 法線不一致=" + s.disagree + " (" + pct(s.disagree, s.auditTotal) + ")"
+        + " 放射外向き=" + s.radialOut + "/" + s.radialCount + " (" + pct(s.radialOut, s.radialCount) + ")"
+        + " ペア参加=" + s.participation
+        + " Y範囲=[" + num(s.ymin) + ", " + num(s.ymax) + "]"
+        + " 中心=(" + num(s.cx) + ", " + num(s.cy) + ", " + num(s.cz) + ")");
+      var notes = [];
+      if (spec) {
+        spec.pairs.forEach(function (pair, k) {
+          var subs = spec.pairSubsets && spec.pairSubsets[k];
+          var inPair = subs ? subs.indexOf(s.si) >= 0
+            : (s.tex !== null && (pair[0].indexOf(s.tex) >= 0 || pair[1] === s.tex));
+          if (!inPair) return;
+          notes.push("ペア (tex" + pair[0].join("/") + " ↔ tex" + pair[1] + ") に参加 → 片面化対象"
+            + (subs ? "（subset単位で測定）" : "（オブジェクト全体で成立）"));
+          var flips = spec.pairFlips && spec.pairFlips[k];
+          if (flips && flips.indexOf(s.si) >= 0)
+            notes.push("反転マークあり（片面化対象subsetとの交差でのみ発火）");
+        });
+        if (spec.normalFixSubsets.indexOf(s.si) >= 0)
+          notes.push("法線修復マークあり → bake時に発火");
+        (spec.inwardShellSubsets || []).forEach(function (sh) {
+          if (sh.si === s.si)
+            notes.push("内向き裏地シェル → 片面化対象（放射外向き " + sh.radialOut + "/" + sh.radialCount
+              + " (" + pct(sh.radialOut, sh.radialCount) + ")、閾値15%以下・三角形20件以上）");
+        });
+        (spec.regionFixes || []).forEach(function (r) {
+          if (r.subset === s.si)
+            notes.push("subset内領域の修復マークあり（" + (r.kind === "normals" ? "法線再計算" : "巻き反転")
+              + "、三角形" + r.tris.length + "件、詳細は領域行）");
+        });
+      }
+      if (!notes.length) {
+        if (s.participation >= 20)
+          notes.push("法線修復対象外: ペア参加 " + s.participation + " >= 20（ペア側の処理に委ねる）");
+        else if (s.auditTotal < 40)
+          notes.push("法線修復対象外: 監査三角形 " + s.auditTotal + " < 40");
+        else if (s.disagree < 20 || s.disagree * 4 < s.auditTotal)
+          notes.push("法線修復対象外: 法線不一致 " + s.disagree + "/" + s.auditTotal + " が閾値（20件かつ25%）未満");
+        else if (s.radialCount < 20 || s.radialOut * 5 < s.radialCount * 4)
+          notes.push("法線修復対象外: 放射外向き " + s.radialOut + "/" + s.radialCount + " が閾値（20件かつ80%）未満");
+        else
+          notes.push("法線修復の全条件を満たすのにマークなし（想定外・要確認）");
+        notes.push("成立したペアには不参加");
+      }
+      lines.push("    判定: " + notes.join(" / "));
+    });
+    d.subsetPairs.forEach(function (sp) {
+      lines.push("  subsetペア " + sp.a + "↔" + sp.b + " (tex " + sp.texA + "/" + sp.texB + "):"
+        + " 逆向き=" + sp.opp + " 同向き=" + sp.same
+        + " 両面反転票=" + sp.flipBoth
+        + " 同向き反転票=" + sp.a + "側" + sp.sameFlipA + " / " + sp.b + "側" + sp.sameFlipB
+        + " 小さい方=" + sp.smaller
+        + " 逆向き成立=" + (sp.oppOk ? "はい" : "いいえ")
+        + " 同向き成立=" + (sp.sameOk ? "はい" : "いいえ"));
+    });
+    (d.regions || []).forEach(function (r) {
+      lines.push("  subset内領域 (subset " + r.subset + "): 三角形=" + r.count
+        + " Y範囲=[" + num(r.ymin) + ", " + num(r.ymax) + "] 中心Y=" + num(r.cy)
+        + " 幾何放射=" + r.facingRadial + "/" + r.classifiable + " (" + pct(r.facingRadial, r.classifiable) + ")"
+        + " 法線放射=" + r.normalRadial + "/" + r.classifiable + " (" + pct(r.normalRadial, r.classifiable) + ")"
+        + " ペア一致=" + r.paired
+        + " 判定: " + (r.kind === "normals" ? "法線修復（領域）→ bake時に発火"
+          : r.kind === "flip" ? "巻き反転（領域）→ bake時に発火"
+          : "修正なし（" + (r.reason || "理由不明") + "）"));
+    });
+    if (spec) {
+      spec.pairs.forEach(function (pair, k) {
+        lines.push("  結果ペア: (tex" + pair[0].join("/") + " ↔ tex" + pair[1] + ")"
+          + " subsets=" + (spec.pairSubsets[k] ? "[" + spec.pairSubsets[k].join(",") + "]" : "全体")
+          + " flips=[" + ((spec.pairFlips && spec.pairFlips[k]) || []).join(",") + "]");
+      });
+      if (spec.normalFixSubsets.length)
+        lines.push("  法線修復マーク subsets: [" + spec.normalFixSubsets.join(",") + "]");
+      if (spec.inwardShellSubsets && spec.inwardShellSubsets.length)
+        lines.push("  内向き裏地シェル片面化 subsets: [" + spec.inwardShellSubsets.map(function (sh) {
+          return "subset" + sh.si + " tex" + (sh.tex === null ? "なし" : sh.tex) + " 三角形" + sh.tris
+            + " 放射外向き" + sh.radialOut + "/" + sh.radialCount + " (" + pct(sh.radialOut, sh.radialCount) + ")";
+        }).join(", ") + "]");
+    } else {
+      lines.push("  結果: ペア検出なし・法線修復マークなし・領域修復マークなし");
+    }
+  });
+  return lines.join("\n");
+}
+/* inwardShellSubsetsForMesh: the inward lining-shell rule
+   (2026-12-25, from the ein00 measurement, diagnostic id 68).
+   ein00 obj 1 subset 21 (tex27, 486 triangles) measured
+   radial-outward 9/486 (2 %): a lining shell wound almost
+   entirely inward, wrapped around the whole torso. It has no
+   coincident exterior pair — it is a single sheet — so the
+   pair census above can never reach it, yet drawn
+   double-sided its purple lining shows on the jacket's
+   outside and below the hem. The original game renders
+   front faces only, so an inward-wound sheet is invisible
+   from outside there; the generic fix is to draw such a
+   subset single-sided (front) through the same one-sided
+   material mechanism cullSkirtBackfaces already uses.
+   A subset qualifies as an inward lining shell when the
+   census's own radial audit measured it at 15 % radial-
+   outward or less over at least 20 triangles. Subsets the
+   pair detection already one-sides are never re-marked:
+   neither the subsets a subset-restricted pair measured,
+   nor any subset drawn with a texture an object-wide pair
+   one-sides texture-wide. Computed only here, in
+   detectLinedSkirtSpecs — the census path for stems with
+   no table entry — from the census's diagnostic tallies;
+   linedPairSpecsForMesh's decisions, the tables and the
+   ein06 region-audit path are untouched. */
+function inwardShellSubsetsForMesh(found) {
+  var shells = [];
+  if (!found.diag) return shells;
+  var paired = {};
+  found.pairs.forEach(function (f) {
+    if (f.subsets) f.subsets.forEach(function (si) { paired[si] = true; });
+  });
+  found.diag.subsets.forEach(function (s) {
+    if (paired[s.si]) return;
+    var inWidePair = found.pairs.some(function (f) {
+      if (f.subsets) return false;
+      return s.tex !== null && (f.pair[0].indexOf(s.tex) >= 0 || f.pair[1] === s.tex);
+    });
+    if (inWidePair) return;
+    if (s.tris < 20) return;
+    if (!(s.radialCount > 0)) return;
+    if (s.radialOut * 20 > s.radialCount * 3) return;
+    shells.push({ si: s.si, tex: s.tex, tris: s.tris,
+      radialOut: s.radialOut, radialCount: s.radialCount });
+  });
+  return shells;
+}
+function detectLinedSkirtSpecs(model) {
+  var specs = [], perObject = [], count;
+  detectLinedSkirtSpecs.lastReport = null;
+  try { count = munpack(model, 24, "I")[0]; } catch (e) { return specs; }
+  if (!(count > 0)) return specs;
+  for (var obj = 0; obj < count; obj++) {
+    var mesh;
+    try { mesh = readMesh(model, obj, true); }
+    catch (e) {
+      perObject.push({ obj: obj, diag: null, spec: null,
+        error: e && e.message ? e.message : String(e) });
+      continue;
+    }
+    var found = linedPairSpecsForMesh(mesh);
+    var inwardShells = inwardShellSubsetsForMesh(found);
+    var spec = null;
+    if (found.pairs.length || found.normalFixes.length || found.regionFixes.length || inwardShells.length) {
+      spec = { obj: obj,
+        pairs: found.pairs.map(function (f) { return f.pair; }),
+        pairSubsets: found.pairs.map(function (f) { return f.subsets; }),
+        pairFlips: found.pairs.map(function (f) { return f.flips; }),
+        normalFixSubsets: found.normalFixes,
+        regionFixes: found.regionFixes,
+        inwardShellSubsets: inwardShells };
+      specs.push(spec);
+    }
+    perObject.push({ obj: obj, diag: found.diag, spec: spec });
+  }
+  detectLinedSkirtSpecs.lastReport = formatLinedCensusReport(perObject);
+  return specs;
+}
+/* ein06Obj4SubsetPositionStats / formatEin06Obj4PositionSection:
+   ein06 ONLY, obj 4 ONLY — the per-subset bind-pose vertex
+   position ranges and the subset-27 vs subset-8/25 overlap
+   Z-order tallies the user asked to add to this stem's
+   diagnostic report (2026-12-25, 「続けてね」). Background:
+   the reported real texture images identified the flat white
+   rectangular faces on the jacket front as tex34 (the vest),
+   drawn by subset 27; the next question is the front/back
+   relation, on real data, between the vest's sheet (subset
+   27) and the jacket's front panels (subsets 8 / 25, tex27)
+   — the earlier census aggregates gave only each subset's
+   centre (27: z=0.090, 8/25: z=0.093), which cannot decide
+   which sheet lies outside where they actually overlap.
+   These helpers therefore measure, from obj 4's rest mesh
+   (readMesh(model, 4, true) — the bind pose, exactly the
+   positions the census already reads; nothing posed, nothing
+   rendered):
+   - for EVERY subset of obj 4: the min/max of its vertices'
+     X, Y and Z (unique vertices of the subset), with its base
+     texture, triangle count and unique-vertex count;
+   - for subset 27 against each of subsets 8 and 25 (and for
+     8+25 pooled): the XY overlap rectangle (the intersection
+     of the two subsets' XY ranges), and inside that rectangle
+     each side's Z mean / max / min over (a) its vertices whose
+     XY lies in the rectangle and (b) its triangle centroids
+     whose XY lies in the rectangle — larger Z is the outer
+     (front) side, per the brief — plus a verdict line naming
+     which side's Z mean is larger on each tally.
+   Pure measurement: no spec, repair, material or rendering
+   state is touched; the text is only appended to the
+   diagnostic report detectEin06Obj4RegionSpecs leaves in
+   detectLinedSkirtSpecs.lastReport, which bakeFrame sends
+   through reportMeshDiagnostic like before, so it is read
+   back through listMeshDiagnostics (stem ein06). */
+function ein06Obj4SubsetPositionStats(mesh) {
+  var positions = mesh.positions || [];
+  var stats = [];
+  mesh.subsets.forEach(function (sub, si) {
+    var faces = sub[1] || [];
+    var seen = {}, verts = [];
+    var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (var k = 0; k < faces.length; k++) {
+      var ix = faces[k];
+      if (seen[ix]) continue;
+      seen[ix] = true;
+      var p = positions[ix];
+      if (!p) continue;
+      verts.push(ix);
+      for (var ax = 0; ax < 3; ax++) {
+        if (p[ax] < min[ax]) min[ax] = p[ax];
+        if (p[ax] > max[ax]) max[ax] = p[ax];
+      }
+    }
+    var cents = [];
+    for (var t = 0; t + 2 < faces.length; t += 3) {
+      var pa = positions[faces[t]], pb = positions[faces[t + 1]], pc = positions[faces[t + 2]];
+      if (!pa || !pb || !pc) continue;
+      cents.push([(pa[0] + pb[0] + pc[0]) / 3, (pa[1] + pb[1] + pc[1]) / 3, (pa[2] + pb[2] + pc[2]) / 3]);
+    }
+    stats.push({ si: si, tex: linedBaseTexture(sub[0]),
+      tris: faces.length / 3, vertCount: verts.length, verts: verts, cents: cents,
+      min: min, max: max });
+  });
+  return stats;
+}
+function formatEin06Obj4PositionSection(mesh) {
+  function num(x) {
+    return x === null || x === undefined || !isFinite(x) ? "-" : String(Math.round(x * 10000) / 10000);
+  }
+  function zStats(zs) {
+    if (!zs.length) return null;
+    var sum = 0, mx = -Infinity, mn = Infinity;
+    zs.forEach(function (z) { sum += z; if (z > mx) mx = z; if (z < mn) mn = z; });
+    return { n: zs.length, mean: sum / zs.length, max: mx, min: mn };
+  }
+  function zText(label, st) {
+    return st
+      ? label + " n=" + st.n + " Z平均=" + num(st.mean) + " Z最大=" + num(st.max) + " Z最小=" + num(st.min)
+      : label + " n=0（該当なし）";
+  }
+  /* Z tallies of one subset inside an XY rectangle, over its
+     vertices and over its triangle centroids. */
+  function overlapTallies(s, ox0, ox1, oy0, oy1, positions) {
+    var vz = [], cz = [];
+    s.verts.forEach(function (ix) {
+      var p = positions[ix];
+      if (p && p[0] >= ox0 && p[0] <= ox1 && p[1] >= oy0 && p[1] <= oy1) vz.push(p[2]);
+    });
+    s.cents.forEach(function (c) {
+      if (c[0] >= ox0 && c[0] <= ox1 && c[1] >= oy0 && c[1] <= oy1) cz.push(c[2]);
+    });
+    return { v: zStats(vz), c: zStats(cz) };
+  }
+  var positions = mesh.positions || [];
+  var stats = ein06Obj4SubsetPositionStats(mesh);
+  var bySi = {};
+  stats.forEach(function (s) { bySi[s.si] = s; });
+  var lines = [];
+  lines.push("=== ein06 obj 4: subset別バインドポーズ頂点位置範囲 ===");
+  lines.push("（readMeshの静止＝バインドポーズ位置。各subsetが使う固有頂点について集計）");
+  stats.forEach(function (s) {
+    lines.push("  subset " + s.si + ": tex=" + (s.tex === null || s.tex === undefined ? "なし" : s.tex)
+      + " 三角形=" + s.tris + " 固有頂点=" + s.vertCount
+      + " X範囲=[" + num(s.min[0]) + ", " + num(s.max[0]) + "]"
+      + " Y範囲=[" + num(s.min[1]) + ", " + num(s.max[1]) + "]"
+      + " Z範囲=[" + num(s.min[2]) + ", " + num(s.max[2]) + "]");
+  });
+  lines.push("");
+  lines.push("=== ein06 obj 4: subset 27（ベスト tex34）と subset 8／25（ジャケット前身頃 tex27）の XY重なり領域での Z 前後 ===");
+  lines.push("（重なり領域＝両subsetの X範囲・Y範囲の共通部分。その内側にある頂点／三角形重心について Z を集計。Z が大きい側が外側＝前面）");
+  var vest = bySi[27];
+  if (!vest) {
+    lines.push("  subset 27 が存在しないため重なり集計なし");
+    return lines.join("\n");
+  }
+  var pooledV = [], pooledC = [];
+  [8, 25].forEach(function (otherSi) {
+    var other = bySi[otherSi];
+    lines.push("  --- subset 27 vs subset " + otherSi + " ---");
+    if (!other) {
+      lines.push("    subset " + otherSi + " が存在しないため重なりなし");
+      return;
+    }
+    var ox0 = Math.max(vest.min[0], other.min[0]), ox1 = Math.min(vest.max[0], other.max[0]);
+    var oy0 = Math.max(vest.min[1], other.min[1]), oy1 = Math.min(vest.max[1], other.max[1]);
+    if (!(ox0 <= ox1 && oy0 <= oy1)) {
+      lines.push("    XY重なりなし（subset27 X=[" + num(vest.min[0]) + ", " + num(vest.max[0]) + "] Y=[" + num(vest.min[1]) + ", " + num(vest.max[1]) + "]"
+        + " / subset" + otherSi + " X=[" + num(other.min[0]) + ", " + num(other.max[0]) + "] Y=[" + num(other.min[1]) + ", " + num(other.max[1]) + "]）");
+      return;
+    }
+    lines.push("    重なり領域: X=[" + num(ox0) + ", " + num(ox1) + "] Y=[" + num(oy0) + ", " + num(oy1) + "]");
+    var tv = overlapTallies(vest, ox0, ox1, oy0, oy1, positions);
+    var to = overlapTallies(other, ox0, ox1, oy0, oy1, positions);
+    lines.push("    subset 27: " + zText("頂点", tv.v) + " / " + zText("三角形重心", tv.c));
+    lines.push("    subset " + otherSi + ": " + zText("頂点", to.v) + " / " + zText("三角形重心", to.c));
+    if (tv.v && to.v)
+      lines.push("    頂点Z平均の前後: " + (tv.v.mean > to.v.mean
+        ? "subset 27 が外側（Z平均差 " + num(tv.v.mean - to.v.mean) + "）"
+        : to.v.mean > tv.v.mean
+          ? "subset " + otherSi + " が外側（Z平均差 " + num(to.v.mean - tv.v.mean) + "）"
+          : "両者のZ平均が一致（差 0）"));
+    if (tv.c && to.c)
+      lines.push("    三角形重心Z平均の前後: " + (tv.c.mean > to.c.mean
+        ? "subset 27 が外側（Z平均差 " + num(tv.c.mean - to.c.mean) + "）"
+        : to.c.mean > tv.c.mean
+          ? "subset " + otherSi + " が外側（Z平均差 " + num(to.c.mean - tv.c.mean) + "）"
+          : "両者のZ平均が一致（差 0）"));
+    /* Pool this pair's in-overlap Z values for the 8+25
+       combined tally below (each jacket panel contributes
+       the vertices/centroids inside its own overlap with
+       subset 27). */
+    other.verts.forEach(function (ix) {
+      var p = positions[ix];
+      if (p && p[0] >= ox0 && p[0] <= ox1 && p[1] >= oy0 && p[1] <= oy1) pooledV.push(p[2]);
+    });
+    other.cents.forEach(function (c) {
+      if (c[0] >= ox0 && c[0] <= ox1 && c[1] >= oy0 && c[1] <= oy1) pooledC.push(c[2]);
+    });
+  });
+  var pooledVs = zStats(pooledV), pooledCs = zStats(pooledC);
+  lines.push("  --- subset 8／25 合算（各ペアの重なり領域に入る頂点／重心を合算） ---");
+  lines.push("    subset 8+25: " + zText("頂点", pooledVs) + " / " + zText("三角形重心", pooledCs));
+  lines.push("    （subset 27 側の値は上の各ペア行を参照。合算との比較は、各ペアの重なり領域が異なるため参考値）");
+  return lines.join("\n");
+}
+/* ein06Obj4WeightTally / formatEin06Obj4WeightSection:
+   ein06 ONLY, obj 4 ONLY — the skin-weight tallies the user
+   asked to add to this stem's diagnostic report (2026-12-25,
+   「ベストを戻してウェイト診断を入れる」). Background: the
+   v59 isolation test proved the white plates ARE subset 27
+   (they vanished with the vest hidden), and in bind pose the
+   vest lies inside / coplanar with the jacket front panels
+   (position section above) — yet posed, it pokes through
+   the jacket. The remaining candidate is skinning: if the
+   vest's vertices follow different bones than the jacket
+   surface they sit under, posing separates the two sheets.
+   These helpers therefore measure, from obj 4's rest mesh
+   (readMesh(model, 4, true) — the retail bind pose, exactly
+   what the census and the position section already read;
+   nothing posed, nothing rendered):
+   - for subset 27's unique vertices, and likewise for
+     subsets 8 / 25 (the jacket front panels, tex27) and
+     their pool: the distribution of the DOMINANT bone —
+     the index of the largest entry of the vertex's weight
+     row (mesh.weights, the palette-slot order readMesh
+     returns) — and the weight composition: how many
+     vertices are bound to a single bone (exactly one
+     nonzero weight) versus blended over several (with the
+     per-blend-width breakdown);
+   - for each subset-27 vertex: whether the dominant bone
+     of the NEAREST subset 8/25 vertex (bind-pose position)
+     agrees with its own, tallied as match / mismatch.
+   Pure measurement: no spec, repair, material or rendering
+   state is touched; the text is only appended to the
+   diagnostic report detectEin06Obj4RegionSpecs leaves in
+   detectLinedSkirtSpecs.lastReport, which bakeFrame sends
+   through reportMeshDiagnostic like before, so it is read
+   back through listMeshDiagnostics (stem ein06). */
+function ein06Obj4DominantBone(row) {
+  if (!row || !row.length) return -1;
+  var best = 0, bestW = -Infinity;
+  for (var i = 0; i < row.length; i++) {
+    if (row[i] > bestW) { bestW = row[i]; best = i; }
+  }
+  return bestW > 1e-6 ? best : -1;
+}
+function ein06Obj4WeightTally(mesh, verts) {
+  var weights = mesh.weights || [];
+  var dom = {}, domByVert = {}, single = 0, blend = 0, blendWidths = {}, none = 0;
+  verts.forEach(function (ix) {
+    var row = weights[ix];
+    var d = ein06Obj4DominantBone(row);
+    domByVert[ix] = d;
+    if (d < 0) { none++; return; }
+    dom[d] = (dom[d] || 0) + 1;
+    var nz = 0;
+    row.forEach(function (w) { if (w > 1e-6) nz++; });
+    if (nz <= 1) single++;
+    else { blend++; blendWidths[nz] = (blendWidths[nz] || 0) + 1; }
+  });
+  return { dom: dom, domByVert: domByVert, single: single, blend: blend,
+    blendWidths: blendWidths, none: none, total: verts.length };
+}
+function formatEin06Obj4WeightSection(mesh) {
+  var stats = ein06Obj4SubsetPositionStats(mesh);
+  var bySi = {};
+  stats.forEach(function (s) { bySi[s.si] = s; });
+  var positions = mesh.positions || [];
+  function tallyLine(label, t) {
+    if (!t) return "  " + label + ": subset が存在しないため集計なし";
+    var bones = Object.keys(t.dom).map(Number).sort(function (a, b) { return a - b; });
+    var widths = Object.keys(t.blendWidths).map(Number).sort(function (a, b) { return a - b; });
+    return "  " + label + ": 固有頂点=" + t.total
+      + " 支配骨分布=[" + (bones.length
+        ? bones.map(function (b) { return "骨" + b + "=" + t.dom[b]; }).join(", ")
+        : "なし") + "]"
+      + " 構成: 単一骨=" + t.single + " 複数骨ブレンド=" + t.blend
+      + (widths.length
+        ? "（" + widths.map(function (n) { return n + "骨=" + t.blendWidths[n]; }).join(", ") + "）"
+        : "")
+      + " ウェイトなし=" + t.none;
+  }
+  var lines = [];
+  lines.push("=== ein06 obj 4: subset 27／8／25 のスキンウェイト（バインドポーズ） ===");
+  lines.push("（readMeshのウェイト行について集計。支配骨＝その頂点のウェイト行で最大のウェイトを持つインデックス。単一骨＝非ゼロウェイトが1つだけ、複数骨ブレンド＝2つ以上）");
+  var vest = bySi[27], p8 = bySi[8], p25 = bySi[25];
+  var tVest = vest ? ein06Obj4WeightTally(mesh, vest.verts) : null;
+  var t8 = p8 ? ein06Obj4WeightTally(mesh, p8.verts) : null;
+  var t25 = p25 ? ein06Obj4WeightTally(mesh, p25.verts) : null;
+  lines.push(tallyLine("subset 27（ベスト tex34）", tVest));
+  lines.push(tallyLine("subset 8（ジャケット前身頃 tex27）", t8));
+  lines.push(tallyLine("subset 25（ジャケット前身頃 tex27）", t25));
+  /* Pool subsets 8+25 (a vertex shared by both panels counts
+     once) for the pooled tally and the nearest-vertex pool. */
+  var poolVerts = [], poolSeen = {};
+  [p8, p25].forEach(function (s) {
+    if (!s) return;
+    s.verts.forEach(function (ix) {
+      if (poolSeen[ix]) return;
+      poolSeen[ix] = true;
+      poolVerts.push(ix);
+    });
+  });
+  var tPool = poolVerts.length ? ein06Obj4WeightTally(mesh, poolVerts) : null;
+  lines.push(tallyLine("subset 8+25 合算", tPool));
+  lines.push("");
+  lines.push("=== ein06 obj 4: subset 27 の各頂点と最寄りの subset 8／25 頂点の支配骨比較 ===");
+  if (!tVest || !tPool || !poolVerts.length) {
+    lines.push("  subset 27 または subset 8／25 が存在しないため比較なし");
+    return lines.join("\n");
+  }
+  var match = 0, mismatch = 0, noTarget = 0, mismatchByPair = {};
+  vest.verts.forEach(function (ix) {
+    var p = positions[ix];
+    if (!p) { noTarget++; return; }
+    var bestIx = -1, bestD = Infinity;
+    poolVerts.forEach(function (jx) {
+      var q = positions[jx];
+      if (!q) return;
+      var dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+      var dd = dx * dx + dy * dy + dz * dz;
+      if (dd < bestD) { bestD = dd; bestIx = jx; }
+    });
+    if (bestIx < 0) { noTarget++; return; }
+    var mine = tVest.domByVert[ix], theirs = tPool.domByVert[bestIx];
+    if (mine === theirs) match++;
+    else {
+      mismatch++;
+      var key = "骨" + mine + "→骨" + theirs;
+      mismatchByPair[key] = (mismatchByPair[key] || 0) + 1;
+    }
+  });
+  lines.push("  対象 subset27頂点=" + vest.verts.length
+    + " 一致=" + match + " 不一致=" + mismatch + " 最寄り頂点なし=" + noTarget);
+  var pairKeys = Object.keys(mismatchByPair).sort(function (a, b) {
+    return mismatchByPair[b] - mismatchByPair[a];
+  });
+  if (pairKeys.length)
+    lines.push("  不一致の内訳（subset27の支配骨→最寄り頂点の支配骨）: "
+      + pairKeys.map(function (k) { return k + "=" + mismatchByPair[k]; }).join(", "));
+  return lines.join("\n");
+}
+/* ein06Obj4BarycentricZ / formatEin06Obj4DepthSection:
+   ein06 ONLY, obj 4 ONLY — the measured PROTRUSION (depth
+   difference) between subset 27 (the vest, tex34) and the
+   jacket front panels (subsets 8 / 25, tex27), added to
+   this stem's diagnostic report at the user's request
+   (2026-12-25, 「突出量の実測を入れる」). Background: the
+   weight section above closed the skinning candidate —
+   subset 27 and subsets 8/25 are single-bone (bone 0)
+   throughout, so obj 4 moves as one rigid body and the
+   posed front/back relation is exactly the bind-pose one;
+   the material / culling / draw-order candidates were
+   likewise excluded by code reading, leaving the vest's
+   actual geometric protrusion past the panels as the
+   quantity to measure. The v57/v58 inset shrinks the XZ
+   radius by 5 mm, which on slanted vertices retreats the
+   front-facing direction by less than 5 mm, so whether
+   5 mm was ever enough is decidable only from this number.
+   Method, from obj 4's rest mesh (readMesh(model, 4,
+   true) — the retail bind pose, exactly what the census,
+   the position section and the weight section already
+   read; nothing posed, nothing rendered):
+   - for each triangle of subset 27: take its centroid's
+     (x, y), find a triangle of subsets 8/25 whose XY
+     projection contains that point, and compute
+     diff = vest Z − panel Z at that (x, y), each side's Z
+     barycentrically interpolated from its own triangle's
+     vertices at the point (for the vest the point is its
+     own centroid, so its interpolated Z is the centroid Z);
+   - tally: how many vest triangles could be compared,
+     how many have diff > 0 (vest in front), the maximum
+     diff, the mean of the positive diffs, and the
+     distribution of the positive diffs over 0–2 mm /
+     2–5 mm / 5–10 mm / over 10 mm (model units are
+     metres, so mm = diff × 1000);
+   - a vest triangle with no containing panel triangle
+     (or a degenerate XY projection on either side) is
+     counted only as 比較対象なし.
+   When several panel triangles contain the point, the
+   first in subset order (8 before 25, then face order)
+   is used. Pure measurement: no spec, repair, material
+   or rendering state is touched — the v57/v58 inset and
+   every other display path are exactly as before; the
+   text is only appended to the diagnostic report
+   detectEin06Obj4RegionSpecs leaves in
+   detectLinedSkirtSpecs.lastReport, which bakeFrame sends
+   through reportMeshDiagnostic like before, so it is read
+   back through listMeshDiagnostics (stem ein06). */
+function ein06Obj4BarycentricZ(px, py, pa, pb, pc) {
+  var d = (pb[1] - pc[1]) * (pa[0] - pc[0]) + (pc[0] - pb[0]) * (pa[1] - pc[1]);
+  if (!isFinite(d) || Math.abs(d) < 1e-12) return null;
+  var w0 = ((pb[1] - pc[1]) * (px - pc[0]) + (pc[0] - pb[0]) * (py - pc[1])) / d;
+  var w1 = ((pc[1] - pa[1]) * (px - pc[0]) + (pa[0] - pc[0]) * (py - pc[1])) / d;
+  var w2 = 1 - w0 - w1;
+  var EPS = -1e-9;
+  if (w0 < EPS || w1 < EPS || w2 < EPS) return null;
+  return w0 * pa[2] + w1 * pb[2] + w2 * pc[2];
+}
+function ein06Obj4TrianglesOf(mesh, si) {
+  var tris = [];
+  var sub = (mesh.subsets || [])[si];
+  if (!sub || !sub[1]) return tris;
+  var faces = sub[1], positions = mesh.positions || [];
+  for (var t = 0; t + 2 < faces.length; t += 3) {
+    var pa = positions[faces[t]], pb = positions[faces[t + 1]], pc = positions[faces[t + 2]];
+    if (!pa || !pb || !pc) continue;
+    tris.push([pa, pb, pc]);
+  }
+  return tris;
+}
+function formatEin06Obj4DepthSection(mesh) {
+  function mm(x) {
+    return x === null || x === undefined || !isFinite(x)
+      ? "-" : String(Math.round(x * 100000) / 100);
+  }
+  var vestTris = ein06Obj4TrianglesOf(mesh, 27);
+  var panelTris = ein06Obj4TrianglesOf(mesh, 8).concat(ein06Obj4TrianglesOf(mesh, 25));
+  var compared = 0, noTarget = 0, positive = 0;
+  var maxDiff = null, posSum = 0;
+  var bins = [0, 0, 0, 0]; /* 0–2mm / 2–5mm / 5–10mm / 10mm超 */
+  vestTris.forEach(function (tri) {
+    var cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3;
+    var cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+    var vestZ = ein06Obj4BarycentricZ(cx, cy, tri[0], tri[1], tri[2]);
+    if (vestZ === null) { noTarget++; return; }
+    var panelZ = null;
+    for (var j = 0; j < panelTris.length; j++) {
+      var pt = panelTris[j];
+      panelZ = ein06Obj4BarycentricZ(cx, cy, pt[0], pt[1], pt[2]);
+      if (panelZ !== null) break;
+    }
+    if (panelZ === null) { noTarget++; return; }
+    compared++;
+    var diff = vestZ - panelZ;
+    if (maxDiff === null || diff > maxDiff) maxDiff = diff;
+    if (diff > 0) {
+      positive++;
+      posSum += diff;
+      var dmm = diff * 1000;
+      if (dmm <= 2) bins[0]++;
+      else if (dmm <= 5) bins[1]++;
+      else if (dmm <= 10) bins[2]++;
+      else bins[3]++;
+    }
+  });
+  var lines = [];
+  lines.push("=== ein06 obj 4: subset 27（ベスト tex34）と subset 8／25（ジャケット前身頃 tex27）の深度差（突出量実測） ===");
+  lines.push("（readMeshのバインドポーズ位置で計測。subset 27 の各三角形について、重心の (x, y) を XY 平面で含む subset 8／25 の三角形を探し、その (x, y) における両側の Z を重心座標で補間して diff = ベストZ − 前身頃Z を求めた。diff > 0 がベストが前。単位 mm はモデル単位（m）×1000）");
+  lines.push("  対象 subset27三角形=" + vestTris.length
+    + " 前身頃三角形（subset 8+25）=" + panelTris.length);
+  lines.push("  比較できた三角形=" + compared + " 比較対象なし=" + noTarget);
+  lines.push("  diff > 0（ベストが前）=" + positive
+    + " diff最大値=" + (maxDiff === null ? "-" : mm(maxDiff) + "mm")
+    + " 正のdiffの平均=" + (positive ? mm(posSum / positive) + "mm" : "-"));
+  lines.push("  正のdiffの分布: 0〜2mm=" + bins[0]
+    + " 2〜5mm=" + bins[1]
+    + " 5〜10mm=" + bins[2]
+    + " 10mm超=" + bins[3]);
+  return lines.join("\n");
+}
+/* ein06Obj4RayTriIntersect / ein06Obj4RayFirstHit /
+   formatEin06Obj4RaySection: ein06 ONLY, obj 4 ONLY — the
+   ALL-SUBSET ray measurement for subset 27 (the vest,
+   tex34), added to this stem's diagnostic report at the
+   user's request (2026-12-25, 「全 subset 相手の実測を
+   入れる」). Background: the depth section above compares
+   the vest only against the jacket front panels (subsets
+   8/25) and only inside their XY overlap — on device it
+   found the vest BEHIND the panels on every compared
+   triangle (diff max −2.47 mm, in-front count 0), while 65
+   of the vest's 99 triangles fall outside the panels' XY
+   range altogether and overlap the shell subsets (0/2,
+   tex21/23) instead. The comparison target was therefore
+   the wrong one for most of the vest. This section drops
+   the named-counterpart assumption entirely and measures
+   the vest against EVERY other subset of obj 4.
+   Method, from obj 4's rest mesh (readMesh(model, 4,
+   true) — the retail bind pose, exactly what the census,
+   the position / weight / depth sections already read;
+   nothing posed, nothing rendered):
+   - for each triangle of subset 27: from its centroid,
+     cast a ray along the triangle's geometric normal
+     (the cross product of its edges in winding order,
+     normalised — the face's outward direction), and find
+     the FIRST intersection with any triangle of obj 4
+     that does not belong to subset 27 (two-sided
+     Möller–Trumbore, hits at t <= 1e-7 m ignored so the
+     vest's own plane cannot self-report). Record the
+     distance and the subset the hit triangle belongs to;
+     no hit means 外側に何も無い for that triangle.
+   - cast the same ray INWARD (the negated normal): a hit
+     means another subset's face lies directly behind the
+     vest triangle along its own normal, i.e. the vest
+     sits OUTSIDE (in front of) that face, by the hit
+     distance — the protrusion amount against that face.
+   - tally: outward — how many vest triangles have a face
+     outside them, the maximum and mean of those first-hit
+     distances, and the no-hit count; inward — how many
+     vest triangles protrude outside another face, the
+     maximum protrusion, and the breakdown of the
+     protruded-through (突き抜け先) subsets over the
+     inward first hits (the outward first-hit subsets are
+     tallied too, as the covering-face breakdown).
+   A vest triangle whose geometric normal is degenerate
+   (zero area) casts no ray and is counted only as
+   法線なし.
+   Position addition (2026-12-25, user's instruction:
+   「重心位置の一覧を足す」): the section also lists, for
+   every vest triangle whose OUTWARD ray found nothing
+   outside it (外側に何も無い), that triangle's centroid
+   (x, y, z in model units, 3 decimals), and tallies how
+   those centroids distribute against subset 27's full
+   width and height (the X / Y ranges over all of subset
+   27's vertices): the centroids' own X and Y ranges, each
+   also expressed as the percentage span of the full
+   range they cover. This is what decides whether the
+   outward-exposed triangles are the jacket's legitimate
+   front opening or a sheet poking out past the shell —
+   the v62 tallies alone carried no positions. Pure measurement: no spec, repair, material
+   or rendering state is touched — the v57/v58 inset and
+   every other display path are exactly as before; the
+   text is only appended to the diagnostic report
+   detectEin06Obj4RegionSpecs leaves in
+   detectLinedSkirtSpecs.lastReport, which bakeFrame sends
+   through reportMeshDiagnostic like before, so it is read
+   back through listMeshDiagnostics (stem ein06). */
+function ein06Obj4RayTriIntersect(ox, oy, oz, dx, dy, dz, pa, pb, pc) {
+  var e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
+  var e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
+  var px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+  var det = e1x * px + e1y * py + e1z * pz;
+  if (!isFinite(det) || Math.abs(det) < 1e-12) return null;
+  var inv = 1 / det;
+  var tx = ox - pa[0], ty = oy - pa[1], tz = oz - pa[2];
+  var u = (tx * px + ty * py + tz * pz) * inv;
+  if (u < -1e-9 || u > 1 + 1e-9) return null;
+  var qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+  var v = (dx * qx + dy * qy + dz * qz) * inv;
+  if (v < -1e-9 || u + v > 1 + 1e-9) return null;
+  var t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+  if (!isFinite(t) || t <= 1e-7) return null;
+  return t;
+}
+function ein06Obj4RayFirstHit(ox, oy, oz, dx, dy, dz, targets) {
+  var best = null, bestSubset = -1;
+  for (var j = 0; j < targets.length; j++) {
+    var tg = targets[j];
+    var t = ein06Obj4RayTriIntersect(ox, oy, oz, dx, dy, dz, tg.tri[0], tg.tri[1], tg.tri[2]);
+    if (t !== null && (best === null || t < best)) { best = t; bestSubset = tg.subset; }
+  }
+  return best === null ? null : { dist: best, subset: bestSubset };
+}
+function formatEin06Obj4RaySection(mesh) {
+  function mm(x) {
+    return x === null || x === undefined || !isFinite(x)
+      ? "-" : String(Math.round(x * 100000) / 100);
+  }
+  function breakdown(map) {
+    var keys = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); });
+    if (!keys.length) return "なし";
+    return keys.map(function (k) { return "subset " + k + "=" + map[k]; }).join(", ");
+  }
+  var vestTris = ein06Obj4TrianglesOf(mesh, 27);
+  var targets = [];
+  var subsets = mesh.subsets || [];
+  for (var si = 0; si < subsets.length; si++) {
+    if (si === 27) continue;
+    var tris = ein06Obj4TrianglesOf(mesh, si);
+    for (var q = 0; q < tris.length; q++) targets.push({ subset: si, tri: tris[q] });
+  }
+  var noNormal = 0;
+  var outHit = 0, outNone = 0, outMax = null, outSum = 0;
+  var outNoneCentroids = [];
+  var outBySubset = {};
+  var inHit = 0, inMax = null;
+  var inBySubset = {};
+  vestTris.forEach(function (tri) {
+    var ax = tri[0][0], ay = tri[0][1], az = tri[0][2];
+    var e1x = tri[1][0] - ax, e1y = tri[1][1] - ay, e1z = tri[1][2] - az;
+    var e2x = tri[2][0] - ax, e2y = tri[2][1] - ay, e2z = tri[2][2] - az;
+    var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    var nl = Math.hypot(nx, ny, nz);
+    if (!(nl > 1e-12)) { noNormal++; return; }
+    nx /= nl; ny /= nl; nz /= nl;
+    var cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3;
+    var cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+    var cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3;
+    var out = ein06Obj4RayFirstHit(cx, cy, cz, nx, ny, nz, targets);
+    if (out) {
+      outHit++;
+      outSum += out.dist;
+      if (outMax === null || out.dist > outMax) outMax = out.dist;
+      outBySubset[out.subset] = (outBySubset[out.subset] || 0) + 1;
+    } else {
+      outNone++;
+      outNoneCentroids.push([cx, cy, cz]);
+    }
+    var inw = ein06Obj4RayFirstHit(cx, cy, cz, -nx, -ny, -nz, targets);
+    if (inw) {
+      inHit++;
+      if (inMax === null || inw.dist > inMax) inMax = inw.dist;
+      inBySubset[inw.subset] = (inBySubset[inw.subset] || 0) + 1;
+    }
+  });
+  var lines = [];
+  lines.push("=== ein06 obj 4: subset 27（ベスト tex34）の全 subset 相手レイ実測 ===");
+  lines.push("（readMeshのバインドポーズ位置で計測。subset 27 の各三角形について、重心からその三角形の幾何法線の外向き方向へレイを飛ばし、obj 4 の subset 27 以外の全三角形との最初の交差までの距離と交差先の subset 番号を求めた。交差が無い三角形は「外側に何も無い」。あわせて内向きレイでも同様に測り、内向きレイで先に他の面に当たる三角形を、ベストがその面より外側に出ているものとして数えた。単位 mm はモデル単位（m）×1000）");
+  lines.push("  対象 subset27三角形=" + vestTris.length
+    + " 比較対象三角形（subset27以外の全 subset）=" + targets.length
+    + " 法線なし（計測不能）=" + noNormal);
+  lines.push("  外向きレイ: 外側に面がある三角形=" + outHit
+    + " 距離最大=" + (outMax === null ? "-" : mm(outMax) + "mm")
+    + " 距離平均=" + (outHit ? mm(outSum / outHit) + "mm" : "-")
+    + " 外側に何も無い三角形=" + outNone);
+  lines.push("  外向きレイの最初の交差先 subset 別内訳: " + breakdown(outBySubset));
+  lines.push("  内向きレイ: 外側に出ている三角形=" + inHit
+    + " 最大突出量=" + (inMax === null ? "-" : mm(inMax) + "mm"));
+  lines.push("  突き抜け先 subset 別内訳（内向きレイの最初の交差先）: " + breakdown(inBySubset));
+  /* Position addition (2026-12-25): the centroids of the
+     outward-nothing triangles, and their distribution
+     against subset 27's full width / height. The full
+     ranges run over every vertex of every subset-27
+     triangle; each centroid range endpoint is also given
+     as its percentage position within the full range
+     (0% = the full range's min edge, 100% = its max
+     edge), so the exposed patch's placement inside the
+     vest sheet reads directly. */
+  function f3(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(3); }
+  function pct(x, lo, hi) {
+    if (lo === null || hi === null || !(hi > lo) || !isFinite(x)) return "-";
+    return String(Math.round((x - lo) / (hi - lo) * 1000) / 10) + "%";
+  }
+  var fullXMin = null, fullXMax = null, fullYMin = null, fullYMax = null;
+  vestTris.forEach(function (tri) {
+    tri.forEach(function (p) {
+      if (fullXMin === null || p[0] < fullXMin) fullXMin = p[0];
+      if (fullXMax === null || p[0] > fullXMax) fullXMax = p[0];
+      if (fullYMin === null || p[1] < fullYMin) fullYMin = p[1];
+      if (fullYMax === null || p[1] > fullYMax) fullYMax = p[1];
+    });
+  });
+  lines.push("  外側に何も無い三角形の重心一覧（モデル単位）:");
+  if (!outNoneCentroids.length) {
+    lines.push("    （なし）");
+  } else {
+    outNoneCentroids.forEach(function (c, i) {
+      lines.push("    #" + (i + 1) + " (" + f3(c[0]) + ", " + f3(c[1]) + ", " + f3(c[2]) + ")");
+    });
+    var cXMin = null, cXMax = null, cYMin = null, cYMax = null;
+    outNoneCentroids.forEach(function (c) {
+      if (cXMin === null || c[0] < cXMin) cXMin = c[0];
+      if (cXMax === null || c[0] > cXMax) cXMax = c[0];
+      if (cYMin === null || c[1] < cYMin) cYMin = c[1];
+      if (cYMax === null || c[1] > cYMax) cYMax = c[1];
+    });
+    lines.push("  外側に何も無い重心の分布: subset27全体 X範囲=[" + f3(fullXMin) + "〜" + f3(fullXMax)
+      + "] Y範囲=[" + f3(fullYMin) + "〜" + f3(fullYMax) + "] に対して");
+    lines.push("    X範囲=[" + f3(cXMin) + "〜" + f3(cXMax) + "]（全体幅の "
+      + pct(cXMin, fullXMin, fullXMax) + "〜" + pct(cXMax, fullXMin, fullXMax) + "）"
+      + " Y範囲=[" + f3(cYMin) + "〜" + f3(cYMax) + "]（全体高の "
+      + pct(cYMin, fullYMin, fullYMax) + "〜" + pct(cYMax, fullYMin, fullYMax) + "）");
+  }
+  return lines.join("\n");
+}
+/* ein06Obj4SampleTextureAt /
+   formatEin06Obj4TextureSampleSection: ein06 ONLY, obj 4
+   ONLY — the TEXTURE-SAMPLE measurement for subset 27
+   (the vest, tex34), added to this stem's diagnostic
+   report at the user's request (2026-12-25, 「続けてね」).
+   Background: the cross-object ray measurement closed
+   the covering-face line — no other object's face covers
+   the vest's exposed band — while the user's screenshot
+   shows subset 27 itself rendering mostly in a pale
+   flat colour with only a few small squares in a dark
+   colour (the colour the user identifies as the vest's
+   real colour). The remaining candidate is the vest's
+   own texture lookup: triangles whose UVs land on a
+   pale part of tex34 render pale, triangles whose UVs
+   land on the dark part render dark. This section
+   measures exactly that, decoding through the texture
+   report's OWN real data path, unchanged
+   (texturePayloads(model, true) + texDecode — no PNG
+   round-trip, no second decoder):
+   - for EVERY triangle of subset 27: its UV barycentre
+     (the mean of its three vertices' authored UVs, from
+     the same readMesh(model, 4, true) bind-pose mesh
+     the other sections read) and the actual RGB tex34
+     shows at that UV, sampled at the nearest texel
+     (the display's sampler wraps REPEAT on both axes,
+     so the barycentre is wrapped into [0, 1) before
+     the texel is taken — the texel the display's
+     barycentre fragment reads);
+   - subset 27's overall UV range (min / max of u and
+     of v over all its vertices) and the sampled
+     colours' luminance distribution (min, quartiles,
+     max and mean of 0.299R + 0.587G + 0.114B over the
+     per-triangle samples), so the pale / dark split is
+     a number, not an impression;
+   - as CONTROLS, the same UV range and luminance
+     aggregates (no per-triangle listing) for subset 8
+     (tex27, the jacket front) and subset 29 (tex36,
+     the white shirt), whose on-screen colours read
+     correctly.
+   Each subset is sampled against its OWN base texture
+   (linedBaseTexture of its material key). A subset
+   that is missing, whose material carries no base
+   texture, whose payload carries an error, or whose
+   decode fails is reported サンプル不可 and the rest
+   still measure. Pure measurement: no spec, repair,
+   material or rendering state is touched; the text is
+   only appended to the diagnostic report
+   detectEin06Obj4RegionSpecs leaves in
+   detectLinedSkirtSpecs.lastReport, which bakeFrame
+   sends through reportMeshDiagnostic like before, so
+   it is read back through listMeshDiagnostics
+   (stem ein06). */
+function ein06Obj4SampleTextureAt(decoded, u, v) {
+  var tex = decoded[0], rgba = decoded[1];
+  var w = tex.width, h = tex.height;
+  if (!(w > 0) || !(h > 0) || !rgba || rgba.length < w * h * 4) return null;
+  var uu = u - Math.floor(u), vv = v - Math.floor(v);
+  var x = Math.floor(uu * w); if (x > w - 1) x = w - 1;
+  var y = Math.floor(vv * h); if (y > h - 1) y = h - 1;
+  var o = (y * w + x) * 4;
+  return [rgba[o], rgba[o + 1], rgba[o + 2]];
+}
+function formatEin06Obj4TextureSampleSection(model, mesh) {
+  function f4(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(4); }
+  function lum1(x) { return x === null || x === undefined || !isFinite(x) ? "-" : String(Math.round(x * 10) / 10); }
+  var lines = [];
+  lines.push("=== ein06 obj 4: テクスチャサンプル実測（subset 27 ベスト／対照 subset 8・29） ===");
+  var payloads;
+  try { payloads = texturePayloads(model, true); }
+  catch (e) {
+    lines.push("  （texturePayloads の取得に失敗: " + (e && e.message ? e.message : String(e)) + "）");
+    return lines.join("\n");
+  }
+  lines.push("（テクスチャ送信処理と同じ実データ（texturePayloads + texDecode）でデコードし、各三角形の UV 重心（3頂点の UV の平均）で、その subset のベーステクスチャを最近傍テクセルでサンプルした実色。サンプラは両軸 REPEAT のため重心は [0,1) に折り返してからテクセルを取る。輝度 = 0.299R + 0.587G + 0.114B、四分位は三角形ごとのサンプル輝度に対するもの）");
+  var decodedCache = {};
+  function decode(texIndex) {
+    if (Object.prototype.hasOwnProperty.call(decodedCache, texIndex)) return decodedCache[texIndex];
+    var got = null;
+    var entry = payloads[texIndex];
+    if (entry && !entry[4]) {
+      try { got = texDecode(entry[1], entry[2], entry[3]); } catch (e) { got = null; }
+    }
+    decodedCache[texIndex] = got;
+    return got;
+  }
+  function measureSubset(si, listTriangles) {
+    var sub = (mesh.subsets || [])[si];
+    var label = "subset " + si;
+    if (!sub || !sub[1]) { lines.push("  " + label + ": （subset なし）"); return; }
+    var texIndex = linedBaseTexture(sub[0]);
+    if (texIndex === null || texIndex === undefined) {
+      lines.push("  " + label + ": サンプル不可（ベーステクスチャなし）");
+      return;
+    }
+    label += "（tex" + texIndex + "）";
+    var decoded = decode(texIndex);
+    if (!decoded) {
+      lines.push("  " + label + ": サンプル不可（tex" + texIndex + " のペイロードエラーまたはデコード失敗）");
+      return;
+    }
+    var tex = decoded[0];
+    var faces = sub[1], uvs = mesh.uvs || [];
+    var triCount = 0;
+    var uMin = null, uMax = null, vMin = null, vMax = null;
+    var lums = [];
+    var rows = [];
+    for (var t = 0; t + 2 < faces.length; t += 3) {
+      var triUvs = [];
+      var ok = true;
+      for (var k = 0; k < 3; k++) {
+        var uv = uvs[faces[t + k]];
+        if (!uv) { ok = false; break; }
+        triUvs.push(uv);
+        if (uMin === null || uv[0] < uMin) uMin = uv[0];
+        if (uMax === null || uv[0] > uMax) uMax = uv[0];
+        if (vMin === null || uv[1] < vMin) vMin = uv[1];
+        if (vMax === null || uv[1] > vMax) vMax = uv[1];
+      }
+      if (!ok) continue;
+      triCount++;
+      var cu = (triUvs[0][0] + triUvs[1][0] + triUvs[2][0]) / 3;
+      var cv = (triUvs[0][1] + triUvs[1][1] + triUvs[2][1]) / 3;
+      var rgb = ein06Obj4SampleTextureAt(decoded, cu, cv);
+      if (rgb) lums.push(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+      if (listTriangles) {
+        rows.push("    #" + triCount + " UV重心=(" + f4(cu) + ", " + f4(cv) + ") 色 "
+          + (rgb ? "R=" + rgb[0] + " G=" + rgb[1] + " B=" + rgb[2] : "サンプル不可"));
+      }
+    }
+    lines.push("  " + label + " (" + tex.width + "x" + tex.height + "): 三角形=" + triCount);
+    lines.push("    UV範囲: u [" + f4(uMin) + "〜" + f4(uMax) + "] v [" + f4(vMin) + "〜" + f4(vMax) + "]");
+    if (lums.length) {
+      var sorted = lums.slice().sort(function (a, b) { return a - b; });
+      function quartile(p) {
+        var pos = p * (sorted.length - 1);
+        var lo = Math.floor(pos), hi = Math.ceil(pos);
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+      }
+      var sum = 0;
+      sorted.forEach(function (x) { sum += x; });
+      lines.push("    サンプル色の輝度集計: 最小=" + lum1(sorted[0])
+        + " 第1四分位=" + lum1(quartile(0.25))
+        + " 中央値=" + lum1(quartile(0.5))
+        + " 第3四分位=" + lum1(quartile(0.75))
+        + " 最大=" + lum1(sorted[sorted.length - 1])
+        + " 平均=" + lum1(sum / sorted.length)
+        + "（サンプル数=" + sorted.length + "）");
+    } else {
+      lines.push("    サンプル色の輝度集計: （サンプルなし）");
+    }
+    rows.forEach(function (r) { lines.push(r); });
+  }
+  measureSubset(27, true);
+  lines.push("  --- 対照（UV範囲と集計のみ） ---");
+  measureSubset(8, false);
+  measureSubset(29, false);
+  return lines.join("\n");
+}
+/* ein06GlbParse / ein06GlbAccessorFloats / ein06GlbAccessorInts /
+   ein06Fnv1aHex / ein06PngDecodeRgba /
+   formatEin06GlbTextureSection: ein06 ONLY — the GLB-SIDE
+   texture measurement, added to this stem's diagnostic
+   report at the user's request (2026-12-25, 「つづけて」).
+   Background: the texture-sample section above settled the
+   source side on device — tex34 contains NO pale colour
+   anywhere (every row's luminance is 64–104, fully opaque)
+   and every one of subset 27's 99 triangles samples a dark
+   colour at its UV barycentre (median luminance 87) — yet
+   on screen most of subset 27 still renders pale. The pale
+   colour therefore enters somewhere between the GLB the
+   bake writes and the screen. This section measures the
+   GLB the bake ACTUALLY wrote out (the exact bytes
+   bakeFrame's packGlb produced for this session's first
+   bake, parsed back here — nothing is re-exported or
+   re-encoded):
+   - for obj 4 subset 27's GLB primitive (emitMesh writes
+     one primitive per subset, in subset order, so
+     primitive 27 of obj 4's mesh IS subset 27): the index
+     of the image its material's baseColorTexture resolves
+     to (material → texture → source image), and, for
+     EVERY triangle — numbered exactly as the
+     texture-sample section numbers them, in subset face
+     order — the actual RGB of that embedded image sampled
+     at the triangle's UV barycentre computed from the UV
+     values WRITTEN INTO THE GLB (its TEXCOORD_0 accessor,
+     read back from the binary chunk, sampled with the
+     same nearest-texel / REPEAT-wrap sampler as the
+     source-side section); plus the GLB-side UV range over
+     the subset's referenced vertices and the sampled
+     colours' luminance aggregate (min, quartiles, max,
+     mean — the same statistics as the source-side
+     section, so the two are directly comparable);
+   - the embedded image's pixel dimensions, and whether
+     it is IDENTICAL to the tex34 the texture report sent
+     (the model's own tex34 decoded through
+     texturePayloads + texDecode, the source-side
+     section's data path): identity is decided by an
+     exact pixel-for-pixel comparison, with FNV-1a hashes
+     of both pixel arrays (and of the embedded PNG bytes)
+     printed so the comparison is auditable;
+   - as a CONTROL, the same measurement for subset 29
+     (tex36): image index, embedded-image sample aggregate
+     and the tex36 identity verdict (no per-triangle
+     listing).
+   The embedded PNG is decoded here (chunk walk, IDAT
+   inflate through DecompressionStream — the exact
+   inverse of pngEncode's CompressionStream — and
+   unfiltering for colour types 6 / 2 / 0, bit depth 8,
+   no interlace; anything else is reported デコード不可
+   and the rest still measures). Pure measurement: the
+   GLB bytes, readMesh, the census, the one-siding, the
+   inward inset, the region audit and every earlier
+   section are untouched; the text is appended to the
+   report bakeFrame sends through reportMeshDiagnostic,
+   so it is read back through listMeshDiagnostics
+   (stem ein06) like the previous ein06 reports. */
+function ein06GlbParse(glb) {
+  if (!glb || glb.length < 20) return null;
+  var d = DV(glb);
+  if (d.getUint32(0, true) !== 0x46546c67 || d.getUint32(4, true) !== 2) return null;
+  var jsonLen = d.getUint32(12, true);
+  var jsonType = "";
+  for (var i = 0; i < 4; i++) jsonType += String.fromCharCode(glb[16 + i]);
+  if (jsonType !== "JSON") return null;
+  var json;
+  try {
+    json = JSON.parse(new TextDecoder("utf-8").decode(glb.subarray(20, 20 + jsonLen)));
+  } catch (e) { return null; }
+  var binOff = 20 + jsonLen, bin = new Uint8Array(0);
+  if (binOff + 8 <= glb.length) {
+    var binLen = d.getUint32(binOff, true);
+    var binType = "";
+    for (var j = 0; j < 4; j++) binType += String.fromCharCode(glb[binOff + 4 + j]);
+    if (binType === "BIN\0") bin = glb.subarray(binOff + 8, binOff + 8 + binLen);
+  }
+  return { json: json, bin: bin };
+}
+function ein06GlbViewBytes(parsed, viewIndex) {
+  var views = parsed.json.bufferViews || [];
+  var view = views[viewIndex];
+  if (!view) return null;
+  var off = view.byteOffset || 0;
+  if (off < 0 || off + view.byteLength > parsed.bin.length) return null;
+  return parsed.bin.subarray(off, off + view.byteLength);
+}
+function ein06GlbAccessorFloats(parsed, accessorIndex) {
+  var accessors = parsed.json.accessors || [];
+  var acc = accessors[accessorIndex];
+  if (!acc || acc.componentType !== 5126) return null;
+  var widths = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+  var width = widths[acc.type];
+  if (!width) return null;
+  var bytes = ein06GlbViewBytes(parsed, acc.bufferView);
+  if (!bytes) return null;
+  var d = DV(bytes);
+  var base = acc.byteOffset || 0;
+  var out = new Float32Array(acc.count * width);
+  for (var i = 0; i < out.length; i++) {
+    var o = base + i * 4;
+    if (o + 4 > bytes.length) return null;
+    out[i] = d.getFloat32(o, true);
+  }
+  return { width: width, count: acc.count, data: out };
+}
+function ein06GlbAccessorInts(parsed, accessorIndex) {
+  var accessors = parsed.json.accessors || [];
+  var acc = accessors[accessorIndex];
+  if (!acc || acc.type !== "SCALAR") return null;
+  var compSize = acc.componentType === 5123 ? 2 : acc.componentType === 5125 ? 4 : 0;
+  if (!compSize) return null;
+  var bytes = ein06GlbViewBytes(parsed, acc.bufferView);
+  if (!bytes) return null;
+  var d = DV(bytes);
+  var base = acc.byteOffset || 0;
+  var out = new Uint32Array(acc.count);
+  for (var i = 0; i < acc.count; i++) {
+    var o = base + i * compSize;
+    if (o + compSize > bytes.length) return null;
+    out[i] = compSize === 2 ? d.getUint16(o, true) : d.getUint32(o, true);
+  }
+  return out;
+}
+function ein06Fnv1aHex(bytes) {
+  var h = 0x811c9dc5;
+  for (var i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function ein06PngDecodeRgba(png) {
+  function fail(msg) { return Promise.reject(new Error(msg)); }
+  if (!png || png.length < 8) return fail("PNG が短すぎる");
+  var sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (var s = 0; s < 8; s++) if (png[s] !== sig[s]) return fail("PNG 署名が不正");
+  var width = 0, height = 0, bitDepth = 0, colorType = -1, interlace = 0;
+  var idatParts = [], idatLen = 0;
+  var pos = 8;
+  while (pos + 8 <= png.length) {
+    /* chunk lengths are big-endian */
+    var len = ((png[pos] << 24) | (png[pos + 1] << 16) | (png[pos + 2] << 8) | png[pos + 3]) >>> 0;
+    var kind = "";
+    for (var c = 0; c < 4; c++) kind += String.fromCharCode(png[pos + 4 + c]);
+    var dataOff = pos + 8;
+    if (dataOff + len > png.length) return fail("PNG チャンクが範囲外");
+    if (kind === "IHDR" && len >= 13) {
+      width = ((png[dataOff] << 24) | (png[dataOff + 1] << 16) | (png[dataOff + 2] << 8) | png[dataOff + 3]) >>> 0;
+      height = ((png[dataOff + 4] << 24) | (png[dataOff + 5] << 16) | (png[dataOff + 6] << 8) | png[dataOff + 7]) >>> 0;
+      bitDepth = png[dataOff + 8];
+      colorType = png[dataOff + 9];
+      interlace = png[dataOff + 12];
+    } else if (kind === "IDAT") {
+      idatParts.push(png.subarray(dataOff, dataOff + len));
+      idatLen += len;
+    } else if (kind === "IEND") {
+      break;
+    }
+    pos = dataOff + len + 4;
+  }
+  if (!width || !height) return fail("IHDR が無い");
+  if (bitDepth !== 8) return fail("bit depth " + bitDepth + " は未対応");
+  if (interlace !== 0) return fail("インターレース PNG は未対応");
+  var channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : 0;
+  if (!channels) return fail("color type " + colorType + " は未対応");
+  if (typeof DecompressionStream === "undefined") return fail("DecompressionStream が利用できない");
+  var idat = new Uint8Array(idatLen), io = 0;
+  idatParts.forEach(function (p) { idat.set(p, io); io += p.length; });
+  var stream = new DecompressionStream("deflate");
+  var writer = stream.writable.getWriter(); writer.write(idat); writer.close();
+  return new Response(stream.readable).arrayBuffer().then(function (ab) {
+    var raw = new Uint8Array(ab);
+    var stride = width * channels;
+    if (raw.length < (stride + 1) * height) throw new Error("展開後の PNG データが不足");
+    var px = new Uint8Array(stride * height);
+    for (var y = 0; y < height; y++) {
+      var filter = raw[y * (stride + 1)];
+      var rowOff = y * (stride + 1) + 1, outOff = y * stride, prevOff = outOff - stride;
+      for (var x = 0; x < stride; x++) {
+        var v = raw[rowOff + x];
+        var a = x >= channels ? px[outOff + x - channels] : 0;
+        var b = y > 0 ? px[prevOff + x] : 0;
+        var cc = (x >= channels && y > 0) ? px[prevOff + x - channels] : 0;
+        if (filter === 0) { /* そのまま */ }
+        else if (filter === 1) v = (v + a) & 255;
+        else if (filter === 2) v = (v + b) & 255;
+        else if (filter === 3) v = (v + ((a + b) >> 1)) & 255;
+        else if (filter === 4) {
+          var p = a + b - cc;
+          var pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - cc);
+          v = (v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : cc)) & 255;
+        } else {
+          throw new Error("PNG フィルタ " + filter + " は未対応");
+        }
+        px[outOff + x] = v;
+      }
+    }
+    var rgba = new Uint8Array(width * height * 4);
+    for (var i = 0, n = width * height; i < n; i++) {
+      if (channels === 4) { rgba.set(px.subarray(i * 4, i * 4 + 4), i * 4); }
+      else if (channels === 3) {
+        rgba[i * 4] = px[i * 3]; rgba[i * 4 + 1] = px[i * 3 + 1]; rgba[i * 4 + 2] = px[i * 3 + 2]; rgba[i * 4 + 3] = 255;
+      } else {
+        rgba[i * 4] = px[i]; rgba[i * 4 + 1] = px[i]; rgba[i * 4 + 2] = px[i]; rgba[i * 4 + 3] = 255;
+      }
+    }
+    return { width: width, height: height, rgba: rgba };
+  });
+}
+function formatEin06GlbTextureSection(glb, model) {
+  function f4(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(4); }
+  function lum1(x) { return x === null || x === undefined || !isFinite(x) ? "-" : String(Math.round(x * 10) / 10); }
+  var lines = [];
+  lines.push("=== ein06 GLB側テクスチャ実測: obj 4 subset 27（ベスト tex34）／対照 subset 29（tex36） ===");
+  lines.push("（この bake が実際に書き出した GLB バイト列を解析し直した実測。subset 27 の GLB プリミティブについて、そのマテリアルが参照する image の埋め込み PNG をデコードし、GLB に書き出された UV 値（TEXCOORD_0 アクセサ）から各三角形の UV 重心を作って最近傍テクセルでサンプルした実色。三角形番号はテクスチャサンプル実測（上のセクション）と同一（subset の面順、1始まり）。同一性は、モデルテクスチャとして送られたテクスチャを texturePayloads + texDecode でデコードしたピクセル列との完全比較で判定し、両ピクセル列と埋め込み PNG バイト列の FNV-1a ハッシュも併記する。輝度 = 0.299R + 0.587G + 0.114B）");
+  var parsed = ein06GlbParse(glb);
+  if (!parsed) {
+    lines.push("  （GLB の解析に失敗）");
+    return Promise.resolve(lines.join("\n"));
+  }
+  var gj = parsed.json;
+  var meshIndex = -1, meshName = "";
+  (gj.nodes || []).forEach(function (node) {
+    if (meshIndex >= 0 || !node || typeof node.name !== "string") return;
+    if (/_obj_4$/.test(node.name) && node.mesh !== undefined && node.mesh !== null) {
+      meshIndex = node.mesh;
+      meshName = node.name;
+    }
+  });
+  var mesh = meshIndex >= 0 && gj.meshes ? gj.meshes[meshIndex] : null;
+  if (!mesh || !mesh.primitives) {
+    lines.push("  （obj 4 の GLB メッシュが見つからない）");
+    return Promise.resolve(lines.join("\n"));
+  }
+  lines.push("  obj 4 の GLB メッシュ: nodes の \"" + meshName + "\" → meshes[" + meshIndex + "]（primitives=" + mesh.primitives.length + "）");
+  /* The model's own textures, decoded through the texture
+     report's own data path, for the identity comparison. */
+  var payloads = null;
+  try { payloads = texturePayloads(model, true); } catch (e) { payloads = null; }
+  var texDecodedCache = {};
+  function decodeModelTex(texIndex) {
+    if (Object.prototype.hasOwnProperty.call(texDecodedCache, texIndex)) return texDecodedCache[texIndex];
+    var got = null;
+    var entry = payloads ? payloads[texIndex] : null;
+    if (entry && !entry[4]) {
+      try { got = texDecode(entry[1], entry[2], entry[3]); } catch (e) { got = null; }
+    }
+    texDecodedCache[texIndex] = got;
+    return got;
+  }
+  var mesh4 = null;
+  try { mesh4 = readMesh(model, 4, true); } catch (e) { mesh4 = null; }
+  function expectedTex(si) {
+    var sub = mesh4 && mesh4.subsets ? mesh4.subsets[si] : null;
+    if (!sub) return null;
+    var t = linedBaseTexture(sub[0]);
+    return t === undefined ? null : t;
+  }
+  function measureSubset(si, listTriangles) {
+    var label = "subset " + si;
+    var prim = mesh.primitives[si];
+    if (!prim) { lines.push("  " + label + ": （GLB プリミティブなし）"); return Promise.resolve(); }
+    var matIndex = prim.material;
+    var material = (matIndex !== undefined && matIndex !== null && gj.materials) ? gj.materials[matIndex] : null;
+    var texRef = material && material.pbrMetallicRoughness ? material.pbrMetallicRoughness.baseColorTexture : null;
+    var textureIndex = texRef && texRef.index !== undefined ? texRef.index : null;
+    var texture = (textureIndex !== null && gj.textures) ? gj.textures[textureIndex] : null;
+    var imageIndex = texture && texture.source !== undefined ? texture.source : null;
+    var image = (imageIndex !== null && gj.images) ? gj.images[imageIndex] : null;
+    lines.push("  " + label + ": GLB primitive=" + si
+      + " material=" + (matIndex === undefined || matIndex === null ? "なし" : matIndex)
+      + (material && material.name ? "（" + material.name + "）" : "")
+      + " texture=" + (textureIndex === null ? "なし" : textureIndex)
+      + " image=" + (imageIndex === null ? "なし" : imageIndex));
+    var texIndex = expectedTex(si);
+    var modelDecoded = texIndex !== null ? decodeModelTex(texIndex) : null;
+    if (texIndex !== null) {
+      lines.push("    モデル側テクスチャ: tex" + texIndex
+        + (modelDecoded
+          ? " " + modelDecoded[0].width + "x" + modelDecoded[0].height
+            + " ピクセルハッシュ=" + ein06Fnv1aHex(modelDecoded[1])
+          : "（ペイロードエラーまたはデコード失敗）"));
+    }
+    if (!image) {
+      lines.push("    埋め込み画像: なし（サンプル不可）");
+      return Promise.resolve();
+    }
+    var pngBytes = ein06GlbViewBytes(parsed, image.bufferView);
+    if (!pngBytes) {
+      lines.push("    埋め込み画像: bufferView の取得に失敗（サンプル不可）");
+      return Promise.resolve();
+    }
+    lines.push("    埋め込み画像: " + pngBytes.length + " バイト（" + (image.mimeType || "?") + "）"
+      + " バイト列ハッシュ=" + ein06Fnv1aHex(pngBytes));
+    /* UV side: read back from the GLB's own accessors. */
+    var uvAcc = prim.attributes ? ein06GlbAccessorFloats(parsed, prim.attributes.TEXCOORD_0) : null;
+    var idxAcc = prim.indices !== undefined && prim.indices !== null
+      ? ein06GlbAccessorInts(parsed, prim.indices) : null;
+    if (!uvAcc || uvAcc.width !== 2 || !idxAcc) {
+      lines.push("    GLB UV: TEXCOORD_0 / indices アクセサの取得に失敗（サンプル不可）");
+      return Promise.resolve();
+    }
+    var uMin = null, uMax = null, vMin = null, vMax = null;
+    var seenVert = {};
+    for (var vi = 0; vi < idxAcc.length; vi++) {
+      var vx = idxAcc[vi];
+      if (seenVert[vx]) continue;
+      seenVert[vx] = true;
+      var u = uvAcc.data[vx * 2], v = uvAcc.data[vx * 2 + 1];
+      if (u === undefined || v === undefined) continue;
+      if (uMin === null || u < uMin) uMin = u;
+      if (uMax === null || u > uMax) uMax = u;
+      if (vMin === null || v < vMin) vMin = v;
+      if (vMax === null || v > vMax) vMax = v;
+    }
+    lines.push("    GLB UV範囲: u [" + f4(uMin) + "〜" + f4(uMax) + "] v [" + f4(vMin) + "〜" + f4(vMax) + "]");
+    return ein06PngDecodeRgba(pngBytes).then(function (img) {
+      lines.push("    埋め込み画像の寸法: " + img.width + "x" + img.height
+        + " ピクセルハッシュ=" + ein06Fnv1aHex(img.rgba));
+      if (texIndex !== null) {
+        if (!modelDecoded) {
+          lines.push("    tex" + texIndex + " との同一性: 判定不可（モデル側テクスチャをデコードできない）");
+        } else {
+          var same = img.width === modelDecoded[0].width && img.height === modelDecoded[0].height
+            && img.rgba.length === modelDecoded[1].length;
+          if (same) {
+            for (var q = 0; q < img.rgba.length; q++) {
+              if (img.rgba[q] !== modelDecoded[1][q]) { same = false; break; }
+            }
+          }
+          lines.push("    tex" + texIndex + " との同一性: " + (same ? "同一（寸法・全ピクセル一致）" : "不一致"));
+        }
+      }
+      var decoded = [{ width: img.width, height: img.height }, img.rgba];
+      var triCount = 0, lums = [], rows = [];
+      for (var t = 0; t + 2 < idxAcc.length; t += 3) {
+        var cus = [], cvs = [], ok = true;
+        for (var k = 0; k < 3; k++) {
+          var vv2 = idxAcc[t + k];
+          var uu2 = uvAcc.data[vv2 * 2], vvv = uvAcc.data[vv2 * 2 + 1];
+          if (uu2 === undefined || vvv === undefined) { ok = false; break; }
+          cus.push(uu2); cvs.push(vvv);
+        }
+        if (!ok) continue;
+        triCount++;
+        var cu = (cus[0] + cus[1] + cus[2]) / 3;
+        var cv = (cvs[0] + cvs[1] + cvs[2]) / 3;
+        var rgb = ein06Obj4SampleTextureAt(decoded, cu, cv);
+        if (rgb) lums.push(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+        if (listTriangles) {
+          rows.push("    #" + triCount + " UV重心=(" + f4(cu) + ", " + f4(cv) + ") 色 "
+            + (rgb ? "R=" + rgb[0] + " G=" + rgb[1] + " B=" + rgb[2] : "サンプル不可"));
+        }
+      }
+      lines.push("    三角形=" + triCount);
+      if (lums.length) {
+        var sorted = lums.slice().sort(function (a, b) { return a - b; });
+        function quartile(p) {
+          var pos = p * (sorted.length - 1);
+          var lo = Math.floor(pos), hi = Math.ceil(pos);
+          return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+        }
+        var sum = 0;
+        sorted.forEach(function (x) { sum += x; });
+        lines.push("    サンプル色の輝度集計: 最小=" + lum1(sorted[0])
+          + " 第1四分位=" + lum1(quartile(0.25))
+          + " 中央値=" + lum1(quartile(0.5))
+          + " 第3四分位=" + lum1(quartile(0.75))
+          + " 最大=" + lum1(sorted[sorted.length - 1])
+          + " 平均=" + lum1(sum / sorted.length)
+          + "（サンプル数=" + sorted.length + "）");
+      } else {
+        lines.push("    サンプル色の輝度集計: （サンプルなし）");
+      }
+      rows.forEach(function (r) { lines.push(r); });
+    }, function (e) {
+      lines.push("    埋め込み画像のデコード不可: " + (e && e.message ? e.message : String(e)) + "（サンプル不可）");
+    });
+  }
+  return measureSubset(27, true).then(function () {
+    lines.push("  --- 対照 subset 29（集計のみ） ---");
+    return measureSubset(29, false);
+  }).then(function () {
+    return lines.join("\n");
+  });
+}
+/* formatEin06GlbNormalSection: ein06 ONLY — the GLB-SIDE
+   NORMAL measurement, added to this stem's diagnostic
+   report at the user's request (2026-12-25, 「課題がある間は
+   続けてね」). Background: every earlier measurement closed
+   clean on device — subset 27's (the vest, tex34) source
+   data, UVs and texture are correct, and the GLB-side
+   texture section proved the bake's written material,
+   embedded image (pixel-identical to tex34), UVs and
+   sampled colours are all correct too; no other object
+   covers the vest (cross-object ray section), and removing
+   the v57/v58 inward inset changed nothing on screen. What
+   has never been measured is the NORMALS written into the
+   GLB: on screen most of subset 27 renders pale and flat
+   while a few triangles keep the dark colour, which is the
+   shape a collapsed normal field would produce (normals
+   flattened toward one direction wash the dark texture out
+   under the key light; the few triangles whose normals
+   differ stay dark). This section parses back the SAME GLB
+   bytes the GLB-side texture section measures and reports,
+   for obj 4 subset 27's GLB primitive and — as the control
+   — subset 8's (tex27, the jacket front panel, which
+   renders correctly):
+   - the distribution of the primitive's NORMAL accessor
+     over the vertices the subset's indices reference:
+     per-component min / max / mean, the normal lengths'
+     min / max, how many referenced vertices carry a
+     non-unit normal (|length − 1| > 0.01), and the
+     direction concentration — the share of the most
+     common quantised direction (unit normals rounded to
+     2 decimals per component) plus the mean resultant
+     length |Σ unit normals| / N (1 when every normal
+     points the same way, toward 0 when they spread over
+     the sphere) — together these show whether the normals
+     are crushed toward a single direction;
+   - the agreement with readMesh's normals for the SAME
+     vertices (the GLB's attribute arrays are written in
+     readMesh vertex order — addPart / posedParts emit the
+     whole mesh's arrays and each primitive only selects
+     indices into them — so GLB vertex i IS readMesh vertex
+     i): per-vertex dot product min / mean and the counts
+     below 0.9 / 0.5 / 0. NOTE the spaces differ: the GLB
+     normals are the bake frame's POSED (skinned) normals,
+     readMesh's are the bind-pose authored normals, so a
+     healthy subset reads below 1 by exactly the pose's
+     rotation — the control subset 8, measured identically,
+     is the baseline for how far below 1 that is; what
+     incriminates subset 27 is a collapse signature (one
+     direction dominating, dots scattered far below the
+     control's), not the pose offset itself;
+   - the GLB material's actual property values for the
+     subset's primitive (its material index, name,
+     baseColorFactor, metallicFactor, roughnessFactor,
+     alphaMode, doubleSided — glTF defaults printed when a
+     property is absent).
+   Pure measurement: the GLB bytes, readMesh, the census,
+   the one-siding, the region audit and every earlier
+   section are untouched; the text is appended to the
+   report bakeFrame sends through reportMeshDiagnostic,
+   after the GLB-side texture section, so it is read back
+   through listMeshDiagnostics (stem ein06) like the
+   previous ein06 reports. Synchronous (no image decode),
+   so it rides the texture section's promise chain. */
+function formatEin06GlbNormalSection(glb, model) {
+  function f4(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(4); }
+  function pct(x) { return x === null || x === undefined || !isFinite(x) ? "-" : (Math.round(x * 1000) / 10) + "%"; }
+  var lines = [];
+  lines.push("=== ein06 GLB側法線実測: obj 4 subset 27（ベスト tex34）／対照 subset 8（ジャケット前身頃 tex27） ===");
+  lines.push("（この bake が実際に書き出した GLB バイト列を解析し直した実測。各 subset の GLB プリミティブが参照する頂点について、NORMAL アクセサの分布（成分ごとの最小・最大・平均、長さ、非単位長の件数、方向の集中度）と、readMesh 側の同じ頂点の法線との内積を出す。GLB の属性配列は readMesh の頂点順で書かれているため、GLB の頂点番号は readMesh の頂点番号と同一。ただし GLB 法線は bake フレームのポーズ適用後（スキニング後）、readMesh 法線はバインドポーズの値であり、内積はポーズ回転の分だけ 1 を下回るのが正常 — 対照 subset 8 の値がその基準になる。方向の集中度は、単位化した法線を成分ごとに小数2桁へ丸めた最も多い方向の割合と、平均合力長 |Σ単位法線| / N（全法線が同一方向なら 1、球面に広がるほど 0 に近づく）で測る）");
+  var parsed = ein06GlbParse(glb);
+  if (!parsed) {
+    lines.push("  （GLB の解析に失敗）");
+    return lines.join("\n");
+  }
+  var gj = parsed.json;
+  var meshIndex = -1, meshName = "";
+  (gj.nodes || []).forEach(function (node) {
+    if (meshIndex >= 0 || !node || typeof node.name !== "string") return;
+    if (/_obj_4$/.test(node.name) && node.mesh !== undefined && node.mesh !== null) {
+      meshIndex = node.mesh;
+      meshName = node.name;
+    }
+  });
+  var mesh = meshIndex >= 0 && gj.meshes ? gj.meshes[meshIndex] : null;
+  if (!mesh || !mesh.primitives) {
+    lines.push("  （obj 4 の GLB メッシュが見つからない）");
+    return lines.join("\n");
+  }
+  lines.push("  obj 4 の GLB メッシュ: nodes の \"" + meshName + "\" → meshes[" + meshIndex + "]（primitives=" + mesh.primitives.length + "）");
+  var mesh4 = null;
+  try { mesh4 = readMesh(model, 4, true); } catch (e) { mesh4 = null; }
+  if (!mesh4 || !mesh4.normals) {
+    lines.push("  readMesh(obj 4) の法線が取得できないため、GLB 法線との一致は判定不可（分布とマテリアルのみ計測）");
+  }
+  function fmtFactor(v) {
+    if (!v || !v.length) return "-";
+    var parts = [];
+    for (var i = 0; i < v.length; i++) parts.push(f4(v[i]));
+    return "[" + parts.join(", ") + "]";
+  }
+  function measureSubset(si) {
+    var label = "subset " + si;
+    var prim = mesh.primitives[si];
+    if (!prim) { lines.push("  " + label + ": （GLB プリミティブなし）"); return; }
+    /* Material properties, read from the GLB JSON exactly as
+       written (glTF defaults when a property is absent). */
+    var matIndex = prim.material;
+    var material = (matIndex !== undefined && matIndex !== null && gj.materials) ? gj.materials[matIndex] : null;
+    lines.push("  " + label + ": GLB primitive=" + si
+      + " material=" + (matIndex === undefined || matIndex === null ? "なし" : matIndex)
+      + (material && material.name ? "（" + material.name + "）" : ""));
+    if (material) {
+      var pbr = material.pbrMetallicRoughness || {};
+      lines.push("    マテリアル実値: baseColorFactor=" + fmtFactor(pbr.baseColorFactor || [1, 1, 1, 1])
+        + " metallicFactor=" + f4(pbr.metallicFactor === undefined ? 1 : pbr.metallicFactor)
+        + " roughnessFactor=" + f4(pbr.roughnessFactor === undefined ? 1 : pbr.roughnessFactor)
+        + " alphaMode=" + (material.alphaMode || "OPAQUE")
+        + " doubleSided=" + (material.doubleSided ? "true" : "false"));
+    } else {
+      lines.push("    マテリアル実値: （マテリアルなし）");
+    }
+    /* NORMAL distribution over the vertices this primitive
+       references. */
+    var nAcc = prim.attributes ? ein06GlbAccessorFloats(parsed, prim.attributes.NORMAL) : null;
+    var idxAcc = prim.indices !== undefined && prim.indices !== null
+      ? ein06GlbAccessorInts(parsed, prim.indices) : null;
+    if (!nAcc || nAcc.width !== 3 || !idxAcc) {
+      lines.push("    GLB 法線: NORMAL / indices アクセサの取得に失敗（計測不可）");
+      return;
+    }
+    var seen = {}, verts = [];
+    for (var vi = 0; vi < idxAcc.length; vi++) {
+      var vx = idxAcc[vi];
+      if (seen[vx]) continue;
+      seen[vx] = true;
+      verts.push(vx);
+    }
+    var cMin = [Infinity, Infinity, Infinity], cMax = [-Infinity, -Infinity, -Infinity];
+    var cSum = [0, 0, 0];
+    var lenMin = Infinity, lenMax = -Infinity, nonUnit = 0, zeroLen = 0;
+    var dirCount = {}, dirTop = null, dirTopN = 0;
+    var rSum = [0, 0, 0], unitN = 0;
+    var dotMin = Infinity, dotSum = 0, dotN = 0, dotBelow09 = 0, dotBelow05 = 0, dotBelow0 = 0, dotSkip = 0;
+    verts.forEach(function (v) {
+      var nx = nAcc.data[v * 3], ny = nAcc.data[v * 3 + 1], nz = nAcc.data[v * 3 + 2];
+      if (nx === undefined || ny === undefined || nz === undefined) return;
+      for (var c = 0; c < 3; c++) {
+        var val = [nx, ny, nz][c];
+        if (val < cMin[c]) cMin[c] = val;
+        if (val > cMax[c]) cMax[c] = val;
+        cSum[c] += val;
+      }
+      var len = Math.hypot(nx, ny, nz);
+      if (len < lenMin) lenMin = len;
+      if (len > lenMax) lenMax = len;
+      if (Math.abs(len - 1) > 0.01) nonUnit++;
+      if (len < 1e-8) { zeroLen++; }
+      else {
+        var ux = nx / len, uy = ny / len, uz = nz / len;
+        var key = ux.toFixed(2) + "," + uy.toFixed(2) + "," + uz.toFixed(2);
+        dirCount[key] = (dirCount[key] || 0) + 1;
+        if (dirCount[key] > dirTopN) { dirTopN = dirCount[key]; dirTop = [ux, uy, uz]; }
+        rSum[0] += ux; rSum[1] += uy; rSum[2] += uz;
+        unitN++;
+      }
+      if (mesh4 && mesh4.normals) {
+        var rn = mesh4.normals[v];
+        if (rn && rn.length >= 3) {
+          var d = nx * rn[0] + ny * rn[1] + nz * rn[2];
+          if (d < dotMin) dotMin = d;
+          dotSum += d; dotN++;
+          if (d < 0.9) dotBelow09++;
+          if (d < 0.5) dotBelow05++;
+          if (d < 0) dotBelow0++;
+        } else dotSkip++;
+      }
+    });
+    var n = verts.length;
+    lines.push("    参照頂点数=" + n + "（NORMAL アクセサ総頂点数=" + nAcc.count + "）");
+    if (n) {
+      lines.push("    法線成分: X 最小=" + f4(cMin[0]) + " 最大=" + f4(cMax[0]) + " 平均=" + f4(cSum[0] / n)
+        + " / Y 最小=" + f4(cMin[1]) + " 最大=" + f4(cMax[1]) + " 平均=" + f4(cSum[1] / n)
+        + " / Z 最小=" + f4(cMin[2]) + " 最大=" + f4(cMax[2]) + " 平均=" + f4(cSum[2] / n));
+      lines.push("    法線の長さ: 最小=" + f4(lenMin) + " 最大=" + f4(lenMax)
+        + " 非単位長（|長さ−1|>0.01）=" + nonUnit + "件 ゼロ長=" + zeroLen + "件");
+      if (unitN) {
+        var resultant = Math.hypot(rSum[0], rSum[1], rSum[2]) / unitN;
+        lines.push("    方向の集中度: 最も多い方向=(" + f4(dirTop[0]) + ", " + f4(dirTop[1]) + ", " + f4(dirTop[2]) + ")"
+          + " " + dirTopN + "件 / " + unitN + "件 = " + pct(dirTopN / unitN)
+          + " 平均合力長=" + f4(resultant));
+      } else {
+        lines.push("    方向の集中度: （単位化できる法線なし）");
+      }
+    }
+    if (mesh4 && mesh4.normals) {
+      if (dotN) {
+        lines.push("    readMesh 法線との内積: 最小=" + f4(dotMin) + " 平均=" + f4(dotSum / dotN)
+          + "（比較頂点数=" + dotN + "）"
+          + " 0.9未満=" + dotBelow09 + "件 0.5未満=" + dotBelow05 + "件 負=" + dotBelow0 + "件"
+          + (dotSkip ? " 対応なし=" + dotSkip + "件" : ""));
+      } else {
+        lines.push("    readMesh 法線との内積: （比較できる頂点なし）");
+      }
+    }
+  }
+  measureSubset(27);
+  lines.push("  --- 対照 subset 8 ---");
+  measureSubset(8);
+  return lines.join("\n");
+}
+/* ein06PosedTrianglesOf / formatEin06CrossObjectRaySection:
+   ein06 ONLY — the CROSS-OBJECT ray measurement, added to
+   this stem's diagnostic report at the user's request
+   (2026-12-25, 「進めてね」 for the all-object follow-up).
+   Background: the bind-pose ray section above established
+   on device that 26 of subset 27's (the vest, tex34)
+   triangles have NO covering face anywhere inside obj 4
+   along their outward ray, with centroids across the
+   vest's lower band to the belly (Y 0.092–0.163,
+   Z 0.094–0.120) — inside obj 4 they are the frontmost
+   surface, so whatever covers them in the original, if
+   anything, must be another OBJECT's face. This section
+   measures exactly that, in the space the display uses:
+   - the triangle set is re-derived here with the same
+     bind-pose, obj-4-internal outward-ray test as
+     formatEin06Obj4RaySection (readMesh(model, 4, true),
+     two-sided Möller–Trumbore, t <= 1e-7 m ignored):
+     subset 27 triangles whose outward ray finds nothing
+     inside obj 4 (degenerate-normal triangles cast no ray
+     and are never in the set, exactly as there);
+   - the rays themselves are cast on the POSED geometry
+     bakeFrame assembled for the frame that sends this
+     report (the parts array — every object, after posing,
+     the vest inset and the bake's repairs, i.e. the
+     positions emitMesh is about to write): from each
+     selected triangle's POSED centroid along its POSED
+     geometric normal (winding order, the face's outward
+     direction, the same convention as the bind-pose
+     section), against EVERY triangle of EVERY object
+     except obj 4 subset 27 itself, first hit only. Each
+     triangle reports the hit's object / subset / texture
+     (linedBaseTexture of the subset's key) and distance,
+     or 「全オブジェクトでも覆いなし」 when nothing is hit;
+     the section closes with the per-object hit tally and
+     the uncovered count, and names the frame it measured
+     (the sending bake's slot / tick).
+   The posed triangle for a selected bind-pose ordinal is
+   the same ordinal in the obj-4 part's subset 27 (the
+   part's mesh carries the same subset face lists; its
+   positions are the posed ones). When no obj-4 part is in
+   the bake, or the posed subset 27 disagrees with the
+   bind-pose one in triangle count, the section says so in
+   one line instead of measuring against a mismatched set.
+   Pure measurement: no spec, repair, material or
+   rendering state is touched — readMesh, the census, the
+   one-siding (table / pair detection / inward-shell
+   rule), the inward inset and the region audit are all
+   exactly as before; the text is only appended to the
+   report bakeFrame sends through reportMeshDiagnostic,
+   so it is read back through listMeshDiagnostics (stem
+   ein06). */
+function ein06PosedTrianglesOf(part, si) {
+  var tris = [];
+  var sub = ((part.mesh && part.mesh.subsets) || [])[si];
+  if (!sub || !sub[1]) return tris;
+  var faces = sub[1], positions = part.positions || [];
+  for (var t = 0; t + 2 < faces.length; t += 3) {
+    var pa = positions[faces[t]], pb = positions[faces[t + 1]], pc = positions[faces[t + 2]];
+    if (!pa || !pb || !pc) continue;
+    tris.push([pa, pb, pc]);
+  }
+  return tris;
+}
+function formatEin06CrossObjectRaySection(model, parts, slot, tick) {
+  function mm(x) {
+    return x === null || x === undefined || !isFinite(x)
+      ? "-" : String(Math.round(x * 100000) / 100);
+  }
+  function f3(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(3); }
+  var lines = [];
+  lines.push("=== ein06 全オブジェクト横断レイ実測: obj 4 subset 27（ベスト tex34）の「外側に何も無い」三角形 × ポーズ後の全オブジェクト ===");
+  lines.push("（計測ポーズ: モーション " + slot + " のフレーム " + tick + "（0始まり）— このレポートを送る bake が組み立てた代表フレーム。対象三角形は、バインドポーズの obj 4 内レイ実測（上のセクション）で外向きレイが obj 4 内に覆う面を見つけなかった subset 27 の三角形。その各三角形について、ポーズ後の重心からポーズ後の幾何法線の外向き方向へレイを飛ばし、obj 4 subset 27 以外の全オブジェクト・全 subset の三角形との最初の交差を記録した。交差先はオブジェクト番号・subset番号・テクスチャ番号・距離。単位 mm はモデル単位（m）×1000）");
+  var mesh;
+  try { mesh = readMesh(model, 4, true); }
+  catch (e) {
+    lines.push("  計測不能: obj 4 の readMesh が失敗（" + (e && e.message ? e.message : String(e)) + "）");
+    return lines.join("\n");
+  }
+  /* Selection: the bind-pose obj-4-internal outward-ray
+     test, identical to formatEin06Obj4RaySection's. */
+  var vestTris = ein06Obj4TrianglesOf(mesh, 27);
+  var innerTargets = [];
+  var subsets = mesh.subsets || [];
+  for (var si = 0; si < subsets.length; si++) {
+    if (si === 27) continue;
+    var innerTris = ein06Obj4TrianglesOf(mesh, si);
+    for (var q = 0; q < innerTris.length; q++) innerTargets.push({ subset: si, tri: innerTris[q] });
+  }
+  var exposedOrds = [];
+  vestTris.forEach(function (tri, ord) {
+    var ax = tri[0][0], ay = tri[0][1], az = tri[0][2];
+    var e1x = tri[1][0] - ax, e1y = tri[1][1] - ay, e1z = tri[1][2] - az;
+    var e2x = tri[2][0] - ax, e2y = tri[2][1] - ay, e2z = tri[2][2] - az;
+    var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    var nl = Math.hypot(nx, ny, nz);
+    if (!(nl > 1e-12)) return;
+    nx /= nl; ny /= nl; nz /= nl;
+    var cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3;
+    var cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+    var cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3;
+    if (!ein06Obj4RayFirstHit(cx, cy, cz, nx, ny, nz, innerTargets)) exposedOrds.push(ord);
+  });
+  /* Posed targets: every triangle of every baked part
+     except obj 4 subset 27, labelled with the part's
+     object, the subset and the subset's base texture. */
+  var vestPart = null;
+  var targets = [];
+  (parts || []).forEach(function (p) {
+    var isObj4 = Number(p.obj) === 4;
+    if (isObj4 && !vestPart) vestPart = p;
+    var psubs = (p.mesh && p.mesh.subsets) || [];
+    for (var psi = 0; psi < psubs.length; psi++) {
+      if (isObj4 && psi === 27) continue;
+      if (!psubs[psi] || !psubs[psi][1]) continue;
+      var tex = linedBaseTexture(psubs[psi][0]);
+      var ptris = ein06PosedTrianglesOf(p, psi);
+      for (var pq = 0; pq < ptris.length; pq++)
+        targets.push({ obj: p.obj, subset: psi, tex: tex, tri: ptris[pq] });
+    }
+  });
+  if (!vestPart) {
+    lines.push("  計測不能: この bake のパーツに obj 4 が無い（対象三角形=" + exposedOrds.length + "）");
+    return lines.join("\n");
+  }
+  var posedVestTris = ein06PosedTrianglesOf(vestPart, 27);
+  if (posedVestTris.length !== vestTris.length) {
+    lines.push("  計測不能: ポーズ後の subset 27 三角形数（" + posedVestTris.length
+      + "）がバインドポーズ（" + vestTris.length + "）と一致しないため、対象三角形を同定できない");
+    return lines.join("\n");
+  }
+  lines.push("  対象三角形（obj 4 内で外側に何も無い subset 27）=" + exposedOrds.length
+    + " 比較対象三角形（ポーズ後の全オブジェクト、obj 4 subset 27 を除く）=" + targets.length);
+  var hitByObj = {};
+  var uncovered = 0, noNormalPosed = 0;
+  exposedOrds.forEach(function (ord, k) {
+    var tri = posedVestTris[ord];
+    var ax = tri[0][0], ay = tri[0][1], az = tri[0][2];
+    var e1x = tri[1][0] - ax, e1y = tri[1][1] - ay, e1z = tri[1][2] - az;
+    var e2x = tri[2][0] - ax, e2y = tri[2][1] - ay, e2z = tri[2][2] - az;
+    var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    var nl = Math.hypot(nx, ny, nz);
+    var cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3;
+    var cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+    var cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3;
+    var head = "  #" + (k + 1) + "（subset27 三角形番号 " + ord + "）重心=("
+      + f3(cx) + ", " + f3(cy) + ", " + f3(cz) + "): ";
+    if (!(nl > 1e-12)) {
+      noNormalPosed++;
+      lines.push(head + "ポーズ後の法線が退化しているため計測不能");
+      return;
+    }
+    nx /= nl; ny /= nl; nz /= nl;
+    var best = null, bestTarget = null;
+    for (var j = 0; j < targets.length; j++) {
+      var tg = targets[j];
+      var t = ein06Obj4RayTriIntersect(cx, cy, cz, nx, ny, nz, tg.tri[0], tg.tri[1], tg.tri[2]);
+      if (t !== null && (best === null || t < best)) { best = t; bestTarget = tg; }
+    }
+    if (bestTarget) {
+      hitByObj[bestTarget.obj] = (hitByObj[bestTarget.obj] || 0) + 1;
+      lines.push(head + "交差先 obj " + bestTarget.obj + " subset " + bestTarget.subset
+        + " tex" + (bestTarget.tex === null || bestTarget.tex === undefined ? "なし" : bestTarget.tex)
+        + " 距離 " + mm(best) + "mm");
+    } else {
+      uncovered++;
+      lines.push(head + "全オブジェクトでも覆いなし");
+    }
+  });
+  var objKeys = Object.keys(hitByObj).sort(function (a, b) { return Number(a) - Number(b); });
+  lines.push("  集計: 交差先オブジェクト別="
+    + (objKeys.length ? objKeys.map(function (k2) { return "obj " + k2 + "=" + hitByObj[k2] + "件"; }).join(", ") : "なし")
+    + " / 全オブジェクトでも覆いなし=" + uncovered + "件"
+    + (noNormalPosed ? " / ポーズ後の法線なし（計測不能）=" + noNormalPosed + "件" : ""));
+  return lines.join("\n");
+}
+/* detectEin06Obj4RegionSpecs: ein06 ONLY (DOA2U アイン衣装06),
+   obj 4 ONLY — the single exception to the table-stem gate
+   above. ein06 IS in ULTIMATE_LINED_SKIRTS
+   ([4, [[21, 22, 23], 26], [[38], 40]]) and that entry and
+   cullSkirtBackfaces' one-sided materials for it stay exactly
+   as they are; the table path has no winding or normal repair,
+   though, and the user's on-device screenshot (2026-12-25)
+   shows flat, weave-less rectangular faces — light and dark
+   grey mixed — standing on the jacket torso's side-to-front,
+   wrapping the torso, while the red cape reads correctly.
+   The on-device census for obj 4 (diagnostic id 26) shows
+   several torso-band subsets whose facings split (tex27
+   subsets 8/25 ~80 % outward, tex33 subset 23 ~75 %, tex32
+   subset 22 ~91 %, tex34 subset 27 ~94 %, tex36 subset 29
+   0 % over 13 triangles), but the aggregates alone do not
+   identify which subset the rectangles are, so NO texture or
+   subset is named here by guess: this function runs the
+   shipped v51 REGION audit (inside linedPairSpecsForMesh —
+   connected components of triangles whose geometric facing
+   disagrees with their authored normals, classified by which
+   signal runs radially outward, repaired as 'normals' by
+   posed normal recompute or as 'flip' by winding reversal)
+   on obj 4's rest mesh alone and returns ONLY its
+   regionFixes. The census's pairs, pair flips and whole-
+   subset normal fixes are deliberately discarded: pairs and
+   one-siding are the table's domain for this stem, and no
+   other mechanism was asked for. No other object of ein06
+   is even read, and no other stem takes this path — the
+   gate in bakeFrame names ein06 alone. The region repairs
+   themselves are applied by bakeFrame to the posed parts
+   before the emit (the only point a geometry/normal repair
+   can take effect); the table's one-siding continues to be
+   applied by cullSkirtBackfaces after addMaterials, exactly
+   as before, so the finished GLB carries both. A diagnostic
+   report for obj 4 alone is left in
+   detectLinedSkirtSpecs.lastReport, in the same format as
+   the census report, so what the audit measured and marked
+   on the device's ISO can be read back through
+   listMeshDiagnostics like bas05's. The report also carries
+   the appended position section (per-subset bind-pose
+   X/Y/Z ranges for all of obj 4's subsets, and the subset
+   27 vs 8/25 XY-overlap Z tallies — see
+   formatEin06Obj4PositionSection above), added 2026-12-25
+   at the user's request after the reported textures
+   identified subset 27 (tex34, the vest) as the white
+   rectangles: the vest sheet's front/back relation to the
+   jacket front panels is to be decided from those measured
+   ranges, not guessed. The report likewise carries the
+   appended weight section (subset 27's and subsets 8/25's
+   dominant-bone distributions and compositions, and the
+   nearest-vertex dominant-bone match / mismatch counts —
+   see formatEin06Obj4WeightSection above), added 2026-12-25
+   at the user's request (「ベストを戻してウェイト診断を
+   入れる」) after the v59 isolation test confirmed the
+   plates are subset 27 and the bind-pose positions leave
+   skinning as the remaining candidate: whether the vest
+   follows the same bones as the jacket surface it sits
+   under is to be decided from those tallies, not guessed.
+   The report likewise carries the appended depth section
+   (subset 27's per-triangle protrusion past the subset
+   8/25 surface at the same (x, y), barycentric Z on both
+   sides — see formatEin06Obj4DepthSection above), added
+   2026-12-25 at the user's request (「突出量の実測を
+   入れる」) after the weight section closed the skinning
+   candidate (both sheets are single-bone throughout):
+   how far the vest actually sits in front of the panels,
+   and therefore what any inward adjustment would have to
+   exceed, is to be decided from those measured diffs, not
+   guessed. The report likewise carries the appended ray
+   section (subset 27's triangles ray-cast outward and
+   inward against EVERY other subset of obj 4, first-hit
+   distance and subset, with the outward coverage tallies
+   and the protrusion count / maximum / pierced-subset
+   breakdown, plus — added 2026-12-25 at the user's
+   request — the centroid list of the outward-nothing
+   triangles and their distribution against subset 27's
+   full width / height — see formatEin06Obj4RaySection
+   above), added 2026-12-25 at the user's request (「全 subset
+   相手の実測を入れる」) after the depth section showed
+   the vest behind the front panels everywhere they
+   overlap in XY, with most vest triangles falling outside
+   the panels' range entirely: which subset the vest
+   actually pokes through, and by how much, is to be
+   decided from those ray measurements, not guessed. The
+   report likewise carries the appended texture-sample
+   section (subset 27's per-triangle UV barycentres with
+   the actual tex34 colours sampled there through
+   texturePayloads + texDecode, its UV range and
+   sample-luminance quartiles, and the same aggregates
+   for the control subsets 8 (tex27) and 29 (tex36) —
+   see formatEin06Obj4TextureSampleSection above), added
+   2026-12-25 at the user's request (「続けてね」) after
+   the cross-object ray measurement closed the
+   covering-face line (no other object covers the vest's
+   band) and the user's screenshot reframed the defect —
+   subset 27 itself renders mostly pale with a few dark
+   squares in what the user identifies as the vest's
+   real colour: whether the pale triangles' UVs land on
+   a pale part of tex34 is to be decided from these
+   samples, not guessed. */
+function detectEin06Obj4RegionSpecs(model) {
+  var specs = [];
+  detectLinedSkirtSpecs.lastReport = null;
+  var mesh;
+  try { mesh = readMesh(model, 4, true); }
+  catch (e) {
+    detectLinedSkirtSpecs.lastReport = formatLinedCensusReport([{ obj: 4, diag: null, spec: null,
+      error: e && e.message ? e.message : String(e) }]);
+    return specs;
+  }
+  var found = linedPairSpecsForMesh(mesh);
+  var spec = null;
+  if (found.regionFixes.length) {
+    spec = { obj: 4,
+      pairs: [],
+      pairSubsets: [],
+      pairFlips: [],
+      normalFixSubsets: [],
+      regionFixes: found.regionFixes };
+    specs.push(spec);
+  }
+  var report = formatLinedCensusReport([{ obj: 4, diag: found.diag, spec: spec }]);
+  /* Position-range addition (2026-12-25, user-approved):
+     append the per-subset bind-pose position ranges and the
+     subset 27 vs 8/25 overlap Z tallies (see
+     formatEin06Obj4PositionSection above) to this report
+     only. Measurement only — the returned specs, the region
+     audit's marks and every rendering decision are exactly
+     as before; a failure in the added formatting keeps the
+     base report rather than breaking the bake. */
+  try {
+    report += "\n\n" + formatEin06Obj4PositionSection(mesh);
+  } catch (ignore) { /* the base census report still stands */ }
+  /* Weight addition (2026-12-25, user-approved): append the
+     skin-weight tallies (see formatEin06Obj4WeightSection
+     above) to this report only — subset 27's and subsets
+     8/25's dominant-bone distributions and compositions,
+     and the nearest-vertex dominant-bone match / mismatch
+     counts. Measurement only, same failure posture as the
+     position section: a formatting failure keeps the report
+     accumulated so far rather than breaking the bake. */
+  try {
+    report += "\n\n" + formatEin06Obj4WeightSection(mesh);
+  } catch (ignore) { /* the report so far still stands */ }
+  /* Depth addition (2026-12-25, user-approved): append the
+     measured protrusion section (see
+     formatEin06Obj4DepthSection above) to this report only
+     — subset 27's triangles against the subset 8/25 surface
+     at the same (x, y), barycentric Z on both sides.
+     Measurement only, same failure posture as the position
+     and weight sections: a formatting failure keeps the
+     report accumulated so far rather than breaking the
+     bake. */
+  try {
+    report += "\n\n" + formatEin06Obj4DepthSection(mesh);
+  } catch (ignore) { /* the report so far still stands */ }
+  /* Ray addition (2026-12-25, user-approved): append the
+     all-subset ray measurement section (see
+     formatEin06Obj4RaySection above) to this report only
+     — subset 27's triangles ray-cast outward and inward
+     against every other subset of obj 4. Measurement
+     only, same failure posture as the position, weight
+     and depth sections: a formatting failure keeps the
+     report accumulated so far rather than breaking the
+     bake. */
+  try {
+    report += "\n\n" + formatEin06Obj4RaySection(mesh);
+  } catch (ignore) { /* the report so far still stands */ }
+  /* Texture-sample addition (2026-12-25, user-approved):
+     append the texture-sample measurement section (see
+     formatEin06Obj4TextureSampleSection above) to this
+     report only — subset 27's per-triangle UV
+     barycentres with the actual tex34 colours sampled
+     there through texturePayloads + texDecode, its UV
+     range and sample-luminance quartiles, and the same
+     aggregates for the control subsets 8 and 29.
+     Measurement only, same failure posture as the
+     position, weight, depth and ray sections: a
+     formatting failure keeps the report accumulated so
+     far rather than breaking the bake. */
+  try {
+    report += "\n\n" + formatEin06Obj4TextureSampleSection(model, mesh);
+  } catch (ignore) { /* the report so far still stands */ }
+  detectLinedSkirtSpecs.lastReport = report;
+  return specs;
+}
+/* extractEin06Obj4Textures: ein06 ONLY (DOA2U アイン衣装06),
+   obj 4 ONLY — the actual images of every texture obj 4's
+   subsets use, for the texture-identification diagnostic the
+   user approved on 2026-12-25 (「そうしてね」). The defect
+   under investigation is on the jacket torso: flat, weave-less
+   rectangular faces — light grey with dark grey squares —
+   standing on the exterior at the front of the jacket. The
+   census aggregates (per-subset facing tallies for tex27 /
+   tex32 / tex33 / tex34 / tex36 and the rest) cannot say WHICH
+   texture those rectangles are drawn with; only the textures'
+   real images can, and they exist only inside the ISO on the
+   user's device. This function therefore collects the distinct
+   base textures of obj 4's subsets (linedBaseTexture, so plain,
+   layered and UvOverlay keys all count by their base), keeps
+   the tex21–tex40 range those subsets use, decodes each one
+   from the model's own texture payloads exactly as
+   addMaterials does (texturePayloads + texDecode + pngEncode),
+   and resolves to [{texIndex, width, height, png}] in texture
+   order. It reads nothing but obj 4's subset list and the
+   texture payloads, changes no geometry, material or rendering
+   state, and is used only by the two senders below (the
+   bakeFrame hook and the app layer's cached-open hook, both
+   ein06-gated). A texture whose payload carries an error, or
+   whose decode/encode fails, is skipped — the rest still send,
+   and listModelTextures shows exactly which numbers arrived. */
+function extractEin06Obj4Textures(model) {
+  var mesh;
+  try { mesh = readMesh(model, 4, true); }
+  catch (e) { return Promise.resolve([]); }
+  var wanted = {};
+  mesh.subsets.forEach(function (sub) {
+    var tex = linedBaseTexture(sub[0]);
+    if (tex === null || tex === undefined) return;
+    if (tex >= 21 && tex <= 40) wanted[tex] = true;
+  });
+  var payloads;
+  try { payloads = texturePayloads(model, true); }
+  catch (e) { return Promise.resolve([]); }
+  var indices = Object.keys(wanted).map(Number).sort(function (a, b) { return a - b; });
+  var out = [];
+  var chain = Promise.resolve();
+  indices.forEach(function (texIndex) {
+    chain = chain.then(function () {
+      var entry = payloads[texIndex];
+      if (!entry || entry[4]) return;
+      var got;
+      try { got = texDecode(entry[1], entry[2], entry[3]); }
+      catch (e) { return; }
+      var tex = got[0], rgba = got[1];
+      return pngEncode(tex.width, tex.height, rgba).then(function (png) {
+        out.push({ texIndex: texIndex, width: tex.width, height: tex.height, png: png });
+      }).catch(function () { /* skip this texture only */ });
+    });
+  });
+  return chain.then(function () { return out; });
+}
+/* sendEin06Obj4Textures: fire-and-forget delivery of
+   extractEin06Obj4Textures' images through the server bridge
+   (logBridge.ts reportModelTexture → reportModelTextures),
+   in the same style as the mesh-diagnostic report: reporting
+   must never break a bake or an open, so every failure is
+   swallowed here. One bridge call per texture, so one failed
+   upload cannot take the rest down with it. */
+function sendEin06Obj4Textures(model, stem) {
+  try {
+    var bridge = typeof window !== "undefined" ? window.__DOAX_SERVER_LOG__ : null;
+    if (!bridge || !bridge.reportModelTexture) return;
+    extractEin06Obj4Textures(model).then(function (items) {
+      items.forEach(function (item) {
+        try {
+          var sent = bridge.reportModelTexture({
+            stem: stem || "ein06",
+            texIndex: item.texIndex,
+            width: item.width,
+            height: item.height,
+            blob: new Blob([item.png], { type: "image/png" })
+          });
+          if (sent && sent.catch) sent.catch(function () { /* ignore */ });
+        } catch (ignore) { /* reporting must never break the viewer */ }
+      });
+    }).catch(function () { /* ignore */ });
+  } catch (ignore) { /* reporting must never break the viewer */ }
+}
+/* extractEin00AllTextures: ein00 ONLY (DOA2U アイン衣装00,
+   the initial costume) — the actual images of EVERY texture
+   in the model, for the texture-identification diagnostic
+   the user asked for on 2026-12-25: a flat purple sheet,
+   apparently the jacket's lining, renders over the jacket's
+   right torso and hangs below its hem, and which texture
+   number paints that purple sheet can only be settled from
+   the textures' real images, which exist only inside the
+   ISO on the user's device. Unlike ein06's report above
+   (one object's subsets, a bounded range), the target subset
+   here is not yet identified, so this collects the model's
+   WHOLE texture set: every entry of texturePayloads, in
+   texture-number order, decoded exactly as addMaterials
+   does (texturePayloads + texDecode + pngEncode), resolving
+   to [{texIndex, width, height, png}]. It reads nothing but
+   the texture payloads, changes no geometry, material or
+   rendering state, and is used only by the two senders below
+   (the bakeFrame hook and the app layer's cached-open hook,
+   both ein00-gated). A texture whose payload carries an
+   error, or whose decode/encode fails, is skipped — the
+   rest still send, and listModelTextures shows exactly
+   which numbers arrived. */
+function extractEin00AllTextures(model) {
+  var payloads;
+  try { payloads = texturePayloads(model, true); }
+  catch (e) { return Promise.resolve([]); }
+  var out = [];
+  var chain = Promise.resolve();
+  payloads.forEach(function (entry, texIndex) {
+    chain = chain.then(function () {
+      if (!entry || entry[4]) return;
+      var got;
+      try { got = texDecode(entry[1], entry[2], entry[3]); }
+      catch (e) { return; }
+      var tex = got[0], rgba = got[1];
+      return pngEncode(tex.width, tex.height, rgba).then(function (png) {
+        out.push({ texIndex: texIndex, width: tex.width, height: tex.height, png: png });
+      }).catch(function () { /* skip this texture only */ });
+    });
+  });
+  return chain.then(function () { return out; });
+}
+/* sendEin00AllTextures: fire-and-forget delivery of
+   extractEin00AllTextures' images through the server bridge
+   (logBridge.ts reportModelTexture → reportModelTextures),
+   in the same style as sendEin06Obj4Textures above:
+   reporting must never break a bake or an open, so every
+   failure is swallowed here. One bridge call per texture,
+   so one failed upload cannot take the rest down with it. */
+function sendEin00AllTextures(model, stem) {
+  try {
+    var bridge = typeof window !== "undefined" ? window.__DOAX_SERVER_LOG__ : null;
+    if (!bridge || !bridge.reportModelTexture) return;
+    extractEin00AllTextures(model).then(function (items) {
+      items.forEach(function (item) {
+        try {
+          var sent = bridge.reportModelTexture({
+            stem: stem || "ein00",
+            texIndex: item.texIndex,
+            width: item.width,
+            height: item.height,
+            blob: new Blob([item.png], { type: "image/png" })
+          });
+          if (sent && sent.catch) sent.catch(function () { /* ignore */ });
+        } catch (ignore) { /* reporting must never break the viewer */ }
+      });
+    }).catch(function () { /* ignore */ });
+  } catch (ignore) { /* reporting must never break the viewer */ }
+}
+/* formatEin00TextureColorSection: ein00 ONLY (DOA2U アイン
+   衣装00) — a per-texture AVERAGE-COLOUR census of the
+   model's WHOLE texture set, appended to ein00's mesh
+   diagnostic report (the census report bakeFrame sends
+   through reportMeshDiagnostic) at the user's request
+   (2026-12-25). Purpose: the purple sheet over ein00's
+   jacket is identified as a texture only by its colour;
+   the reported texture IMAGES (sendEin00AllTextures above)
+   settle it by eye, and this section settles it by number
+   — for every texture, the mean R / G / B over all of its
+   pixels and the R・G・B ordering, the purple test being
+   whether R and B both exceed G (a purple/lavender paint
+   averages red and blue above green). The decode is the
+   texture report's own real data path, unchanged:
+   texturePayloads(model, true) + texDecode, exactly what
+   extractEin00AllTextures decodes before pngEncode — no
+   PNG round-trip, no second decoder. Synchronous (texDecode
+   is synchronous; only pngEncode is async), so bakeFrame
+   can append it to the report inline. A texture whose
+   payload carries an error, or whose decode throws, is
+   listed as 集計不可 and the rest still tally. Pure
+   measurement: no geometry, material, census mark or
+   rendering state is touched, and no other stem's report
+   gains this section (the bakeFrame append is gated to
+   ein00 exactly). */
+function formatEin00TextureColorSection(model) {
+  var payloads;
+  try { payloads = texturePayloads(model, true); }
+  catch (e) { return "=== ein00 テクスチャ色集計 ===\n  （texturePayloads の取得に失敗: " + (e && e.message ? e.message : String(e)) + "）"; }
+  var lines = [];
+  lines.push("=== ein00 テクスチャ色集計（全テクスチャの平均色） ===");
+  lines.push("（テクスチャ送信処理と同じ実データ（texturePayloads + texDecode）でデコードし、テクスチャごとに全ピクセルの RGB 平均と大小関係を出した。紫系の目安は R>G かつ B>G（赤と青が緑より大きい）。）");
+  var tallied = 0;
+  payloads.forEach(function (entry, texIndex) {
+    if (!entry || entry[4]) {
+      lines.push("  tex" + texIndex + ": 集計不可（ペイロードエラー）");
+      return;
+    }
+    var got;
+    try { got = texDecode(entry[1], entry[2], entry[3]); }
+    catch (e) {
+      lines.push("  tex" + texIndex + ": 集計不可（デコード失敗）");
+      return;
+    }
+    var tex = got[0], rgba = got[1];
+    var n = tex.width * tex.height;
+    if (!n || !rgba || rgba.length < n * 4) {
+      lines.push("  tex" + texIndex + ": 集計不可（画素データなし）");
+      return;
+    }
+    var sr = 0, sg = 0, sb = 0;
+    for (var i = 0; i < n; i++) {
+      sr += rgba[i * 4]; sg += rgba[i * 4 + 1]; sb += rgba[i * 4 + 2];
+    }
+    var r = sr / n, g = sg / n, b = sb / n;
+    var order = [["R", r], ["G", g], ["B", b]]
+      .sort(function (a, c) { return c[1] - a[1]; })
+      .map(function (p) { return p[0]; }).join(">");
+    var purple = (r > g && b > g) ? "紫系の目安あり（R>G かつ B>G）" : "紫系の目安なし";
+    lines.push("  tex" + texIndex + " (" + tex.width + "x" + tex.height + "): 平均色 R=" + Math.round(r)
+      + " G=" + Math.round(g) + " B=" + Math.round(b)
+      + " 大小関係 " + order + " / " + purple);
+    tallied++;
+  });
+  if (!payloads.length) lines.push("  （テクスチャなし）");
+  lines.push("  集計できたテクスチャ=" + tallied + " / 全 " + payloads.length + " 件");
+  return lines.join("\n");
+}
+/* repairPosedSubsetNormals: recompute one posed part's vertex
+   normals for the given subsets from the part's own posed
+   geometry — the area-weighted average of each subset's
+   triangle facings, the same construction readMesh's
+   zero-normal repair and the strand re-shade use — replacing
+   authored normals the census's subset audit found
+   systematically against those facings (bas05's belly band:
+   normals authored frontward across a wrap whose winding is
+   correct, so the band blew out from the front and fell to
+   ambient from the back under the camera-following key
+   light). Only the listed subsets' vertices change; a vertex
+   shared with an unlisted subset takes the recomputed normal
+   too, which at a continuous seam is the direction both
+   subsets' geometry already agrees on. A vertex whose
+   accumulated facing is degenerate keeps its posed normal. */
+function repairPosedSubsetNormals(part, subsetIdxs) {
+  var pos = part.positions, subsets = part.mesh.subsets;
+  subsetIdxs.forEach(function (si) {
+    var sub = subsets[si];
+    if (!sub) return;
+    var faces = sub[1], sums = {};
+    for (var k = 0; k + 2 < faces.length; k += 3) {
+      var a = faces[k], b = faces[k + 1], c = faces[k + 2];
+      var pa = pos[a], pb = pos[b], pc = pos[c];
+      if (!pa || !pb || !pc) continue;
+      var ux = pb[0] - pa[0], uy = pb[1] - pa[1], uz = pb[2] - pa[2];
+      var vx = pc[0] - pa[0], vy = pc[1] - pa[1], vz = pc[2] - pa[2];
+      var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (nx === 0 && ny === 0 && nz === 0) continue;
+      [a, b, c].forEach(function (ix) {
+        var s = sums[ix] || (sums[ix] = [0, 0, 0]);
+        s[0] += nx; s[1] += ny; s[2] += nz;
+      });
+    }
+    Object.keys(sums).forEach(function (key) {
+      var ix = Number(key), s = sums[key];
+      var len = Math.hypot(s[0], s[1], s[2]);
+      if (len < 1e-12 || !part.normals[ix]) return;
+      part.normals[ix] = [s[0] / len, s[1] / len, s[2] / len];
+    });
+  });
+}
+/* repairPosedRegionNormals: repairPosedSubsetNormals at
+   REGION granularity — recompute the posed vertex normals
+   of one subset's listed triangles (ordinals into the
+   subset's face list) from the posed geometry. For a defect
+   that lives inside one subset of a garment (bas05's belly
+   area, per the user's correction: part of the jacket
+   itself, not a separate part), where the whole-subset
+   repair's thresholds and pair-participation guard can
+   never fire. Only the listed triangles contribute; a
+   vertex on the region's boundary takes the region-side
+   normal, which at a continuous seam is the direction both
+   sides' geometry already agrees on. */
+function repairPosedRegionNormals(part, subsetIdx, triOrds) {
+  var pos = part.positions, sub = part.mesh.subsets[subsetIdx];
+  if (!sub) return;
+  var faces = sub[1], sums = {};
+  triOrds.forEach(function (ord) {
+    var k = ord * 3;
+    if (k + 2 >= faces.length) return;
+    var a = faces[k], b = faces[k + 1], c = faces[k + 2];
+    var pa = pos[a], pb = pos[b], pc = pos[c];
+    if (!pa || !pb || !pc) return;
+    var ux = pb[0] - pa[0], uy = pb[1] - pa[1], uz = pb[2] - pa[2];
+    var vx = pc[0] - pa[0], vy = pc[1] - pa[1], vz = pc[2] - pa[2];
+    var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx === 0 && ny === 0 && nz === 0) return;
+    [a, b, c].forEach(function (ix) {
+      var s = sums[ix] || (sums[ix] = [0, 0, 0]);
+      s[0] += nx; s[1] += ny; s[2] += nz;
+    });
+  });
+  Object.keys(sums).forEach(function (key) {
+    var ix = Number(key), s = sums[key];
+    var len = Math.hypot(s[0], s[1], s[2]);
+    if (len < 1e-12 || !part.normals[ix]) return;
+    part.normals[ix] = [s[0] / len, s[1] / len, s[2] / len];
+  });
+}
+/* reverseRegionTriangles: reverse the winding of one
+   subset's listed triangles in the posed part, in place —
+   the region-granularity form of the v48 subset flips, for
+   a region whose authored normals are sound and whose
+   geometric facings alone run reversed. Runs on the fresh
+   per-bake part before emitMesh, which then applies its own
+   mirror reversal uniformly, so the listed triangles end
+   up opposite to their subset's other triangles exactly as
+   a subset flip does. */
+function reverseRegionTriangles(part, subsetIdx, triOrds) {
+  var sub = part.mesh.subsets[subsetIdx];
+  if (!sub) return;
+  var faces = sub[1];
+  triOrds.forEach(function (ord) {
+    var k = ord * 3;
+    if (k + 2 >= faces.length) return;
+    var tmp = faces[k + 1];
+    faces[k + 1] = faces[k + 2];
+    faces[k + 2] = tmp;
   });
 }
 function readObject(model, ordinal, baseColorOnly) {
@@ -6583,6 +9499,179 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
   });
   if (self._strandObjs) fightingStrandDepenetrate(self, parts);
   if (collect) return parts.map(function (p) { return { positions: p.positions, normals: p.normals, obj: p.obj }; });
+  /* DOA2U costumes with no ULTIMATE_LINED_SKIRTS entry
+     (aya09's skirt, bas05's jacket) take their lined sheets
+     from the runtime census instead (detectLinedSkirtSpecs,
+     computed once per session over every object of the rest
+     mesh, qualified per subset pair with the measured subsets
+     carried into the culling); entered stems keep the table
+     exactly, and DOA3 never takes this path. The one
+     exception is ein06: it keeps its table entry and its
+     one-siding exactly, and obj 4 alone additionally takes
+     the census's region audit through
+     detectEin06Obj4RegionSpecs (regionFixes only — no pairs,
+     no flips, no whole-subset normal fixes from the census).
+     The census is
+     resolved before the emit because its orientation audit
+     also names subsets whose triangles emitMesh must write
+     un-reversed (pairFlips, intersected with the subsets the
+     pair actually culls — a flipped subset that stays
+     double-sided would only trade which side shades wrong);
+     the culling itself still runs after addMaterials, as
+     before. The census's second audit also names single
+     sheets whose authored normals run against their own
+     facings (normalFixSubsets — bas05's belly band, which
+     neither the culling nor the flips could ever reach);
+     those subsets' posed normals are recomputed from their
+     geometry below, before the emit. The census's region
+     audit likewise names connected areas INSIDE a subset
+     whose facings and authored normals disagree (bas05's
+     belly area, per the user's correction, is such a region
+     of the jacket itself — not a separate part — which the
+     subset-level marks above could never reach); those take
+     regionFixes, applied to the listed triangles only,
+     also below, before the emit. */
+  var linedExtra = null, flipsByObj = {}, normalFixByObj = {}, regionFixByObj = {}, censusRanNow = false;
+  if (self.ultimate) {
+    if (self._linedAuto === undefined) {
+      if (linedSpecs(ULTIMATE_LINED_SKIRTS, (self.stem || "").toLowerCase()).length) {
+        /* Table-listed stems keep the table exactly and take
+           no census — with ONE exception: ein06, obj 4 only,
+           additionally takes the region audit (see
+           detectEin06Obj4RegionSpecs above). Its returned
+           spec carries no pairs, no pair flips and no
+           whole-subset normal fixes, so linedExtra adds
+           nothing to cullSkirtBackfaces for it (the table
+           spec one-sides obj 4 as before); only its
+           regionFixes reach regionFixByObj below. Every
+           other table stem (ein01 / ein04 / ein05 included)
+           keeps _linedAuto = [] exactly as before, and
+           bas05, which has no table entry, keeps the full
+           census in the else branch, unchanged. */
+        if ((self.stem || "").toLowerCase() === "ein06") {
+          self._linedAuto = detectEin06Obj4RegionSpecs(self.model);
+          censusRanNow = true;
+        } else {
+          self._linedAuto = [];
+        }
+      } else {
+        self._linedAuto = detectLinedSkirtSpecs(self.model);
+        censusRanNow = true;
+      }
+    }
+    linedExtra = self._linedAuto;
+    linedExtra.forEach(function (spec) {
+      var set = {};
+      spec.pairs.forEach(function (pair, k) {
+        var flips = spec.pairFlips && spec.pairFlips[k];
+        if (!flips || !flips.length) return;
+        var subs = spec.pairSubsets && spec.pairSubsets[k];
+        flips.forEach(function (si) {
+          if (!subs || subs.indexOf(si) >= 0) set[si] = true;
+        });
+      });
+      if (Object.keys(set).length) flipsByObj[spec.obj] = set;
+      if (spec.normalFixSubsets && spec.normalFixSubsets.length)
+        normalFixByObj[spec.obj] = spec.normalFixSubsets;
+      if (spec.regionFixes && spec.regionFixes.length)
+        regionFixByObj[spec.obj] = spec.regionFixes;
+    });
+    /* Diagnostic report (bas05): when this session's census
+       ran, keep its report and append what this bake is about
+       to apply — the flips after their intersection with the
+       culled subsets, and the normal-repair subsets — so the
+       stored report separates "marked" from "fired". The
+       culling's own firing record is appended in the
+       addMaterials callback below, which is also where the
+       report is sent (once per session, fire-and-forget;
+       reporting must never break a bake). */
+    if (self._linedDiagReport === undefined) {
+      self._linedDiagReport = null;
+      if (censusRanNow && detectLinedSkirtSpecs.lastReport) {
+        var diagLines = [detectLinedSkirtSpecs.lastReport, "", "=== bake時の適用（初回bake） ==="];
+        detectLinedSkirtSpecs.lastReport = null;
+        if (!linedExtra.length)
+          diagLines.push("censusのspecなし: 片面化・反転・法線修復はいずれも発火しない");
+        linedExtra.forEach(function (spec) {
+          var applied = flipsByObj[spec.obj]
+            ? Object.keys(flipsByObj[spec.obj]).map(Number).sort(function (x, y) { return x - y; }) : [];
+          diagLines.push("オブジェクト " + spec.obj
+            + ": 反転の発火 subsets=[" + applied.join(",") + "]"
+            + " 法線修復の発火 subsets=[" + ((normalFixByObj[spec.obj] || []).join(",")) + "]"
+            + " 領域修復の発火=[" + ((regionFixByObj[spec.obj] || []).map(function (r) {
+                return "subset" + r.subset + "/" + (r.kind === "normals" ? "法線" : "反転") + "/" + r.tris.length + "件";
+              }).join(", ")) + "]");
+          if (spec.inwardShellSubsets && spec.inwardShellSubsets.length)
+            diagLines.push("オブジェクト " + spec.obj
+              + ": 内向き裏地シェルの片面化 subsets=[" + spec.inwardShellSubsets.map(function (sh) {
+                  return "subset" + sh.si + " tex" + (sh.tex === null ? "なし" : sh.tex)
+                    + " 三角形" + sh.tris
+                    + " 放射外向き" + sh.radialOut + "/" + sh.radialCount
+                    + " (" + (sh.radialCount > 0 ? Math.round(100 * sh.radialOut / sh.radialCount) : 0) + "%)";
+                }).join(", ") + "]");
+        });
+        /* ein00 texture colour census (2026-12-25,
+           user-asked): append the per-texture average-colour
+           section (see formatEin00TextureColorSection) to
+           ein00's diagnostic report, so the purple sheet's
+           texture number can be read off the numbers as
+           well as the reported images. ein00 only: no other
+           stem's report gains this section. Measurement
+           only — the census above, its specs and every
+           rendering decision are exactly as before; a
+           failure in the added formatting keeps the report
+           accumulated so far rather than breaking the
+           bake. */
+        if ((self.stem || "").toLowerCase() === "ein00") {
+          try {
+            diagLines.push("", formatEin00TextureColorSection(self.model));
+          } catch (ignore) { /* the report so far still stands */ }
+        }
+        self._linedDiagReport = diagLines.join("\n");
+      }
+    }
+  }
+  /* Census normal repairs (bas05's belly band): subsets whose
+     authored normals run against their own geometry get their
+     posed normals recomputed from that geometry before the
+     emit — normals only, and only on this frame's fresh parts,
+     so nothing persists across bakes. */
+  parts.forEach(function (p) {
+    var fixes = normalFixByObj[p.obj];
+    if (fixes && fixes.length) repairPosedSubsetNormals(p, fixes);
+    /* Region repairs (bas05's belly area — a region inside
+       one subset of the jacket, not a separate part): the
+       listed triangles of the listed subset only, normals
+       recomputed from the posed geometry or winding
+       reversed in the fresh part, per the census's region
+       classification. */
+    var regionFixes = regionFixByObj[p.obj];
+    if (regionFixes) regionFixes.forEach(function (r) {
+      if (r.kind === "normals") repairPosedRegionNormals(p, r.subset, r.tris);
+      else if (r.kind === "flip") reverseRegionTriangles(p, r.subset, r.tris);
+    });
+  });
+  /* ein06 cross-object ray measurement (2026-12-25,
+     user-asked): append the posed all-object ray section
+     (see formatEin06CrossObjectRaySection above) to this
+     session's diagnostic report. It runs HERE — after the
+     census / normal / region repairs above have been
+     applied to this bake's parts — so the geometry it
+     measures is the posed geometry the emit below is
+     about to write, in the display's own space, at this
+     bake's frame (slot / tick, named in the section).
+     ein06 only, and only on the bake that assembled the
+     report (self._linedDiagReport still holds it; it is
+     sent and cleared in the addMaterials callback below).
+     Measurement only — parts, the GLB and every rendering
+     decision are exactly as before; a failure in the added
+     measurement keeps the report accumulated so far rather
+     than breaking the bake. */
+  if (self.ultimate && (self.stem || "").toLowerCase() === "ein06" && self._linedDiagReport) {
+    try {
+      self._linedDiagReport += "\n\n" + formatEin06CrossObjectRaySection(self.model, parts, slot, tick);
+    } catch (ignore) { /* the report so far still stands */ }
+  }
   var doc = new Document();
   delete doc.json.skins;
   var mats = new Map();
@@ -6590,11 +9679,103 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
     var attrs = { POSITION: doc.accessor(p.positions, "VEC3", 5126, 34962, true),
       NORMAL: doc.accessor(p.normals, "VEC3", 5126, 34962),
       TEXCOORD_0: doc.accessor(p.uvs, "VEC2", 5126, 34962) };
-    emitMesh(doc, self.stem, p.obj, p.mesh, attrs, mats);
+    emitMesh(doc, self.stem, p.obj, p.mesh, attrs, mats, undefined, flipsByObj[p.obj]);
   });
   return addMaterials(doc, self.stem, self.model, mats).then(function () {
-    cullSkirtBackfaces(doc, self.stem, mats, self.ultimate);
-    return packGlb(doc);
+    var cullDiag = self._linedDiagReport ? [] : null;
+    cullSkirtBackfaces(doc, self.stem, mats, self.ultimate, linedExtra, cullDiag);
+    /* Pack the GLB before the diagnostic send below: the bytes
+       are exactly what packGlb produced from this doc before
+       this change too (packing reads the doc only, and nothing
+       after this point mutates it), and ein06's GLB-side
+       texture section measures THESE bytes. */
+    var glbBytes = packGlb(doc);
+    if (self._linedDiagReport) {
+      var report = self._linedDiagReport;
+      self._linedDiagReport = null;
+      if (cullDiag) {
+        report += "\n片面化の発火: " + (cullDiag.length
+          ? cullDiag.map(function (r) {
+              return "obj" + r.obj + (r.nodeFound
+                ? " prims " + r.primsChanged + " 件を片面化" : " ノードなし（発火せず）");
+            }).join(" / ")
+          : "対象specなし");
+      }
+      var sendDiagReport = function (text) {
+        try {
+          var bridge = typeof window !== "undefined" ? window.__DOAX_SERVER_LOG__ : null;
+          if (bridge && bridge.reportMeshDiagnostic) {
+            var sent = bridge.reportMeshDiagnostic({
+              stem: self.stem || "",
+              title: "DOA2 Ultimate",
+              char: (self.rig && self.rig.fighter) || "",
+              report: text.length > 110000
+                ? text.slice(0, 110000) + "\n（レポートが上限を超えたため切り詰め）" : text
+            });
+            if (sent && sent.catch) sent.catch(function () { /* ignore */ });
+          }
+        } catch (ignore) { /* reporting must never break the bake */ }
+      };
+      /* ein06 GLB-side texture measurement (2026-12-25,
+         user-asked): append the GLB-side section (see
+         formatEin06GlbTextureSection above) to ein06's
+         report — the image index subset 27's GLB material
+         actually references, that embedded image sampled at
+         the GLB's own written UV barycentres, its identity
+         against tex34, and the same for the subset 29 /
+         tex36 control. ein06 ONLY: every other stem sends
+         its report here exactly as before. The section
+         decodes the embedded PNG asynchronously, so ein06's
+         send waits for it; a formatting failure sends the
+         report accumulated so far rather than breaking the
+         bake, and the GLB itself is returned below without
+         waiting either way. The GLB-side NORMAL section
+         (see formatEin06GlbNormalSection above, added
+         2026-12-25) rides the same chain: it is synchronous,
+         so it is appended inside the texture section's
+         fulfilment handler, and its own failure keeps the
+         report with the texture section rather than
+         breaking the send. */
+      if ((self.stem || "").toLowerCase() === "ein06") {
+        var baseReport = report;
+        formatEin06GlbTextureSection(glbBytes, self.model).then(function (section) {
+          var full = baseReport + "\n\n" + section;
+          try { full += "\n\n" + formatEin06GlbNormalSection(glbBytes, self.model); } catch (ignore) { /* the report so far still stands */ }
+          sendDiagReport(full);
+        }, function () { sendDiagReport(baseReport); });
+      } else {
+        sendDiagReport(report);
+      }
+    }
+    /* ein06 texture diagnostic (2026-12-25, user-approved):
+       on this session's first bake, also send the real images
+       of obj 4's textures (tex21–tex40) to the server store —
+       see extractEin06Obj4Textures. ein06 ONLY: the stem check
+       is exact, no other stem sends anything, and nothing here
+       touches the GLB being packed. The app layer sends the
+       same set on a cached open (where no bake runs at all);
+       the server upserts per (stem, texIndex), so a duplicate
+       send from the two paths replaces, never duplicates. */
+    if ((self.stem || "").toLowerCase() === "ein06" && !self._ein06TexturesSent) {
+      self._ein06TexturesSent = true;
+      sendEin06Obj4Textures(self.model, self.stem);
+    }
+    /* ein00 texture diagnostic (2026-12-25, user-asked):
+       on this session's first bake, also send the real images
+       of ALL of the model's textures to the server store —
+       see extractEin00AllTextures. ein00 ONLY, with exactly
+       the ein06 hook's firing condition above (first bake of
+       the session, once per session): the stem check is
+       exact, no other stem sends anything, and nothing here
+       touches the GLB being packed. The app layer sends the
+       same set on a cached open (where no bake runs at all);
+       the server upserts per (stem, texIndex), so a duplicate
+       send from the two paths replaces, never duplicates. */
+    if ((self.stem || "").toLowerCase() === "ein00" && !self._ein00TexturesSent) {
+      self._ein00TexturesSent = true;
+      sendEin00AllTextures(self.model, self.stem);
+    }
+    return glbBytes;
   });
 };
 /* Parsed fighting motion banks, shared per character (speedup,
@@ -9200,6 +12381,7 @@ function installDoa3ClothSkirt(session) {
 }
 function initFightingSecondary(session, fighter) {
   session.hair = null; session.cloths = {}; session.clothAnchors = null; session.skirt = null;
+  session._linedAuto = undefined;
   session._simSlot = null; session._simTick = -1; session._frameSim = null;
   session._frameSimSlot = null; session._frameSimTick = -1;
   var ultimate = session.ultimate;
@@ -12855,6 +16037,7 @@ NgbSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
 
 return { Disc: Disc, ArchiveView: ArchiveView, afsReadEntries: afsReadEntries, EDITIONS: EDITIONS,
   SUPPORTED_XBE: SUPPORTED_XBE, readCharacter: readCharacter, DoaxSession: DoaxSession, FightingSession: FightingSession,
-  NgbSession: NgbSession,
+  NgbSession: NgbSession, sendEin06Obj4Textures: sendEin06Obj4Textures,
+  sendEin00AllTextures: sendEin00AllTextures,
   convertGlb: convertGlb, clipCatalog: clipCatalog, Rig: Rig };
 })();

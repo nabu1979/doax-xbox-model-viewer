@@ -11,12 +11,29 @@
 //   the set it discovers per ISO through reportUncoveredCostumes, and
 //   the user's agent reads it back through listUncoveredCostumes, so
 //   the number-only costumes are visible to Muse in plain form.
+// - the mesh diagnostics: the runtime lined-pair census reports
+//   what it measured on the device's real ISO data (per object /
+//   subset / texture: pair tallies, normal-vs-facing statistics,
+//   marked repairs, and whether they fired at bake), one formatted
+//   text report per costume session, readable through
+//   listMeshDiagnostics — the evidence base for fixing defects
+//   like bas05's belly band without guessing.
 // - the closet rack images themselves, kept as space assets in blob
 //   storage (saveClosetImage / listClosetImages): with the user's
 //   explicit permission (2026-12-07), generated images are kept
 //   space-side instead of only in the device's local cache, so the
 //   client reuses them without regenerating and only ever generates
 //   the ones still missing.
+// - the model textures: the real texture images reported by the
+//   client with the user's explicit approval (2026-12-25) —
+//   ein06's obj 4 textures (tex21–tex40) when ein06 is opened,
+//   and ALL of ein00's textures when ein00 is opened
+//   (reportModelTextures), kept as space assets plus base64 in
+//   the row, and read back through listModelTextures /
+//   getModelTexture so the texture behind a defect (ein06's
+//   jacket-front white rectangular faces, ein00's purple
+//   lining-like sheet) can be identified from the actual
+//   image. clearModelTextures removes them.
 
 import { defineAction, z, type ActionsModule } from "@hatch/space-sdk";
 import { and, asc, count, eq, lt } from "drizzle-orm";
@@ -622,6 +639,415 @@ export const Actions = {
             .join("\n")
         : "保持されている衣装画像はまだありません。";
       return { total: items.length, items, text };
+    },
+  }),
+
+  reportMeshDiagnostic: defineAction({
+    description:
+      "Records one runtime lined-pair census diagnostic report from the DOAX Viewer client: for a DOA2U costume with no hand-table entry, the per-object / per-subset measurements the census made on the device's real ISO data (base textures, coincident-pair tallies, normal-vs-facing statistics, which repairs were marked) and whether those repairs actually fired at bake time, as one formatted plain-text report. Append-only; Muse reads the reports back through listMeshDiagnostics to see what the detection actually saw (e.g. for bas05's belly band) before choosing a fix.",
+    request: z.object({
+      stem: z.string().min(1).max(64),
+      title: z.string().max(200),
+      character: z.string().max(200),
+      report: z.string().min(1).max(120000),
+    }),
+    response: z.object({ id: z.number(), total: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const result = await db
+        .insert(schema.meshDiagnostics)
+        .values({
+          stem: args.stem,
+          title: args.title,
+          character: args.character,
+          report: args.report,
+        })
+        .returning({ id: schema.meshDiagnostics.id });
+      const inserted = result[0];
+      if (!inserted) {
+        throw new Error("reportMeshDiagnostic: insert returned no rows");
+      }
+      let totalRows = await db
+        .select({ value: count() })
+        .from(schema.meshDiagnostics);
+      let total = totalRows[0]?.value ?? 0;
+      if (total > MAX_ROWS) {
+        const boundary = await db
+          .select({ id: schema.meshDiagnostics.id })
+          .from(schema.meshDiagnostics)
+          .orderBy(asc(schema.meshDiagnostics.id))
+          .limit(1)
+          .offset(total - MAX_ROWS);
+        const boundaryId = boundary[0]?.id;
+        if (boundaryId != null) {
+          await db
+            .delete(schema.meshDiagnostics)
+            .where(lt(schema.meshDiagnostics.id, boundaryId));
+          totalRows = await db
+            .select({ value: count() })
+            .from(schema.meshDiagnostics);
+          total = totalRows[0]?.value ?? 0;
+        }
+      }
+      ctx.invalidateQueries();
+      return { id: inserted.id, total };
+    },
+  }),
+
+  listMeshDiagnostics: defineAction({
+    description:
+      "Returns the DOAX Viewer mesh diagnostic reports recorded by reportMeshDiagnostic: the most recent census reports (optionally filtered to one model stem), each with its stem, title, character, recording time and full plain-text report, plus all of them formatted as one text. Use this to read what the runtime detection actually measured on the device's ISO for a costume (e.g. bas05) — which object/subset/texture a suspect part is, whether a coincident pair was detected, the normal-vs-geometric-facing statistics, and whether each repair fired.",
+    request: z.object({
+      stem: z.string().max(64).optional(),
+      limit: z.number().int().positive().max(200).default(20),
+    }),
+    response: z.object({
+      total: z.number(),
+      entries: z.array(
+        z.object({
+          id: z.number(),
+          stem: z.string(),
+          title: z.string(),
+          character: z.string(),
+          report: z.string(),
+          recordedAt: z.string(),
+        }),
+      ),
+      text: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const base = db.select().from(schema.meshDiagnostics);
+      const all = args.stem
+        ? await base
+            .where(eq(schema.meshDiagnostics.stem, args.stem))
+            .orderBy(asc(schema.meshDiagnostics.id))
+        : await base.orderBy(asc(schema.meshDiagnostics.id));
+      const total = all.length;
+      const rows = all.slice(Math.max(0, total - args.limit));
+      const entries = rows.map((row) => ({
+        id: row.id,
+        stem: row.stem,
+        title: row.title,
+        character: row.character,
+        report: row.report,
+        recordedAt: row.createdAt.toISOString(),
+      }));
+      const text = entries.length
+        ? entries
+            .map(
+              (en, i) =>
+                "----- " +
+                (i + 1) +
+                "件目 -----\n" +
+                "記録時刻: " +
+                en.recordedAt +
+                "\n" +
+                "stem: " +
+                en.stem +
+                "\n" +
+                "タイトル: " +
+                en.title +
+                "\n" +
+                "キャラクター: " +
+                en.character +
+                "\n\n" +
+                en.report,
+            )
+            .join("\n\n")
+        : "メッシュ診断レポートはまだ記録されていません。";
+      return { total, entries, text };
+    },
+  }),
+
+  clearMeshDiagnostics: defineAction({
+    description:
+      "Deletes every mesh diagnostic report stored on the server and returns how many were removed.",
+    request: z.object({}),
+    response: z.object({ deleted: z.number() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const totalRows = await db
+        .select({ value: count() })
+        .from(schema.meshDiagnostics);
+      const total = totalRows[0]?.value ?? 0;
+      if (total > 0) {
+        await db.delete(schema.meshDiagnostics);
+      }
+      ctx.invalidateQueries();
+      return { deleted: total };
+    },
+  }),
+
+  reportModelTextures: defineAction({
+    description:
+      "Records real texture images reported by the DOAX Viewer client for one model stem (ein06: the textures DOA2U Ein costume 06's obj 4 uses, tex21-tex40; ein00: all of DOA2U Ein costume 00's textures), one PNG per texture number, kept as space assets in blob storage and also base64 in the row so getModelTexture can return the image data. Upserts by (stem, texIndex): re-reporting the same texture replaces its image instead of duplicating it.",
+    request: z.object({
+      stem: z.string().min(1).max(64),
+      items: z
+        .array(
+          z.object({
+            texIndex: z.number().int().min(0).max(100000),
+            width: z.number().int().positive().max(8192),
+            height: z.number().int().positive().max(8192),
+            imageBase64: z.string().min(1).max(12000000),
+          }),
+        )
+        .min(1)
+        .max(64),
+    }),
+    response: z.object({
+      recorded: z.number(),
+      total: z.number(),
+      errors: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      const safeStem = args.stem.replace(/[^A-Za-z0-9_-]/g, "_");
+      const errors: string[] = [];
+      let recorded = 0;
+      for (const item of args.items) {
+        const cleaned = item.imageBase64.replace(/\s+/g, "");
+        if (
+          !cleaned ||
+          cleaned.length % 4 === 1 ||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)
+        ) {
+          errors.push(
+            "tex" + item.texIndex + ": 画像データ（Base64）が不正です。",
+          );
+          continue;
+        }
+        let bytes: Uint8Array;
+        try {
+          const binary = atob(cleaned);
+          bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+        } catch {
+          errors.push(
+            "tex" +
+              item.texIndex +
+              ": 画像データ（Base64）をデコードできませんでした。",
+          );
+          continue;
+        }
+        if (
+          bytes.length < PNG_MAGIC.length ||
+          !PNG_MAGIC.every((b, i) => bytes[i] === b)
+        ) {
+          errors.push(
+            "tex" + item.texIndex + ": 画像データがPNG形式ではありません。",
+          );
+          continue;
+        }
+        const blobKey =
+          "model-textures/" + safeStem + "/" + item.texIndex + ".png";
+        await ctx.blobs.put(blobKey, bytes, { contentType: "image/png" });
+        const now = new Date();
+        await db
+          .insert(schema.modelTextures)
+          .values({
+            stem: args.stem,
+            texIndex: item.texIndex,
+            width: item.width,
+            height: item.height,
+            blobKey,
+            byteSize: bytes.length,
+            imageBase64: cleaned,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [schema.modelTextures.stem, schema.modelTextures.texIndex],
+            set: {
+              width: item.width,
+              height: item.height,
+              blobKey,
+              byteSize: bytes.length,
+              imageBase64: cleaned,
+              updatedAt: now,
+            },
+          });
+        recorded++;
+      }
+      const totalRows = await db
+        .select({ value: count() })
+        .from(schema.modelTextures)
+        .where(eq(schema.modelTextures.stem, args.stem));
+      const total = totalRows[0]?.value ?? 0;
+      if (recorded > 0) ctx.invalidateQueries();
+      return { recorded, total, errors };
+    },
+  }),
+
+  listModelTextures: defineAction({
+    description:
+      "Returns the model texture images kept as space assets (ein06's obj 4 textures tex21-tex40, and all of ein00's textures): per texture, its stem, texture number, pixel size, a fetchable URL of the kept PNG, its byte size and when it was stored — plus the whole list formatted as plain text. Use this to confirm which textures have been reported from the device.",
+    request: z.object({
+      stem: z.string().max(64).optional(),
+      limit: z.number().int().positive().max(1000).default(1000),
+    }),
+    response: z.object({
+      total: z.number(),
+      items: z.array(
+        z.object({
+          stem: z.string(),
+          texIndex: z.number(),
+          width: z.number(),
+          height: z.number(),
+          url: z.string(),
+          byteSize: z.number(),
+          updatedAt: z.string(),
+        }),
+      ),
+      text: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const base = db.select().from(schema.modelTextures);
+      const rows = args.stem
+        ? await base
+            .where(eq(schema.modelTextures.stem, args.stem))
+            .orderBy(asc(schema.modelTextures.texIndex))
+            .limit(args.limit)
+        : await base
+            .orderBy(
+              asc(schema.modelTextures.stem),
+              asc(schema.modelTextures.texIndex),
+            )
+            .limit(args.limit);
+      const items: Array<{
+        stem: string;
+        texIndex: number;
+        width: number;
+        height: number;
+        url: string;
+        byteSize: number;
+        updatedAt: string;
+      }> = [];
+      for (const row of rows) {
+        items.push({
+          stem: row.stem,
+          texIndex: row.texIndex,
+          width: row.width,
+          height: row.height,
+          url: await ctx.blobs.getUrl(row.blobKey),
+          byteSize: row.byteSize,
+          updatedAt: row.updatedAt.toISOString(),
+        });
+      }
+      const text = items.length
+        ? items
+            .map(
+              (it) =>
+                it.stem +
+                " tex" +
+                it.texIndex +
+                "（" +
+                it.width +
+                "x" +
+                it.height +
+                " / " +
+                it.byteSize +
+                " バイト / " +
+                it.updatedAt +
+                "）",
+            )
+            .join("\n")
+        : "保持されているモデルテクスチャはまだありません。";
+      return { total: items.length, items, text };
+    },
+  }),
+
+  getModelTexture: defineAction({
+    description:
+      "Returns one kept model texture image by stem and texture number: its pixel size, byte size, storage time and the PNG image data itself as base64 (empty string and found=false when that texture has not been reported). Use this to actually look at a reported texture — e.g. ein06 tex27 or tex32, or whichever ein00 texture turns out purple — and identify what part of the costume it paints.",
+    request: z.object({
+      stem: z.string().min(1).max(64),
+      texIndex: z.number().int().min(0).max(100000),
+    }),
+    response: z.object({
+      found: z.boolean(),
+      stem: z.string(),
+      texIndex: z.number(),
+      width: z.number(),
+      height: z.number(),
+      byteSize: z.number(),
+      updatedAt: z.string(),
+      imageBase64: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.modelTextures)
+        .where(
+          and(
+            eq(schema.modelTextures.stem, args.stem),
+            eq(schema.modelTextures.texIndex, args.texIndex),
+          ),
+        )
+        .limit(1);
+      const row = rows[0];
+      if (!row) {
+        return {
+          found: false,
+          stem: args.stem,
+          texIndex: args.texIndex,
+          width: 0,
+          height: 0,
+          byteSize: 0,
+          updatedAt: "",
+          imageBase64: "",
+        };
+      }
+      return {
+        found: true,
+        stem: row.stem,
+        texIndex: row.texIndex,
+        width: row.width,
+        height: row.height,
+        byteSize: row.byteSize,
+        updatedAt: row.updatedAt.toISOString(),
+        imageBase64: row.imageBase64,
+      };
+    },
+  }),
+
+  clearModelTextures: defineAction({
+    description:
+      "Deletes the kept model texture images (for one stem when stem is given, otherwise all of them), including their blob-storage PNGs, and returns how many were removed.",
+    request: z.object({
+      stem: z.string().max(64).optional(),
+    }),
+    response: z.object({ deleted: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const base = db.select().from(schema.modelTextures);
+      const rows = args.stem
+        ? await base.where(eq(schema.modelTextures.stem, args.stem))
+        : await base;
+      for (const row of rows) {
+        try {
+          await ctx.blobs.delete(row.blobKey);
+        } catch {
+          // A missing blob must not block clearing the rows.
+        }
+      }
+      if (rows.length > 0) {
+        if (args.stem) {
+          await db
+            .delete(schema.modelTextures)
+            .where(eq(schema.modelTextures.stem, args.stem));
+        } else {
+          await db.delete(schema.modelTextures);
+        }
+      }
+      ctx.invalidateQueries();
+      return { deleted: rows.length };
     },
   }),
 
