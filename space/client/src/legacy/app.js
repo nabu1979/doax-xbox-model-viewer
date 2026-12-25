@@ -1937,8 +1937,84 @@
        other stem, subset, material, geometry, UV or texture
        image changes. The bump exists because v72 GLBs carry
        the darkening clone and must not be served. */
+    /* v74: ein06 (DOA2U アイン衣装06) — the plate on the
+       torso is CLOSED, identified: the candidate individual
+       hide test on the real device (2026-12-25) showed the
+       plate disappears and the costume renders correctly
+       exactly when mesh_21_3 — obj 33 subset 3, tex26 — is
+       hidden. Obj 33 draws with the same tex21–40 group as
+       obj 4, and its tex26 is the system-A lining texture,
+       but the lined one-siding reached obj 4 only, so obj
+       33's subset 3 sheet stayed double-sided and stood in
+       front as the plate. FIX (pipeline.js): ein06's bake
+       now also runs the shipped pair detection
+       (linedPairSpecsForMesh) on obj 33 and, when the
+       system-A pair (exterior 21・22・23 / lining 26)
+       qualifies there, passes it to cullSkirtBackfaces as
+       a subset-restricted spec — only the tex26 subsets
+       the pair detection actually measured as the lining
+       are one-sided (obj 33 carries tex26 on subsets 3 /
+       4 / 12 / 14; the unmeasured ones keep their
+       double-sided materials), and no system-B pair is
+       added (obj 33 has no tex38 / tex40 subset). A plain
+       extra table entry for obj 33 was NOT used: table
+       specs one-side texture-wide within their object,
+       which would have one-sided all four tex26 subsets
+       unconditionally. Obj 4's table entry and its result
+       are unchanged, and no other stem is touched.
+       REMOVED in this bump (this file): the whole ein06
+       pre-render dump block — the index-based UV
+       measurement, the attribute-structure dump, the
+       ein06_34 full census, the all-mesh index table, the
+       candidate details, the candidate individual hide
+       test and the bisect hide test's remains, and the
+       one report they sent on every ein06 load — with its
+       render-loop call site. The generic mesh-diagnostic
+       (census) and model-texture reporting mechanisms stay.
+       The bump exists because v73 GLBs bake obj 33's tex26
+       sheets double-sided and must not be served. How ein06
+       looks on the real ISO with the fix — the plate gone
+       and nothing else changed — awaits the user's next
+       load on device. */
+    /* v75: ein06 (DOA2U アイン衣装06) — obj 33's lining fix
+       switches from the pair detection to the inward
+       lining-shell rule. The v74 pair detection was settled
+       by the real data: the bake report from the device
+       (id 161) showed detectEin06Obj33PairSpecs counting 0
+       coincident pairs across all 12 combinations of obj
+       33's exterior subsets (0: tex21, 1: tex22, 2: tex23)
+       and lining subsets (3 / 4 / 12 / 14: tex26) — obj
+       33's lining is not a coincident sheet over the
+       exterior but a separate shell at an offset position,
+       so no pair can ever qualify there (the coincident
+       pairs exist only on obj 4's side). The same census
+       measured obj 33's subsets 3 (tex26, 120 triangles)
+       and 4 (tex26, 102 triangles) at radial-outward 0 %
+       — completely inward shells — while subsets 12 / 14
+       are 2-triangle pieces. FIX (pipeline.js):
+       detectEin06Obj33PairSpecs is retired and replaced by
+       detectEin06Obj33ShellSpecs, which applies the
+       generic inward lining-shell rule (the rule added for
+       ein00 in v64: a subset at 15 % radial-outward or
+       less over at least 20 triangles is an inward lining
+       shell) to obj 33's census and one-sides only the
+       qualifying subsets — on the measured data subsets 3
+       and 4; subsets 12 / 14 stay double-sided under the
+       20-triangle floor, as the rule dictates. The bake
+       report's obj-33 record section now carries the
+       rule's per-subset judgements (radial-outward rate,
+       triangle count, 該当／不該当) and the list of
+       subsets the one-siding fired on, in place of the
+       pair decision trace. Obj 4's table entry and its
+       result are unchanged, and no other stem is touched.
+       The bump exists because v74 GLBs bake obj 33's tex26
+       shells double-sided (the pair spec never fired) and
+       must not be served. How ein06 looks on the real ISO
+       with the fix — the front and back plates gone and
+       nothing else changed — awaits the user's next load
+       on device. */
     function fightCacheKey(isoKey, titleId, fighter, outfitId) {
-      return "v73|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "v75|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     /* DOAX: readCharacter result, from cache when possible. Resolves
        {res, fromCache} on a miss and {cached, fromCache:true} on a hit:

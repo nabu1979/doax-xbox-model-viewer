@@ -4002,6 +4002,18 @@ var ULTIMATE_LINED_SKIRTS = {
      system. */
   ein01: [4, [27, 28, 29], 35],
   ein04: [4, [23, 25], 26], ein05: [4, [26, 28, 29], 35],
+  /* ein06's obj 33 draws with the same tex21–40 group and
+     its tex26 is this entry's system-A lining texture, but
+     obj 33 is deliberately NOT added here: a table spec
+     one-sides texture-wide within its object and obj 33
+     carries tex26 on subsets 3 / 4 / 12 / 14, so an entry
+     would one-side all four unconditionally. Obj 33's
+     lining is handled subset by subset instead — see
+     detectEin06Obj33ShellSpecs, which applies the generic
+     inward lining-shell rule (the ein00 rule) to obj 33's
+     census and one-sides only the subsets that qualify as
+     inward shells. This obj-4 entry and its result are
+     unchanged. */
   ein06: [4, [[21, 22, 23], 26], [[38], 40]],
   /* aya01 / aya04 (measured on the real ISO): aya01's skirt is
      obj 1 — the Disc2Skirt cloth object — whose main sheet is a
@@ -4238,6 +4250,21 @@ function cullSkirtBackfaces(doc, stem, mats, ultimate, extraSpecs, diagOut) {
       });
       return;
     }
+    /* A spec with no pairs (a census spec carrying only
+       inwardShellSubsets and / or normal / region fixes —
+       ein06's obj-33 shell spec is one) has no pair
+       one-siding to do: the texture-wide sweep below would
+       collect no textures from it, yet its final pass
+       re-points every primitive whose material an EARLIER
+       spec in this same call registered in the shared
+       `clones` map — one-siding primitives of this spec's
+       object that no pair ever covered (on ein06 it
+       re-pointed obj 33's tex21 / 22 / 23 and unmarked
+       tex26 primitives at obj 4's clones). Pair-less specs
+       therefore stop here; every pair-carrying spec —
+       table and census alike — takes the paths above and
+       below exactly as before. */
+    if (!spec.pairs.length) return;
     var textures = [];
     spec.pairs.forEach(function (pair) {
       textures = textures.concat(pair[0], [pair[1]]);
@@ -4944,11 +4971,15 @@ function formatLinedCensusReport(perObject) {
    pair detection already one-sides are never re-marked:
    neither the subsets a subset-restricted pair measured,
    nor any subset drawn with a texture an object-wide pair
-   one-sides texture-wide. Computed only here, in
-   detectLinedSkirtSpecs — the census path for stems with
-   no table entry — from the census's diagnostic tallies;
-   linedPairSpecsForMesh's decisions, the tables and the
-   ein06 region-audit path are untouched. */
+   one-sides texture-wide. Computed here from the
+   census's diagnostic tallies: in detectLinedSkirtSpecs
+   — the census path for stems with no table entry — and,
+   since the ein06 obj-33 switch (2026-12-26), in
+   detectEin06Obj33ShellSpecs, which applies this same
+   rule to ein06's obj 33 in place of the retired pair
+   detection there. linedPairSpecsForMesh's decisions,
+   the tables and the ein06 obj-4 region-audit path are
+   untouched. */
 function inwardShellSubsetsForMesh(found) {
   var shells = [];
   if (!found.diag) return shells;
@@ -6169,6 +6200,89 @@ function formatEin06GlbTextureSection(glb, model) {
     return lines.join("\n");
   });
 }
+/* formatEin06Obj33GlbSection: ein06 ONLY, obj 33 ONLY — the
+   GLB-SIDE firing record for the obj-33 inward-shell spec
+   (detectEin06Obj33ShellSpecs), read from the GLB bytes this
+   bake actually wrote (after cullSkirtBackfaces ran on the
+   document packGlb serialised). Added 2026-12-26 alongside
+   the pair detection's decision trace: when the v74 build did
+   not change the display on device, the bake report's
+   aggregate firing line ("obj33 prims N 件を片面化") was
+   absent entirely, so it could not be told whether the
+   spec never existed or existed but never reached a
+   primitive. Kept unchanged when the obj-33 fix switched
+   from the pair detection to the inward-shell rule: the
+   target subsets are now the rule's marked shells, passed
+   in by bakeFrame. This section is emitted only when the obj-33
+   spec WAS returned (bakeFrame gates the call on
+   linedExtra carrying an obj-33 spec), and records, for
+   EVERY primitive of obj 33's GLB mesh — emitMesh emits one
+   primitive per subset in subset order, so the primitive
+   index is the subset index, and readMesh names the subset's
+   base texture — its subset number, its base texture,
+   whether it is one of the spec's measured target subsets,
+   its material index and name as written in the GLB, and
+   the material's doubleSided value as written (false =
+   one-sided by cullSkirtBackfaces' clone assignment, true =
+   still double-sided), closing with a tally of how many
+   target subsets actually came out one-sided and whether
+   any non-target primitive did. Pure measurement of the
+   written bytes: the GLB, the culling and every rendering
+   decision are untouched; the text is appended to the
+   report bakeFrame sends through reportMeshDiagnostic, so
+   it is read back through listMeshDiagnostics (stem ein06)
+   like the other ein06 sections. Synchronous, so bakeFrame
+   appends it to the report before the send. */
+function formatEin06Obj33GlbSection(glb, model, targetSubsets) {
+  var lines = [];
+  lines.push("=== ein06 obj 33: GLB側の片面化発火記録（書き出された GLB 実測） ===");
+  lines.push("（detectEin06Obj33ShellSpecs が spec を返したため記録する。cullSkirtBackfaces 適用後に書き出された GLB を解析し直し、オブジェクト33の各 primitive（primitive 番号 = subset 番号）について、割り当てられた material とその doubleSided の実値を出す）");
+  var targets = {};
+  (targetSubsets || []).forEach(function (si) { targets[si] = true; });
+  var parsed = ein06GlbParse(glb);
+  if (!parsed) {
+    lines.push("  （GLB の解析に失敗）");
+    return lines.join("\n");
+  }
+  var gj = parsed.json;
+  var meshIndex = -1, meshName = "";
+  (gj.nodes || []).forEach(function (node) {
+    if (meshIndex >= 0 || !node || typeof node.name !== "string") return;
+    if (/_obj_33$/.test(node.name) && node.mesh !== undefined && node.mesh !== null) {
+      meshIndex = node.mesh;
+      meshName = node.name;
+    }
+  });
+  var mesh = meshIndex >= 0 && gj.meshes ? gj.meshes[meshIndex] : null;
+  if (!mesh || !mesh.primitives) {
+    lines.push("  （obj 33 の GLB メッシュが見つからない: ノードなし — spec は返ったが primitive へ届かなかった）");
+    return lines.join("\n");
+  }
+  lines.push("  obj 33 の GLB メッシュ: nodes の \"" + meshName + "\" → meshes[" + meshIndex + "]（primitives=" + mesh.primitives.length + "）");
+  var mesh33 = null;
+  try { mesh33 = readMesh(model, 33, true); } catch (e) { mesh33 = null; }
+  var targetHit = 0, targetTotal = 0, stray = 0;
+  mesh.primitives.forEach(function (prim, pi) {
+    var tex = null;
+    if (mesh33 && mesh33.subsets && mesh33.subsets[pi]) tex = linedBaseTexture(mesh33.subsets[pi][0]);
+    var isTarget = !!targets[pi];
+    if (isTarget) targetTotal++;
+    var matIndex = prim.material;
+    var material = (matIndex !== undefined && matIndex !== null && gj.materials) ? gj.materials[matIndex] : null;
+    var oneSided = material ? !material.doubleSided : null;
+    if (isTarget && oneSided) targetHit++;
+    if (!isTarget && oneSided) stray++;
+    lines.push("  primitive " + pi + "（subset " + pi + ", tex=" + (tex === null || tex === undefined ? "不明" : tex) + "）"
+      + (isTarget ? " [spec の片面化対象]" : "")
+      + ": material=" + (matIndex === undefined || matIndex === null ? "なし" : matIndex)
+      + (material && material.name ? "（" + material.name + "）" : "")
+      + " doubleSided=" + (material ? (material.doubleSided ? "true" : "false") : "-")
+      + " → " + (oneSided === null ? "マテリアルなし（判定不可）" : oneSided ? "片面化されている" : "両面のまま（片面化されていない）"));
+  });
+  lines.push("  集計: 片面化対象 subset " + targetTotal + " 件中 " + targetHit + " 件が片面化された"
+    + " / 対象外で片面化された primitive " + stray + " 件");
+  return lines.join("\n");
+}
 /* formatEin06GlbNormalSection: ein06 ONLY — the GLB-SIDE
    NORMAL measurement, added to this stem's diagnostic
    report at the user's request (2026-12-25, 「課題がある間は
@@ -6737,6 +6851,166 @@ function detectEin06Obj4RegionSpecs(model) {
     report += "\n\n" + formatEin06Obj4TextureSampleSection(model, mesh);
   } catch (ignore) { /* the report so far still stands */ }
   detectLinedSkirtSpecs.lastReport = report;
+  return specs;
+}
+/* formatEin06Obj33ShellSection: ein06 ONLY, obj 33 ONLY —
+   the inward lining-shell rule's per-subset record for
+   obj 33, in plain text, appended to the same diagnostic
+   report (detectLinedSkirtSpecs.lastReport) right after
+   the obj-33 census block. It replaces the retired pair-
+   detection decision trace (formatEin06Obj33DecisionSection):
+   the real data settled that path — the bake report from
+   the device (id 161) showed detectEin06Obj33PairSpecs
+   counting 0 coincident pairs across all 12 combinations
+   of obj 33's exterior subsets (0: tex21, 1: tex22,
+   2: tex23) and lining subsets (3 / 4 / 12 / 14: tex26),
+   because obj 33's lining is not a coincident sheet over
+   the exterior but a separate shell at an offset position,
+   so no pair can ever qualify there (the coincident pairs
+   exist only on obj 4's side). This section records the
+   rule that replaced it — inwardShellSubsetsForMesh, the
+   generic inward lining-shell rule added for ein00 in
+   v64 — from the census's own diag snapshot (found.diag,
+   the same tallies formatLinedCensusReport prints):
+   - for EVERY obj-33 subset: its base texture, triangle
+     count, radial-outward tally and rate, and the verdict
+     — 該当 when the rule marked it, 不該当 with the exact
+     guard that kept it out, checked in the rule's own
+     order (already one-sided by the pair detection /
+     triangle count under 20 / no radially classifiable
+     triangles / radial-outward rate over 15 %);
+   - the list of subsets the rule one-sided (the spec's
+     inwardShellSubsets — the subsets whose one-siding
+     fires at bake; cullSkirtBackfaces' firing record and
+     the GLB-side section in the same report confirm the
+     primitives it actually landed on).
+   Pure formatting of measurements already taken: no
+   geometry, material, census mark or rendering state is
+   touched, and the detection itself is unchanged. */
+function formatEin06Obj33ShellSection(found, shells) {
+  function pct(part, whole) {
+    return whole > 0 ? Math.round(100 * part / whole) + "%" : "-";
+  }
+  var lines = [];
+  lines.push("=== ein06 obj 33: 内向き裏地シェル規則の判定（detectEin06Obj33ShellSpecs） ===");
+  lines.push("規則: 放射外向き15%以下・三角形20件以上の subset を内向き裏地シェルと判定し、その subset だけを片面化する（v64 で ein00 に入れた汎用規則と同一判定）。ペア検出で既に片面化される subset は対象にしない。");
+  var marked = {};
+  (shells || []).forEach(function (sh) { marked[sh.si] = true; });
+  var paired = {};
+  found.pairs.forEach(function (f) {
+    if (f.subsets) f.subsets.forEach(function (si) { paired[si] = true; });
+  });
+  lines.push("オブジェクト33の subset ごとの判定（census 実測）:");
+  found.diag.subsets.forEach(function (s) {
+    var verdict;
+    if (marked[s.si]) verdict = "該当 → 片面化対象";
+    else if (paired[s.si]) verdict = "不該当: ペア検出で片面化される subset のため対象外";
+    else {
+      var inWidePair = found.pairs.some(function (f) {
+        if (f.subsets) return false;
+        return s.tex !== null && (f.pair[0].indexOf(s.tex) >= 0 || f.pair[1] === s.tex);
+      });
+      if (inWidePair) verdict = "不該当: テクスチャ全体で成立したペアに含まれるテクスチャの subset のため対象外";
+      else if (s.tris < 20) verdict = "不該当: 三角形数 " + s.tris + " が閾値20件未満";
+      else if (!(s.radialCount > 0)) verdict = "不該当: 放射判定可能な三角形なし";
+      else if (s.radialOut * 20 > s.radialCount * 3) verdict = "不該当: 放射外向き率 " + pct(s.radialOut, s.radialCount) + " が閾値15%超";
+      else verdict = "不該当: 理由不明（想定外・要確認）";
+    }
+    lines.push("  subset " + s.si + ": tex=" + (s.tex === null ? "なし" : s.tex)
+      + " 三角形=" + s.tris
+      + " 放射外向き=" + s.radialOut + "/" + s.radialCount + " (" + pct(s.radialOut, s.radialCount) + ")"
+      + " → " + verdict);
+  });
+  lines.push("片面化が発火した subset: " + ((shells && shells.length)
+    ? "[" + shells.map(function (sh) { return "subset" + sh.si; }).join(", ") + "]"
+    : "なし（該当 subset なし）"));
+  return lines.join("\n");
+}
+/* detectEin06Obj33ShellSpecs: ein06 ONLY (DOA2U アイン衣装06),
+   obj 33 ONLY — the second ein06 exception beside
+   detectEin06Obj4RegionSpecs above. History: the plate on
+   ein06's torso was identified on the real device
+   (2026-12-25) as mesh_21_3 — obj 33 subset 3, tex26 —
+   and v74 first tried running the pair detection on obj 33
+   (detectEin06Obj33PairSpecs, now retired). The bake
+   report from the real ISO (id 161) settled that path:
+   the pair detection counted 0 coincident pairs across
+   all 12 combinations of obj 33's exterior subsets
+   (0: tex21, 1: tex22, 2: tex23) and lining subsets
+   (3 / 4 / 12 / 14: tex26) — obj 33's lining is not a
+   coincident sheet over the exterior but a separate shell
+   at an offset position, so the pair detection can never
+   qualify there (the coincident pairs exist only on
+   obj 4's side). The same report's census measured obj
+   33's lining subsets 3 (tex26, 120 triangles) and 4
+   (tex26, 102 triangles) at radial-outward 0/120 and
+   0/102 (0 %) — completely inward shells — while subsets
+   12 / 14 are 2-triangle pieces each. This function
+   therefore applies the generic inward lining-shell rule
+   instead (inwardShellSubsetsForMesh — the rule added for
+   ein00 in v64: a subset measured at 15 % radial-outward
+   or less over at least 20 triangles is an inward lining
+   shell and is one-sided, that subset only), computed
+   from obj 33's census tallies exactly as the unlisted
+   stems compute it, and returns a spec carrying ONLY
+   inwardShellSubsets: no pairs, no pair flips, and the
+   census's normal / region fixes for obj 33 are
+   discarded. On the measured data subsets 3 and 4
+   qualify; subsets 12 / 14 fall under the 20-triangle
+   floor and stay double-sided, as the rule dictates.
+   cullSkirtBackfaces' inward-shell path then one-sides
+   exactly the marked subsets' primitives through
+   one-sided clones of their own materials. A plain extra
+   table entry for obj 33 is still NOT used: table specs
+   one-side texture-wide within their object, which would
+   one-side all four tex26 subsets unconditionally. Obj
+   4's table entry and its result are untouched, and no
+   other stem takes this path. The obj-33 census block and
+   the rule's per-subset record (formatEin06Obj33ShellSection)
+   are appended to the report detectEin06Obj4RegionSpecs
+   left in detectLinedSkirtSpecs.lastReport (this function
+   is called after it in bakeFrame), so what was measured
+   and marked on the device's ISO can be read back through
+   listMeshDiagnostics like the obj-4 sections. */
+function detectEin06Obj33ShellSpecs(model) {
+  var specs = [];
+  var mesh;
+  try { mesh = readMesh(model, 33, true); }
+  catch (e) {
+    if (detectLinedSkirtSpecs.lastReport) {
+      detectLinedSkirtSpecs.lastReport += "\n\n=== ein06 obj 33: 内向き裏地シェル規則 ===\n読み取り失敗: "
+        + (e && e.message ? e.message : String(e));
+    }
+    return specs;
+  }
+  var found = linedPairSpecsForMesh(mesh);
+  var shells = inwardShellSubsetsForMesh(found);
+  var spec = null;
+  if (shells.length) {
+    spec = { obj: 33,
+      pairs: [],
+      pairSubsets: [],
+      pairFlips: [],
+      normalFixSubsets: [],
+      regionFixes: [],
+      inwardShellSubsets: shells };
+    specs.push(spec);
+  }
+  if (detectLinedSkirtSpecs.lastReport) {
+    try {
+      detectLinedSkirtSpecs.lastReport += "\n\n" + formatLinedCensusReport([{ obj: 33, diag: found.diag, spec: spec }]);
+    } catch (ignore) { /* the obj-4 report still stands */ }
+    /* Per-subset record of the rule's judgements (see
+       formatEin06Obj33ShellSection above): the census
+       block alone does not say, for each subset, which
+       guard of the rule kept it out, so the judgement
+       itself — radial-outward rate, triangle count,
+       verdict — is recorded here too. Formatting only;
+       the spec computed above is unchanged. */
+    try {
+      detectLinedSkirtSpecs.lastReport += "\n\n" + formatEin06Obj33ShellSection(found, shells);
+    } catch (ignore) { /* the census block above still stands */ }
+  }
   return specs;
 }
 /* extractEin06Obj4Textures: ein06 ONLY (DOA2U アイン衣装06),
@@ -9536,20 +9810,27 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
     if (self._linedAuto === undefined) {
       if (linedSpecs(ULTIMATE_LINED_SKIRTS, (self.stem || "").toLowerCase()).length) {
         /* Table-listed stems keep the table exactly and take
-           no census — with ONE exception: ein06, obj 4 only,
-           additionally takes the region audit (see
-           detectEin06Obj4RegionSpecs above). Its returned
-           spec carries no pairs, no pair flips and no
-           whole-subset normal fixes, so linedExtra adds
-           nothing to cullSkirtBackfaces for it (the table
-           spec one-sides obj 4 as before); only its
-           regionFixes reach regionFixByObj below. Every
-           other table stem (ein01 / ein04 / ein05 included)
-           keeps _linedAuto = [] exactly as before, and
-           bas05, which has no table entry, keeps the full
-           census in the else branch, unchanged. */
+           no census — with ONE exception: ein06 additionally
+           takes the obj-4 region audit (see
+           detectEin06Obj4RegionSpecs above) and the obj-33
+           inward-shell spec (see detectEin06Obj33ShellSpecs
+           above). The obj-4 spec carries no pairs, no pair
+           flips and no whole-subset normal fixes, so it adds
+           nothing to cullSkirtBackfaces (the table spec
+           one-sides obj 4 as before); only its regionFixes
+           reach regionFixByObj below. The obj-33 spec is the
+           one addition that reaches cullSkirtBackfaces: it
+           carries only inwardShellSubsets — the obj-33
+           subsets the generic inward lining-shell rule
+           marked on obj 33's census — and one-sides exactly
+           those subsets. Every other table stem
+           (ein01 / ein04 / ein05 included) keeps
+           _linedAuto = [] exactly as before, and bas05,
+           which has no table entry, keeps the full census
+           in the else branch, unchanged. */
         if ((self.stem || "").toLowerCase() === "ein06") {
-          self._linedAuto = detectEin06Obj4RegionSpecs(self.model);
+          self._linedAuto = detectEin06Obj4RegionSpecs(self.model)
+            .concat(detectEin06Obj33ShellSpecs(self.model));
           censusRanNow = true;
         } else {
           self._linedAuto = [];
@@ -9700,6 +9981,41 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
                 ? " prims " + r.primsChanged + " 件を片面化" : " ノードなし（発火せず）");
             }).join(" / ")
           : "対象specなし");
+      }
+      /* ein06 obj 33 GLB-side firing record (2026-12-26, see
+         formatEin06Obj33GlbSection above): ONLY when the
+         obj-33 inward-shell spec was returned for this
+         session (it is the one obj-33 entry linedExtra can
+         carry) — per primitive of the GLB this bake just
+         packed, whether cullSkirtBackfaces' one-siding
+         actually landed on it. The target subsets are the
+         spec's inwardShellSubsets (the pair-detection spec
+         this replaced carried pairSubsets instead; the
+         union of both fields is taken so the record follows
+         whichever spec form obj 33 carries). Appended to
+         `report` here, before the ein06 async chain below
+         splits off baseReport, so the section rides every
+         send path. ein06 only, measurement only: the GLB
+         bytes and every rendering decision are exactly as
+         before, and a formatting failure keeps the report
+         accumulated so far rather than breaking the bake. */
+      if ((self.stem || "").toLowerCase() === "ein06") {
+        var obj33Spec = null;
+        (linedExtra || []).forEach(function (s) { if (s && s.obj === 33) obj33Spec = s; });
+        if (obj33Spec) {
+          var obj33Targets = [];
+          (obj33Spec.pairSubsets || []).forEach(function (subs) {
+            if (subs) subs.forEach(function (si) {
+              if (obj33Targets.indexOf(si) < 0) obj33Targets.push(si);
+            });
+          });
+          (obj33Spec.inwardShellSubsets || []).forEach(function (sh) {
+            if (obj33Targets.indexOf(sh.si) < 0) obj33Targets.push(sh.si);
+          });
+          try {
+            report += "\n\n" + formatEin06Obj33GlbSection(glbBytes, self.model, obj33Targets);
+          } catch (ignore) { /* the report so far still stands */ }
+        }
       }
       var sendDiagReport = function (text) {
         try {
