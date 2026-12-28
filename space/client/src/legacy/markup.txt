@@ -170,6 +170,9 @@
 
         <div class="closet" id="closet" hidden>
           <button type="button" class="closet-close" id="closetClose" aria-label="クローゼットを閉じる">×</button>
+          <button type="button" class="closet-bodyonly" id="closetBodyOnly" aria-label="素体だけ" aria-pressed="false" hidden>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c1.2-3.4 3.8-5 7-5s5.8 1.6 7 5"/></svg>
+          </button>
           <div class="closet-stage" id="closetStage" aria-label="試着キャラクター">
             <div class="closet-curtain" id="closetCurtain" aria-hidden="true">
               <div class="closet-curtain-panel closet-curtain-l"></div>
@@ -202,7 +205,7 @@
         </div>
         <div class="tabs" id="dlgTabs" hidden></div>
         <div class="dialog-tools" id="dlgTools" hidden>
-          <input type="search" id="dlgSearch" placeholder="検索" aria-label="検索" />
+          <input type="search" id="dlgSearch" placeholder="検索" aria-label="検索" readonly />
           <div class="chip-row" id="dlgChips"></div>
         </div>
         <div class="dialog-body" id="dlgBody"></div>

@@ -405,6 +405,20 @@
       if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
       return new THREE.Vector3(x, y, z);
     }
+    /* The stage size a framing solve should use. While a
+       keyboard hold is active (see the resize handler in
+       initViewer) the stage reports the keyboard-shrunken
+       height; substitute the held size, which is the size the
+       model is actually displayed at once the keyboard closes,
+       so a solve that runs mid-search still frames for the
+       full stage. */
+    function framingStageSize() {
+      var stageEl = $("stage");
+      var w = stageEl ? stageEl.clientWidth : 0;
+      var h = stageEl ? stageEl.clientHeight : 0;
+      if (viewerHeldH && w === viewerHeldW && h < viewerHeldH) h = viewerHeldH;
+      return { w: w, h: h };
+    }
     /* The framing centre of the model currently on the main
        stage, in its current pose — the same solve frameCamera
        runs (same direction, same margin, same stage size), so
@@ -412,9 +426,9 @@
        the initial display would have used for that pose. */
     function currentFramingCenter() {
       if (!S.group || !camera) return null;
-      var stageEl = $("stage");
+      var fs = framingStageSize();
       var dir = new THREE.Vector3(-1, 0.08, -0.55).normalize();
-      var fit = fitBoxDistance(camera, S.group, modelBox(S.group), dir, 20, stageEl ? stageEl.clientWidth : 0, stageEl ? stageEl.clientHeight : 0);
+      var fit = fitBoxDistance(camera, S.group, modelBox(S.group), dir, 20, fs.w, fs.h);
       if (!fit || !isFinite(fit.center.x) || !isFinite(fit.center.y) || !isFinite(fit.center.z)) return null;
       return fit.center;
     }
@@ -2013,8 +2027,129 @@
        with the fix — the front and back plates gone and
        nothing else changed — awaits the user's next load
        on device. */
+    /* v77: tin09 (DOA2U ティナ衣装09) — the v76 cape-frame
+       exclusion (obj 2 subset 6, tex38, display-side) did
+       NOT clear the frame on device: the user's screenshot
+       (2026-12-28) still shows the white frame band running
+       down BOTH sides of the cape to the floor (the first
+       report showed the right side; the user confirms the
+       left side has it too). The bind-pose census cannot
+       separate the remaining candidates — the long tex11
+       sheet exists in two drawn objects, obj 2 subsets 7/8
+       and obj 16 subsets 0/1, with identical aggregate
+       stats but different position sets — and whether the
+       v76 exclusion even fired is recorded nowhere (the
+       census measures pre-emit). FIX (pipeline.js,
+       measurement only): tin09's bake report gains two
+       sections — the POSED centroid / ranges of objs 2 /
+       16 / 31's tex11 / 37 / 38 subsets at the sending
+       frame, and a GLB-side primitive inventory for the
+       same objects read back from the packed bytes — so
+       the band's subset is re-identified from the real
+       data before any further exclusion is chosen. No
+       rendering decision changes: the GLB bytes a v77
+       bake writes are the v76 bytes. The bump exists
+       because a device holding a v76 GLB serves it from
+       cache without baking, and the new report is only
+       sent by a fresh bake. */
+    /* v78: tin09 (DOA2U ティナ衣装09) — the v77 report
+       (mesh diagnostic id 220, 2026-12-28) settled both
+       questions. GLB-side inventory: obj 2's GLB mesh has
+       16 primitives and no tex38, so the v76 exclusion
+       fired and the visible frame is NOT tex38. Posed
+       section (slot 602 / tick 0), against the cape body
+       (obj 2 subsets 5 / 10, tex37, Y [0.283, 1.425]):
+       obj 2's own tex11 sheet (subset 7, Y [0.239, 1.456])
+       and bottom band (subset 8, Y [0.218, 0.313]) sit at
+       the cape's hem and stay; obj 16's duplicate tex11
+       sheet (subset 0, 442 triangles) hangs off the cape
+       down to Y 0.033 with X out to -0.415, and its bottom
+       band (subset 1, 84 triangles) lies at floor level
+       (Y [0.004, 0.110]) — the frame on both sides of the
+       cape, the band reaching the floor, that the user
+       reported. FIX (pipeline.js): obj 16 subsets 0 / 1
+       are now hidden for tin09 by the same display-side
+       hideSubsets mechanism as obj 2 subset 6 (which stays
+       hidden); obj 16's tex12 subsets (2–7) were not in
+       the posed measurement and are NOT excluded on a
+       guess, and obj 31 is not drawn. The bump exists
+       because a device holding a v77 GLB serves it from
+       cache without baking, and only a fresh bake applies
+       the new exclusion (and re-sends the report, whose
+       GLB inventory will then show obj 16 with 6
+       primitives and no tex11). */
+    /* v80: tin09 (DOA2U ティナ衣装09) — the v79
+       posed-distance triangle split only added material:
+       the user reported spike-like protrusions at the hem
+       where the distance cut tore the tex11 sheet
+       (「余計なものが増えただけだね」), and identified what
+       is actually missing: the BLACK part between the
+       white frame and the flag cloth
+       (「白い枠と星条旗の布の間の黒い部分だよ、抜けてるのは」).
+       FIX (pipeline.js): the distance split is removed;
+       tin09Obj16TexSplit now separates obj 16's tex11
+       sheet by tex11's own colour, decoded from the
+       bake's model through texturePayloads + texDecode
+       and sampled at each triangle's UV barycentre —
+       triangles sampling dark (luminance <= 85) are the
+       black part and stay, brighter triangles are the
+       white frame and are dropped. Obj 16 subset 1,
+       whose bind-pose position set the split verifies
+       identical to obj 2 subset 8's (the offline scan's
+       shared hash 159cb1479e3e), stays hidden whole as a
+       pure duplicate. The split, its measured luminance
+       groups and the position-identity verdict are
+       recorded per bake in the diagnostic report's new
+       colour-split section, with the v78 subset-level
+       hide kept as the fallback when the split cannot be
+       computed. Obj 2 subset 6 (tex38) stays hidden;
+       obj 16's tex12 subsets (2–7) and obj 31 are
+       untouched. The bump exists because a device holding
+       a v79 GLB serves it from cache without baking, and
+       only a fresh bake applies the split (and re-sends
+       the report, whose GLB inventory will then show
+       obj 16's tex11 primitive back with its kept —
+       black-part — triangle count). */
+    /* v81: tin09 (DOA2U ティナ衣装09) — v80 changed
+       nothing on screen (「変わらないね」), and its own
+       bake report (mesh diagnostic ids 224 / 226) shows
+       why: the colour split fired, but tex11 contains
+       no black at all. Obj 16 subset 0's 442 sampled
+       triangles span luminance 156.3–221.7 with zero
+       kept as black, and the controls (obj 2 subsets
+       7 / 8, the cape's own tex11) show the identical
+       distribution — tex11 is an all-white fur texture,
+       so v80 dropped every obj 16 tex11 triangle and
+       reproduced the v78 result exactly. The black
+       part between the white frame and the flag cloth
+       is therefore not in tex11. Of the parts ever
+       excluded only two sets exist — obj 2 subset 6
+       (tex38, v76) and obj 16 subsets 0 / 1 (tex11,
+       v78); the tex12 subsets still draw — so the
+       remaining candidate is tex38. It was excluded in
+       v76 from census statistics alone (630 triangles
+       over exactly 315 unique positions) with its
+       colour never measured, and its posed extent is
+       a shell one step larger than the flag cloth
+       (obj 2 subsets 5 / 10) in every direction — the
+       lining shell between the cloth and the frame.
+       FIX (pipeline.js): obj 2 subset 6 is no longer
+       hidden and renders again exactly as authored;
+       the obj 16 subsets 0 / 1 exclusion is unchanged.
+       The same bake now also measures tex38 itself:
+       tin09Tex38Colour samples subset 6's triangles
+       against the decoded tex38, and the report's new
+       tex38 section records the sampled colour /
+       luminance distribution, so whether tex38 is
+       actually dark stands as a measurement, not an
+       inference. The bump exists because a device
+       holding a v80 GLB serves it from cache without
+       baking, and only a fresh bake restores subset 6
+       (and re-sends the report, whose GLB inventory
+       will then show obj 2 with 17 primitives including
+       tex38's 630 triangles). */
     function fightCacheKey(isoKey, titleId, fighter, outfitId) {
-      return "v75|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
+      return "v81|" + titleId + "|" + isoKey + "|" + fighter + "|" + outfitId;
     }
     /* DOAX: readCharacter result, from cache when possible. Resolves
        {res, fromCache} on a miss and {cached, fromCache:true} on a hit:
@@ -2367,6 +2502,20 @@
       var didInitialScroll = false;
       tools.hidden = false;
       search.hidden = false;
+      /* The search field starts read-only on every picker open and
+         becomes editable only when the user actually taps it (the
+         onpointerdown hook near the end of this function clears
+         readOnly before that tap's own focus lands). The 2026-12-24
+         fix for "the keyboard pops up every time a picker opens"
+         only moved focus to a list row after render (kept — see the
+         end of this function), but on the user's device the cursor
+         still ended up in the search field on open (reported again
+         2026-12-27), so focus movement alone does not hold there.
+         A read-only input cannot take the cursor or raise the
+         on-screen keyboard no matter which focus path the browser
+         takes, so the closed state now holds by construction;
+         tapping the field still searches exactly as before. */
+      search.readOnly = true;
       search.value = "";
       search.placeholder = opts.searchHint || "検索";
       chips.innerHTML = "";
@@ -2522,6 +2671,13 @@
           }
         }
       }
+      /* A tap on the search field is the deliberate search act:
+         clear the read-only guard in pointerdown, which fires
+         before the tap's focus, so the field turns editable and
+         the keyboard rises for that tap only. A property handler,
+         like oninput below, so reopening pickers never stacks
+         duplicate listeners. */
+      search.onpointerdown = function () { search.readOnly = false; };
       search.oninput = function () { state.query = search.value.trim(); render(); };
       render();
       /* Open with the cursor on the list, not in the search box:
@@ -3540,6 +3696,12 @@
     var renderer, scene, camera, controls, loader, keyLight, ground, grid;
     var fillLight = null, rimLight = null, ambientLight = null;
     var viewerResize = null;
+    /* Size the main viewer's framing is currently held at while
+       the on-screen keyboard is up (see the resize handler in
+       initViewer): 0/0 while no hold is active. frameCamera and
+       currentFramingCenter solve against this size instead of
+       the keyboard-shrunken stage size while a hold is active. */
+    var viewerHeldW = 0, viewerHeldH = 0;
     var clayMat = null, wireMat = null, hideMat = null;
     var CLOTH_OUTFITS = { 63: 1, 65: 1, 67: 1, 72: 1, 73: 1, 74: 1, 144: 1, 146: 1, 148: 1, 150: 1, 219: 1, 220: 1, 221: 1, 222: 1 };
 
@@ -3726,12 +3888,56 @@
       wireMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 });
       hideMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
+      /* Keyboard shrink hold (option 2, chosen by the user on
+         2026-12-27): when the on-screen keyboard opens, Android
+         shrinks the layout viewport and the stage with it, and
+         applying that smaller height here re-solves the camera
+         against the shrunken stage, so the model visibly shrinks
+         to fit. Instead, a height-only shrink that arrives while
+         an editable text field is focused — in this app the
+         keyboard is raised only from the picker search field,
+         which starts read-only and turns editable on tap — is
+         treated as keyboard-caused: the renderer size and the
+         camera aspect stay at the pre-keyboard size, and the
+         canvas CSS box is pinned to the held height so the
+         compositor does not squash the unchanged drawing buffer
+         into the shrunken stage. The model keeps its original
+         size, anchored to the top of the screen; its lower part
+         is simply covered by the keyboard. The hold releases
+         when the height grows back to the held height (keyboard
+         closed) or the width changes (rotation / a real window
+         resize), and the real size is applied then. Once a hold
+         is entered it persists on height alone, so the keyboard
+         changing height mid-session (suggestion bar, emoji
+         panel) never re-frames either. */
+      var appliedW = 0, appliedH = 0;
+      function keyboardFocused() {
+        var ae = document.activeElement;
+        if (!ae || ae.readOnly || ae.disabled) return false;
+        if (ae.tagName === "TEXTAREA") return true;
+        if (ae.tagName !== "INPUT") return false;
+        var t = (ae.type || "text").toLowerCase();
+        return t === "text" || t === "search" || t === "email" ||
+          t === "url" || t === "tel" || t === "number" || t === "password";
+      }
       var resize = function () {
         var w = $("stage").clientWidth, h = $("stage").clientHeight;
         if (!w || !h) return;
+        if (appliedW && w === appliedW && h < appliedH &&
+            (viewerHeldH || keyboardFocused())) {
+          viewerHeldW = appliedW;
+          viewerHeldH = appliedH;
+          renderer.domElement.style.height = appliedH + "px";
+          return;
+        }
+        viewerHeldW = 0;
+        viewerHeldH = 0;
+        renderer.domElement.style.height = "100%";
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
+        appliedW = w;
+        appliedH = h;
       };
       if (window.ResizeObserver) new ResizeObserver(resize).observe($("stage"));
       window.addEventListener("resize", resize);
@@ -4296,8 +4502,8 @@
          1.8x zoom past full frame. frameCamera is the single
          framing path — initial display and the viewpoint reset
          button both come through here. */
-      var stageEl = $("stage");
-      var fit = fitBoxDistance(camera, object || null, box, dir, 20, stageEl ? stageEl.clientWidth : 0, stageEl ? stageEl.clientHeight : 0);
+      var fs = framingStageSize();
+      var fit = fitBoxDistance(camera, object || null, box, dir, 20, fs.w, fs.h);
       var dist = fit.dist;
       if (!isFinite(dist) || dist <= 0) dist = radius * 2;
       var center = fit.center;
@@ -5683,10 +5889,18 @@
                           model — it only switches (see the stage
                           swipe listeners in closetInitRenderer) */
       thumbs: {}, urlCache: {}, forKey: null,
-      charKey: null   /* the character on the closet stage; starts as
+      charKey: null,   /* the character on the closet stage; starts as
                          the main viewer's, flicks can move it — the
                          main viewer follows only when the closet
                          closes (see closeCloset) */
+      bodyOnly: false, /* 素体だけ toggle state (see the body-only
+                         block below closetResize): while on, the
+                         stage hides every costume-origin mesh and
+                         shows the body alone. Reset on close. */
+      bodyOnlyStats: null  /* the last classification tally
+                         closetApplyBodyOnly measured on the stage
+                         group ({meshes, body, costume, unknown,
+                         hidden}), kept for diagnosis */
     };
     function closetAllItems() {
       var rec = closet.charRecord || S.sessionChar;
@@ -6434,6 +6648,136 @@
       }
       closetLayoutStrip();
     }
+    /* ================= 素体だけ (body-only) toggle =================
+       A stage-only display toggle (user's decision, 2026-12-28):
+       while on, the closet stage hides the costume and shows the
+       body alone — head, hair, skin, hands and feet. The rack
+       images are pre-rendered stills and are not touched, and
+       neither is the main viewer.
+       Scope (user's decision, 2026-12-28, superseding the
+       earlier six-character limitation): the toggle applies to
+       all eight DOAX characters, Kasumi and Ayane included,
+       with no per-character gating. The basis, verified on the
+       real textures beforehand: every character's front torso
+       body texture carries cover marks baked into the source
+       data itself — a star over each nipple position and a
+       heart at the lower abdomen (Kasumi's vks00_9: two pink
+       stars + heart; Ayane's vay00_10: two dark-navy stars +
+       heart; Hitomi's vht00_7 / vht00_8: blue star / heart) —
+       and no sexual parts are drawn, so the body-only view
+       shows the source data as-is, covers included.
+       Classification is by origin, generalised from the bake's
+       own structure — never by a fixed costume or body name.
+       convertGlb / bakeCollect (pipeline.js) emit the body
+       through addPart under the body's own stem label (the
+       character record's stem: "v" + character code + "00", e.g.
+       vht00) and the costume through addPart under the outfit's
+       title label (e.g. Sirius), and emitMesh names every node
+       "<label>_obj_<oid>" and every textured material
+       "<label>_<texture...>", so each mesh still carries the
+       stem / title it came from. A mesh whose origin label is
+       the current character's body stem is body; any other
+       labelled origin is costume; a mesh with no readable label
+       is unknown and is NEVER hidden (a classification miss must
+       leave the model whole, not eat part of the body). The
+       rack renderer already relies on the same node naming in
+       the opposite direction (see closetRenderThumb, which
+       hides the "<stem>_obj_" body to render costume-only
+       images). Body textures that carry marks baked into the
+       source data itself (e.g. the blue star / heart on
+       vht00_7 / vht00_8) are body, not costume, and stay.
+       The pure classifier block between the BEGIN / END markers
+       is deliberately free of DOM and closet state so a harness
+       can extract it verbatim and drive it against a real GLB
+       parse (see DATA-PLAN.md). */
+    /* BODYONLY-CLASSIFIER-BEGIN */
+    /* Origin label of a glTF node name "<label>_obj_<oid>". */
+    function closetLabelFromNodeName(name) {
+      var m = /^(.+)_obj_\d+$/.exec(name || "");
+      return m ? m[1] : null;
+    }
+    /* Origin label of a material name "<label>_<tex>" (with the
+       bake's optional "_env<n>" / "_uv<n>" / "_reflection"
+       suffixes). Only a fallback: node names are authoritative. */
+    function closetLabelFromMaterialName(name) {
+      var m = /^(.+)_(\d+)(?:_.*)?$/.exec(name || "");
+      return m ? m[1] : null;
+    }
+    /* A mesh's origin label: GLTFLoader puts the node name on
+       the mesh itself for a single-primitive mesh and on its
+       parent group for a multi-primitive one, so walk up the
+       ancestors exactly as the frame-patching target collection
+       does for the object id; fall back to the material name. */
+    function closetMeshLabel(mesh) {
+      var holder = mesh;
+      while (holder) {
+        var label = closetLabelFromNodeName(holder.name);
+        if (label) return label;
+        holder = holder.parent;
+      }
+      var mats = mesh && mesh.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
+      for (var i = 0; i < mats.length; i++) {
+        var ml = mats[i] ? closetLabelFromMaterialName(mats[i].name) : null;
+        if (ml) return ml;
+      }
+      return null;
+    }
+    function closetClassifyLabel(label, bodyStem) {
+      if (!label || !bodyStem) return "unknown";
+      return label === bodyStem ? "body" : "costume";
+    }
+    /* Show / hide one parsed group: with `on`, costume-origin
+       meshes hide and body + unknown meshes show; with `on`
+       false every mesh shows. Returns the classification tally. */
+    function closetApplyBodyOnlyToGroup(group, bodyStem, on) {
+      var stats = { meshes: 0, body: 0, costume: 0, unknown: 0, hidden: 0 };
+      if (!group || typeof group.traverse !== "function") return stats;
+      group.traverse(function (o) {
+        if (!o.isMesh) return;
+        stats.meshes++;
+        var kind = closetClassifyLabel(closetMeshLabel(o), bodyStem);
+        if (kind === "body") stats.body++;
+        else if (kind === "costume") stats.costume++;
+        else stats.unknown++;
+        var hide = !!on && kind === "costume";
+        o.visible = !hide;
+        if (hide) stats.hidden++;
+      });
+      return stats;
+    }
+    /* BODYONLY-CLASSIFIER-END */
+    /* The body stem of the character on the closet stage: her
+       character record's stem when a record is at hand (the
+       stage record after a load, else the main viewer's), else
+       the roster's stem for her key. */
+    function closetBodyStem() {
+      var rec = closet.charRecord || S.sessionChar;
+      if (rec && rec.stem) return rec.stem;
+      var rc = window.DOAX_ROSTER[closet.charKey || S.charKey];
+      return rc ? rc.stem : null;
+    }
+    function closetBodyOnlyActive() {
+      return !!closet.bodyOnly && S.title === "doax";
+    }
+    function closetApplyBodyOnly() {
+      if (!closet.group) { closet.bodyOnlyStats = null; return; }
+      closet.bodyOnlyStats = closetApplyBodyOnlyToGroup(closet.group, closetBodyStem(), closetBodyOnlyActive());
+    }
+    /* Sync the toggle button with the stage: the closet is
+       DOAX-only and the toggle covers every DOAX character, so
+       the button is shown whenever the closet is; the title
+       check is the same DOAX guard the closet itself carries.
+       Applies the state to the stage group as well, so every
+       caller — open, character switch, close, the button
+       itself — leaves button, state and model in agreement. */
+    function closetSyncBodyOnly() {
+      var btn = $("closetBodyOnly");
+      if (btn) {
+        btn.hidden = S.title !== "doax";
+        btn.setAttribute("aria-pressed", closetBodyOnlyActive() ? "true" : "false");
+      }
+      closetApplyBodyOnly();
+    }
     function closetShowModel(glbBytes) {
       /* The shared front correction (closetFrontYaw: Hitomi's
          207 is the reference) is applied to the model group —
@@ -6517,6 +6861,13 @@
              new model's centre (the same body in the same pose,
              so the centre is the same point in practice). */
           closetAimLights(closet.keyLight, closet.fillLight, closet.rimLight, f.center, f.radius);
+          /* 素体だけ: applied last, after framing and lighting
+             have seen the whole model exactly as a normal load
+             shows it, so the toggle never changes the framing —
+             it only hides the costume-origin meshes of the
+             group just placed (and is a no-op restore while the
+             toggle is off). */
+          closetApplyBodyOnly();
           resolve();
         }, reject);
       });
@@ -6628,6 +6979,11 @@
       closet.charRecord = null;
       closet.session = null;
       closet.blink = null;
+      /* The 素体だけ toggle covers every character, so a switch
+         simply carries the state onto the new character's model
+         (closetSyncBodyOnly re-applies it; the load that follows
+         applies it to the new group as well). */
+      closetSyncBodyOnly();
       var seq = ++closet.seq;
       closet.loadBusy = true;
       var curtain = closetCurtainClose();
@@ -6955,6 +7311,7 @@
       S.closetOpen = true;
       $("closet").hidden = false;
       closetSyncFavOnly();
+      closetSyncBodyOnly();
       closetApplyLighting();
       closetResize();
       closetRebuildList(S.sessionChar.outfit_id);
@@ -6963,6 +7320,11 @@
     }
     function closeCloset(suppressApply) {
       if (!closet.open) return;
+      /* 素体だけ never outlives the closet: reset it while the
+         group is still at hand, so the stage group is left whole
+         and the next open starts from the full costume view. */
+      closet.bodyOnly = false;
+      closetSyncBodyOnly();
       closet.open = false;
       S.closetOpen = false;
       cancelAnimationFrame(closet.raf);
@@ -7044,6 +7406,14 @@
       updateControlStates();
       var recF = closet.charRecord || S.sessionChar;
       closetRebuildList(recF ? recF.outfit_id : null);
+    });
+    $("closetBodyOnly").addEventListener("click", function () {
+      /* The closet is DOAX-only; keep the same title guard here
+         so no other path can toggle the state for another
+         title. Every DOAX character is in scope. */
+      if (S.title !== "doax") return;
+      closet.bodyOnly = !closet.bodyOnly;
+      closetSyncBodyOnly();
     });
     (function closetStripBind() {
       var strip = $("closetStrip");

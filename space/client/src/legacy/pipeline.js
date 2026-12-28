@@ -2155,11 +2155,20 @@ function drawPalette(rig, model, draw, mesh) {
   }
   return [ops, weights];
 }
-function emitMesh(doc, label, oid, mesh, attrs, mats, skin, flipSubsets) {
+function emitMesh(doc, label, oid, mesh, attrs, mats, skin, flipSubsets, hideSubsets, dropTriangles) {
   var j = doc.json, primitives = [];
   mesh.subsets.forEach(function (sub, subsetIndex) {
     var texture = sub[0], faces = sub[1];
     if (!mats.has(texture)) { mats.set(texture, j.materials.length); j.materials.push(null); }
+    /* hideSubsets (fighting bakes only, exact stem + object gate —
+       tin09 obj 16 subsets 0 / 1): the subset
+       emits no primitive and no
+       index accessor, so the part is absent from the GLB, while its
+       material is still registered above, exactly like every other
+       subset's, so every surviving primitive's material index and
+       the shared attribute accessors stay identical. Display-side
+       exclusion only: the model data is untouched. */
+    if (hideSubsets && hideSubsets[subsetIndex]) return;
     var triangles = [];
     /* flipSubsets (a census orientation audit result, fighting
        bakes only): subsets whose retail winding runs against
@@ -2167,10 +2176,22 @@ function emitMesh(doc, label, oid, mesh, attrs, mats, skin, flipSubsets) {
        front faces follow the authored normals like every other
        subset's reversed write does. Index order only. */
     var flip = !!(flipSubsets && flipSubsets[subsetIndex]);
-    for (var k = 0; k < faces.length; k += 3) {
+    /* dropTriangles (fighting bakes only, tin09 obj 16 tex11
+       subsets): per-subset triangle ordinals to skip, computed
+       by tin09Obj16TexSplit from the bake's real tex11 data —
+       only the triangles sampling as the white frame are
+       skipped, the subset's remaining (black-part) triangles
+       still emit as one primitive with the same material and
+       shared attribute accessors. A subset whose triangles are
+       all dropped emits no primitive, exactly like a hidden
+       subset. */
+    var drop = dropTriangles ? dropTriangles[subsetIndex] : null;
+    for (var k = 0, ord = 0; k < faces.length; k += 3, ord++) {
+      if (drop && drop[ord]) continue;
       if (flip) { triangles.push([faces[k]]); triangles.push([faces[k + 1]]); triangles.push([faces[k + 2]]); }
       else { triangles.push([faces[k]]); triangles.push([faces[k + 2]]); triangles.push([faces[k + 1]]); }
     }
+    if (drop && !triangles.length) return;
     primitives.push({ attributes: Object.assign({}, attrs), material: mats.get(texture),
       indices: doc.accessor(triangles, "SCALAR", 5123, 34963) });
   });
@@ -6667,6 +6688,544 @@ function formatEin06CrossObjectRaySection(model, parts, slot, tick) {
     + (noNormalPosed ? " / ポーズ後の法線なし（計測不能）=" + noNormalPosed + "件" : ""));
   return lines.join("\n");
 }
+/* formatTin09PosedSection / formatTin09GlbSection: tin09
+   ONLY (DOA2U Tina costume 09) — the re-identification
+   measurement for the duplicated cape frame, added
+   2026-12-28 after the user reported the frame still
+   visible on BOTH sides of the cape (「枠消えてないよ」)
+   under the v76 build, which already excludes obj 2
+   subset 6 (tex38) at emit. The bind-pose census cannot
+   separate the remaining candidates: the long tex11
+   sheet exists in TWO drawn objects — obj 2 subsets 7/8
+   and obj 16 subsets 0/1 — with identical aggregate stats
+   (442 triangles over 272 unique positions, Y
+   [-1.115, 0.312], centre (0, -0.019, +0.057),
+   radial-outward 392/442 in both) but different position
+   sets (offline scan position-set hashes 7d77aec92988
+   for obj 2 subset 7 vs 9e9ca0c5545c for obj 16
+   subset 0; every other obj 16 subset's position set is
+   byte-identical to its obj 2 counterpart), and whether
+   the v76 exclusion actually fired is recorded nowhere —
+   the census measures the model before emit, and the
+   bake's firing line covers the one-siding only. These
+   two sections close both gaps on the bake that sends
+   this session's report:
+   - formatTin09PosedSection runs where ein06's
+     cross-object section runs (after the census /
+     normal / region repairs, before the emit) and
+     reports, for every subset of objs 2 / 16 / 31 whose
+     base texture is 11, 37 or 38, the POSED centroid and
+     per-axis ranges computed from this bake's parts —
+     the positions emitMesh is about to write, at the
+     sending frame (slot / tick named in the section) —
+     so each sheet's posed placement is read against the
+     cape's own (tex37, obj 2 subsets 5 / 10): a sheet
+     that hangs outside the cape's posed bounds, on
+     either side or below its hem, names itself;
+   - formatTin09GlbSection runs after packGlb, beside
+     ein06's obj-33 GLB section, and inventories the
+     primitives the packed GLB actually carries for
+     objs 2 / 16 / 31: per primitive, the texture parsed
+     from the material name addMaterials wrote and the
+     triangle count (index accessor count / 3), printed
+     next to readMesh's subset list for the same object.
+     emitMesh emits one primitive per subset in subset
+     order, skipping hidden subsets, so the two lists
+     align by their (texture, triangle count) sequence:
+     whether obj 2's tex38 primitive (subset 6, 630
+     triangles) is present again — the v81 restoration
+     firing (it was absent under v76–v80) — and exactly
+     which tex11 primitives each object carries are
+     read off directly.
+   Pure measurement both: no spec, repair, material,
+   emit or rendering decision is touched; the text is
+   appended to the report bakeFrame sends through
+   reportMeshDiagnostic, read back through
+   listMeshDiagnostics (stem tin09). The fight cache key
+   bump to v77 exists so a device holding a v76 GLB
+   rebakes and sends this report. */
+function formatTin09PosedSection(parts, slot, tick) {
+  function f3(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(3); }
+  function v3(a) { return "(" + f3(a[0]) + ", " + f3(a[1]) + ", " + f3(a[2]) + ")"; }
+  var lines = [];
+  lines.push("=== tin09 マント周辺 subset のポーズ後実測（この bake の slot " + slot + " / tick " + tick + "） ===");
+  lines.push("（obj 2 / 16 / 31 のうち base テクスチャが 11 / 37 / 38 の subset について、この bake が emit するポーズ後頂点（parts の positions）から重心と軸別範囲を実測したもの。マント本体は obj 2 subset 5 / 10（tex37）。バインドポーズの census では obj 2 subset 7 と obj 16 subset 0（どちらも tex11）が集計値まで一致して切り分けられないため、ポーズ後の配置で切り分ける）");
+  var targetObjs = { 2: true, 16: true, 31: true };
+  var targetTex = { 11: true, 37: true, 38: true };
+  var found = {};
+  (parts || []).forEach(function (p) {
+    if (!targetObjs[p.obj] || !p.mesh || !p.mesh.subsets || !p.positions) return;
+    found[p.obj] = true;
+    p.mesh.subsets.forEach(function (sub, si) {
+      var tex = linedBaseTexture(sub[0]);
+      if (tex === null || tex === undefined || !targetTex[tex]) return;
+      var faces = sub[1] || [];
+      var seen = {}, n = 0;
+      var c = [0, 0, 0];
+      var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      for (var k = 0; k < faces.length; k++) {
+        var vi = faces[k];
+        if (seen[vi]) continue;
+        seen[vi] = true;
+        var v = p.positions[vi];
+        if (!v) continue;
+        n++;
+        for (var a = 0; a < 3; a++) {
+          c[a] += v[a];
+          if (v[a] < mn[a]) mn[a] = v[a];
+          if (v[a] > mx[a]) mx[a] = v[a];
+        }
+      }
+      if (!n) return;
+      lines.push("  obj " + p.obj + " subset " + si + " tex" + tex
+        + " 三角形" + (faces.length / 3)
+        + " ポーズ後重心=" + v3([c[0] / n, c[1] / n, c[2] / n])
+        + " X範囲=[" + f3(mn[0]) + ", " + f3(mx[0]) + "]"
+        + " Y範囲=[" + f3(mn[1]) + ", " + f3(mx[1]) + "]"
+        + " Z範囲=[" + f3(mn[2]) + ", " + f3(mx[2]) + "]");
+    });
+  });
+  [2, 16, 31].forEach(function (o) {
+    if (!found[o]) lines.push("  obj " + o + ": この bake の parts にない（描画されていない）");
+  });
+  return lines.join("\n");
+}
+/* tin09Obj16TexSplit / formatTin09TexSplitSection:
+   tin09 ONLY (DOA2U Tina costume 09) — the tex11
+   COLOUR-REGION split of obj 16's tex11 sheet, replacing
+   the v79 posed-distance split (2026-12-28). History:
+   v78 hid obj 16 subsets 0 / 1 whole; the user confirmed
+   the ground-reaching duplicated frame gone but reported
+   the region between the cape cloth and the frame hollow
+   (「残すべきマントの布と枠の間が抜けてる」). v79 split
+   the subsets per triangle by posed distance to the
+   staying cape (threshold 0.10); the user reported it
+   only added material — spike-like protrusions at the
+   hem where the distance cut tore the sheet
+   (「余計なものが増えただけだね」). The user then
+   identified exactly what is missing:
+   「白い枠と星条旗の布の間の黒い部分だよ、抜けてるのは」
+   — the BLACK part between the white frame (the fur
+   trim) and the flag cloth (the cape body, obj 2
+   subsets 5 / 10, tex37). The split is therefore no
+   longer made by position at all; the black part and
+   the white frame are separated by what tex11 actually
+   shows at each triangle, measured on the real data:
+   - tex11 is decoded through the same real-data path
+     the texture reports use (texturePayloads(model,
+     true) + texDecode — no PNG round-trip, no second
+     decoder), and every triangle of obj 16 subset 0 is
+     sampled at its UV barycentre (the mean of its three
+     vertices' authored UVs, nearest texel, REPEAT wrap
+     on both axes — the ein06 texture-sample precedent).
+     A triangle whose sampled luminance
+     (0.299R + 0.587G + 0.114B) is at most
+     TIN09_TEX11_DARK_LUM is the black part and STAYS;
+     a brighter triangle is the white frame and is
+     dropped at emit. The cut follows the texture's own
+     colour regions — and with them the sheet's authored
+     tessellation — not a spatial plane, so it cannot
+     tear the sheet into spikes the way the distance
+     cut did.
+   - obj 16 subset 1 is NOT colour-split when it is a
+     pure duplicate: its bind-pose position set is
+     compared against obj 2 subset 8's at bake time
+     (the same sets the offline scan hashed — both
+     159cb1479e3e, 59 unique positions). When the sets
+     are identical, subset 1 duplicates a part that
+     stays (obj 2 subset 8, at the cape's own posed
+     placement), and it remains hidden whole, exactly
+     as in v78. Only if the sets differ is subset 1
+     colour-split like subset 0. (Subset 0's position
+     set differs from obj 2 subset 7's — 9e9ca0c5545c
+     vs 7d77aec92988 at identical aggregates — which is
+     why subset 0 is the mixed sheet and subset 1 is
+     not treated as one.)
+   The threshold 85 is a fixed line between near-black
+   cloth and the fur's bright range; whether it actually
+   separates the two regions on this texture is not
+   assumed — formatTin09TexSplitSection records, per
+   subset, the kept / dropped counts with each group's
+   sampled-luminance range and mean, subset 0's overall
+   sampled-luminance quartiles, each group's UV and
+   posed-Y ranges, the subset 1 position-identity
+   verdict with both sets' unique-position counts, and
+   — as controls that are measured but NOT applied —
+   the same rule's tallies on obj 2 subsets 7 / 8 (the
+   cape's own tex11 sheet and band, which stay
+   untouched), so the split this bake made and the
+   colour structure it found can be read back through
+   listMeshDiagnostics. The expected layout is verified
+   by base texture before anything is computed (obj 2
+   subsets 5 / 10 = tex37, 7 / 8 = tex11; obj 16
+   subsets 0 / 1 = tex11); on any mismatch, a missing
+   part or UV set, a tex11 payload / decode failure, or
+   a subset with no samplable triangle, the function
+   returns null and bakeFrame falls back to the v78
+   subset-level hide, the last state the user confirmed
+   free of the frame. Display side only: emitMesh skips
+   the dropped triangles' indices and the hidden
+   subset's primitive; no vertex, material or model
+   data changes. */
+var TIN09_TEX11_DARK_LUM = 85;
+function tin09SampleTexAt(decoded, u, v) {
+  var tex = decoded[0], rgba = decoded[1];
+  var w = tex.width, h = tex.height;
+  if (!(w > 0) || !(h > 0) || !rgba || rgba.length < w * h * 4) return null;
+  var uu = u - Math.floor(u), vv = v - Math.floor(v);
+  var x = Math.floor(uu * w); if (x > w - 1) x = w - 1;
+  var y = Math.floor(vv * h); if (y > h - 1) y = h - 1;
+  var o = (y * w + x) * 4;
+  return [rgba[o], rgba[o + 1], rgba[o + 2]];
+}
+function tin09Obj16TexSplit(parts, model) {
+  var part2 = null, part16 = null;
+  (parts || []).forEach(function (p) {
+    if (p && p.obj === 2) part2 = p;
+    if (p && p.obj === 16) part16 = p;
+  });
+  if (!part2 || !part16 || !part2.mesh || !part16.mesh
+      || !part2.mesh.subsets || !part16.mesh.subsets
+      || !part2.mesh.positions || !part16.mesh.positions
+      || !part2.mesh.uvs || !part16.mesh.uvs || !model) return null;
+  function baseTex(part, si) {
+    var sub = part.mesh.subsets[si];
+    if (!sub) return null;
+    var tex = linedBaseTexture(sub[0]);
+    return (tex === null || tex === undefined) ? null : tex;
+  }
+  if (baseTex(part2, 5) !== 37 || baseTex(part2, 10) !== 37
+      || baseTex(part2, 7) !== 11 || baseTex(part2, 8) !== 11
+      || baseTex(part16, 0) !== 11 || baseTex(part16, 1) !== 11) return null;
+  var payloads;
+  try { payloads = texturePayloads(model, true); } catch (e) { return null; }
+  var entry = payloads ? payloads[11] : null;
+  if (!entry || entry[4]) return null;
+  var decoded = null;
+  try { decoded = texDecode(entry[1], entry[2], entry[3]); } catch (e) { return null; }
+  if (!decoded || !decoded[0] || !decoded[1]) return null;
+  function positionKeySet(part, si) {
+    var faces = part.mesh.subsets[si][1] || [];
+    var set = {}, n = 0;
+    for (var k = 0; k < faces.length; k++) {
+      var p = part.mesh.positions[faces[k]];
+      if (!p) return null;
+      var key = p[0] + "," + p[1] + "," + p[2];
+      if (!set[key]) { set[key] = true; n++; }
+    }
+    return { set: set, n: n };
+  }
+  var set8 = positionKeySet(part2, 8);
+  var set1 = positionKeySet(part16, 1);
+  var subset1Identical = false;
+  if (set8 && set1 && set8.n === set1.n && set8.n > 0) {
+    subset1Identical = true;
+    var keys8 = Object.keys(set8.set);
+    for (var ki = 0; ki < keys8.length; ki++) {
+      if (!set1.set[keys8[ki]]) { subset1Identical = false; break; }
+    }
+  }
+  function measure(part, si, apply) {
+    var faces = part.mesh.subsets[si][1] || [];
+    var uvs = part.mesh.uvs;
+    var posed = part.positions || part.mesh.positions;
+    var drop = {};
+    var kept = 0, dropped = 0, sampled = 0;
+    var lums = [], kLum = [], dLum = [];
+    var kU = [Infinity, -Infinity], kV = [Infinity, -Infinity], kY = [Infinity, -Infinity];
+    var dU = [Infinity, -Infinity], dV = [Infinity, -Infinity], dY = [Infinity, -Infinity];
+    function grow2(rng, a, b) { if (a < rng[0]) rng[0] = a; if (b > rng[1]) rng[1] = b; }
+    for (var k = 0, ord = 0; k + 2 < faces.length; k += 3, ord++) {
+      var us = 0, vs = 0, yMn = Infinity, yMx = -Infinity, ok = true;
+      for (var j = 0; j < 3; j++) {
+        var uv = uvs[faces[k + j]];
+        var pv = posed[faces[k + j]];
+        if (!uv || !pv) { ok = false; break; }
+        us += uv[0]; vs += uv[1];
+        if (pv[1] < yMn) yMn = pv[1];
+        if (pv[1] > yMx) yMx = pv[1];
+      }
+      if (!ok) continue;
+      var cu = us / 3, cv = vs / 3;
+      var rgb = tin09SampleTexAt(decoded, cu, cv);
+      if (!rgb) continue;
+      sampled++;
+      var lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+      lums.push(lum);
+      if (lum <= TIN09_TEX11_DARK_LUM) {
+        kept++;
+        kLum.push(lum);
+        grow2(kU, cu, cu); grow2(kV, cv, cv); grow2(kY, yMn, yMx);
+      } else {
+        dropped++;
+        dLum.push(lum);
+        if (apply) drop[ord] = true;
+        grow2(dU, cu, cu); grow2(dV, cv, cv); grow2(dY, yMn, yMx);
+      }
+    }
+    function agg(arr) {
+      if (!arr.length) return null;
+      var sum = 0, mn = Infinity, mx = -Infinity;
+      arr.forEach(function (x) { sum += x; if (x < mn) mn = x; if (x > mx) mx = x; });
+      return { min: mn, max: mx, mean: sum / arr.length };
+    }
+    var sorted = lums.slice().sort(function (a, b) { return a - b; });
+    function quartile(p) {
+      if (!sorted.length) return null;
+      var pos = p * (sorted.length - 1);
+      var lo = Math.floor(pos), hi = Math.ceil(pos);
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+    }
+    return { drop: drop, stats: {
+      total: Math.floor(faces.length / 3), sampled: sampled, kept: kept, dropped: dropped,
+      lumMin: sorted.length ? sorted[0] : null,
+      lumQ1: quartile(0.25), lumMed: quartile(0.5), lumQ3: quartile(0.75),
+      lumMax: sorted.length ? sorted[sorted.length - 1] : null,
+      keptLum: agg(kLum), dropLum: agg(dLum),
+      keptU: kU, keptV: kV, keptY: kY, dropU: dU, dropV: dV, dropY: dY } };
+  }
+  var m0 = measure(part16, 0, true);
+  if (!m0.stats.sampled) return null;
+  var drops = { 0: m0.drop }, hide = {}, subsets = { 0: m0.stats }, m1 = null;
+  if (subset1Identical) {
+    hide[1] = true;
+  } else {
+    m1 = measure(part16, 1, true);
+    if (!m1.stats.sampled) return null;
+    drops[1] = m1.drop;
+    subsets[1] = m1.stats;
+  }
+  var ref7 = measure(part2, 7, false);
+  var ref8 = measure(part2, 8, false);
+  return { lumLimit: TIN09_TEX11_DARK_LUM,
+    texWidth: decoded[0].width, texHeight: decoded[0].height,
+    drops: drops, hide: hide,
+    subset1Identical: subset1Identical,
+    subset1Positions: set1 ? set1.n : -1, subset8Positions: set8 ? set8.n : -1,
+    subsets: subsets, refs: { 7: ref7.stats, 8: ref8.stats } };
+}
+function formatTin09TexSplitSection(result, slot, tick) {
+  function f1(x) { return x === null || x === undefined || !isFinite(x) ? "-" : String(Math.round(x * 10) / 10); }
+  function f3(x) { return x === null || x === undefined || !isFinite(x) ? "-" : x.toFixed(3); }
+  function lumAgg(a) {
+    return a ? "輝度[" + f1(a.min) + "〜" + f1(a.max) + " 平均" + f1(a.mean) + "]" : "輝度なし";
+  }
+  function uvY(s, keptGroup) {
+    var u = keptGroup ? s.keptU : s.dropU, v = keptGroup ? s.keptV : s.dropV, y = keptGroup ? s.keptY : s.dropY;
+    return "UV重心 u[" + f3(u[0]) + ", " + f3(u[1]) + "] v[" + f3(v[0]) + ", " + f3(v[1]) + "] / ポーズ後Y[" + f3(y[0]) + ", " + f3(y[1]) + "]";
+  }
+  var lines = [];
+  lines.push("=== tin09 obj 16 tex11 色領域による切り分け（この bake の slot " + slot + " / tick " + tick + "） ===");
+  if (!result) {
+    lines.push("  （切り分けを計算できなかったため、v78 の subset 単位の除外（obj 16 subsets 0 / 1 を丸ごと非表示）を適用した）");
+    return lines.join("\n");
+  }
+  lines.push("（tex11（" + result.texWidth + "x" + result.texHeight + "）を texturePayloads + texDecode でデコードした実データで、各三角形の UV 重心（3頂点の UV の平均）から最近傍テクセル（両軸 REPEAT）をサンプルし、輝度（0.299R + 0.587G + 0.114B）が閾値 " + result.lumLimit + " 以下の三角形を「白い枠と星条旗の布の間の黒い部分」として残し、それより明るい三角形を白い枠として除外した。距離による切り分けは使っていない）");
+  var s0 = result.subsets[0];
+  lines.push("  obj 16 subset 0 tex11 三角形" + s0.total + "（サンプル成立" + s0.sampled + "）: 残す（黒）=" + s0.kept + " / 除外（枠）=" + s0.dropped);
+  lines.push("    subset 0 全体のサンプル輝度: 最小=" + f1(s0.lumMin) + " 第1四分位=" + f1(s0.lumQ1) + " 中央値=" + f1(s0.lumMed) + " 第3四分位=" + f1(s0.lumQ3) + " 最大=" + f1(s0.lumMax));
+  if (s0.kept) lines.push("    残した分: " + lumAgg(s0.keptLum) + " / " + uvY(s0, true));
+  if (s0.dropped) lines.push("    除外した分: " + lumAgg(s0.dropLum) + " / " + uvY(s0, false));
+  if (result.subset1Identical) {
+    lines.push("  obj 16 subset 1: obj 2 subset 8 と位置集合が完全一致（固有頂点 obj 16 subset 1=" + result.subset1Positions + " / obj 2 subset 8=" + result.subset8Positions + "）→ 純粋な複製として丸ごと非表示（色切り分けは適用しない）");
+  } else {
+    var s1 = result.subsets[1];
+    lines.push("  obj 16 subset 1: obj 2 subset 8 と位置集合が一致しない（固有頂点 obj 16 subset 1=" + result.subset1Positions + " / obj 2 subset 8=" + result.subset8Positions + "）→ subset 0 と同じ色切り分けを適用");
+    if (s1) {
+      lines.push("    obj 16 subset 1 tex11 三角形" + s1.total + "（サンプル成立" + s1.sampled + "）: 残す（黒）=" + s1.kept + " / 除外（枠）=" + s1.dropped);
+      if (s1.kept) lines.push("      残した分: " + lumAgg(s1.keptLum) + " / " + uvY(s1, true));
+      if (s1.dropped) lines.push("      除外した分: " + lumAgg(s1.dropLum) + " / " + uvY(s1, false));
+    }
+  }
+  [7, 8].forEach(function (si) {
+    var r = result.refs[si];
+    lines.push("  対照（適用しない実測） obj 2 subset " + si + " tex11 三角形" + r.total + "（サンプル成立" + r.sampled + "）: 同じ規則では 残す（黒）=" + r.kept + " / 除外（枠）=" + r.dropped
+      + " / 全体輝度 中央値=" + f1(r.lumMed) + " [" + f1(r.lumMin) + "〜" + f1(r.lumMax) + "]");
+  });
+  return lines.join("\n");
+}
+/* tin09Tex38Colour / formatTin09Tex38Section: tin09
+   ONLY (DOA2U Tina costume 09) — the first COLOUR
+   measurement of tex38, added 2026-12-28 with the v81
+   restoration of obj 2 subset 6. History: subset 6
+   (tex38, 630 triangles) was excluded in v76 from
+   census statistics alone — 630 triangles over exactly
+   315 unique positions, the closed-frame signature —
+   and its colour was never measured. The v80 colour
+   split then measured tex11 end to end on the real
+   data (mesh diagnostic ids 224 / 226): obj 16 subset
+   0's 442 sampled triangles span luminance 156.3–221.7
+   with ZERO at or under the 85 line, and obj 2 subsets
+   7 / 8 (the cape's own tex11) show the identical
+   distribution — tex11 is an all-white fur texture, it
+   contains no black at all, and the black part between
+   the white frame and the flag cloth that the user
+   named is not in it. Of the parts ever excluded, only
+   two sets exist — obj 2 subset 6 (tex38) and obj 16
+   subsets 0 / 1 (tex11); the tex12 subsets still draw
+   — so the remaining candidate is tex38, whose posed
+   extent is a shell one step larger than the cloth
+   (obj 2 subsets 5 / 10) in every direction: the
+   lining shell between the cloth and the frame. v81
+   therefore restores subset 6 to the display (the
+   bakeFrame gate no longer hides obj 2) and this
+   function records, per bake, what tex38 actually
+   shows: tex38 is decoded through the same real-data
+   path as tex11 (texturePayloads(model, true) +
+   texDecode), every triangle of obj 2 subset 6 is
+   sampled at its UV barycentre (nearest texel, REPEAT
+   wrap — tin09SampleTexAt), and the section records
+   the sampled-luminance distribution (min / quartiles
+   / max) plus, split at the same 85 line the tex11
+   split used, each group's count, luminance range /
+   mean and mean sampled RGB — so whether tex38 is
+   actually dark stands in the report as a measurement
+   rather than another inference. MEASUREMENT ONLY: no
+   rendering decision reads the result — subset 6 is
+   restored unconditionally, and the obj 16 exclusion
+   is untouched. On a layout mismatch (obj 2 subset 6
+   is not tex38), a tex38 payload / decode failure, or
+   a subset with no samplable triangle, the function
+   returns null and the section records that the
+   measurement could not be made. */
+function tin09Tex38Colour(parts, model) {
+  var part2 = null;
+  (parts || []).forEach(function (p) {
+    if (p && p.obj === 2) part2 = p;
+  });
+  if (!part2 || !part2.mesh || !part2.mesh.subsets || !part2.mesh.uvs || !model) return null;
+  var sub = part2.mesh.subsets[6];
+  if (!sub) return null;
+  var baseTex = linedBaseTexture(sub[0]);
+  if (baseTex !== 38) return null;
+  var payloads;
+  try { payloads = texturePayloads(model, true); } catch (e) { return null; }
+  var entry = payloads ? payloads[38] : null;
+  if (!entry || entry[4]) return null;
+  var decoded = null;
+  try { decoded = texDecode(entry[1], entry[2], entry[3]); } catch (e) { return null; }
+  if (!decoded || !decoded[0] || !decoded[1]) return null;
+  var faces = sub[1] || [];
+  var uvs = part2.mesh.uvs;
+  var lums = [];
+  var groups = { dark: { lums: [], rgb: [0, 0, 0] }, bright: { lums: [], rgb: [0, 0, 0] } };
+  var sampled = 0;
+  for (var k = 0; k + 2 < faces.length; k += 3) {
+    var us = 0, vs = 0, ok = true;
+    for (var j = 0; j < 3; j++) {
+      var uv = uvs[faces[k + j]];
+      if (!uv) { ok = false; break; }
+      us += uv[0]; vs += uv[1];
+    }
+    if (!ok) continue;
+    var rgb = tin09SampleTexAt(decoded, us / 3, vs / 3);
+    if (!rgb) continue;
+    sampled++;
+    var lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    lums.push(lum);
+    var g = lum <= TIN09_TEX11_DARK_LUM ? groups.dark : groups.bright;
+    g.lums.push(lum);
+    g.rgb[0] += rgb[0]; g.rgb[1] += rgb[1]; g.rgb[2] += rgb[2];
+  }
+  if (!sampled) return null;
+  function agg(arr) {
+    if (!arr.length) return null;
+    var sum = 0, mn = Infinity, mx = -Infinity;
+    arr.forEach(function (x) { sum += x; if (x < mn) mn = x; if (x > mx) mx = x; });
+    return { min: mn, max: mx, mean: sum / arr.length };
+  }
+  function groupStats(g) {
+    var n = g.lums.length;
+    return { count: n, lum: agg(g.lums),
+      rgbMean: n ? [g.rgb[0] / n, g.rgb[1] / n, g.rgb[2] / n] : null };
+  }
+  var sorted = lums.slice().sort(function (a, b) { return a - b; });
+  function quartile(p) {
+    var pos = p * (sorted.length - 1);
+    var lo = Math.floor(pos), hi = Math.ceil(pos);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+  }
+  return { lumLimit: TIN09_TEX11_DARK_LUM,
+    texWidth: decoded[0].width, texHeight: decoded[0].height,
+    total: Math.floor(faces.length / 3), sampled: sampled,
+    lumMin: sorted[0], lumQ1: quartile(0.25), lumMed: quartile(0.5),
+    lumQ3: quartile(0.75), lumMax: sorted[sorted.length - 1],
+    dark: groupStats(groups.dark), bright: groupStats(groups.bright) };
+}
+function formatTin09Tex38Section(result, slot, tick) {
+  function f1(x) { return x === null || x === undefined || !isFinite(x) ? "-" : String(Math.round(x * 10) / 10); }
+  function rgbText(rgb) {
+    return rgb ? "RGB(" + Math.round(rgb[0]) + ", " + Math.round(rgb[1]) + ", " + Math.round(rgb[2]) + ")" : "-";
+  }
+  var lines = [];
+  lines.push("=== tin09 obj 2 subset 6 tex38 色実測（この bake の slot " + slot + " / tick " + tick + "） ===");
+  if (!result) {
+    lines.push("  （tex38 の色実測を計算できなかった — レイアウト不一致・tex38 のペイロード／デコード失敗・サンプル不成立のいずれか。subset 6 は v81 で表示に戻っており、この実測の成否は表示に影響しない）");
+    return lines.join("\n");
+  }
+  lines.push("（tex38（" + result.texWidth + "x" + result.texHeight + "）を texturePayloads + texDecode でデコードした実データで、obj 2 subset 6 の各三角形を UV 重心（3頂点の UV の平均）から最近傍テクセル（両軸 REPEAT）でサンプルした色・輝度分布。暗い／明るいの境は tex11 色切り分けと同じ輝度 " + result.lumLimit + "。v76 で subset 6 を除外した判断は census の統計（三角形数＝固有頂点数の2倍）だけに基づき色は一度も測られていなかったため、tex38 が実際に暗い色かどうかを実測として残す。表示の判断には使わない計測）");
+  lines.push("  obj 2 subset 6 tex38 三角形" + result.total + "（サンプル成立" + result.sampled + "）: サンプル輝度 最小=" + f1(result.lumMin) + " 第1四分位=" + f1(result.lumQ1) + " 中央値=" + f1(result.lumMed) + " 第3四分位=" + f1(result.lumQ3) + " 最大=" + f1(result.lumMax));
+  [["暗い（輝度" + result.lumLimit + "以下）", result.dark], ["明るい（輝度" + result.lumLimit + "超）", result.bright]].forEach(function (pair) {
+    var g = pair[1];
+    if (!g.count) { lines.push("    " + pair[0] + ": 0件"); return; }
+    lines.push("    " + pair[0] + ": " + g.count + "件 / 輝度[" + f1(g.lum.min) + "〜" + f1(g.lum.max) + " 平均" + f1(g.lum.mean) + "] / 平均サンプル色 " + rgbText(g.rgbMean));
+  });
+  return lines.join("\n");
+}
+function formatTin09GlbSection(glb, model) {
+  var lines = [];
+  lines.push("=== tin09 GLB側 primitive 棚卸し（書き出された GLB 実測） ===");
+  lines.push("（この bake が packGlb で書き出した GLB を解析し直し、obj 2 / 16 / 31 の各メッシュが実際に持つ primitive を、material 名から読んだテクスチャと三角形数（index アクセサ件数 / 3）で列挙し、readMesh の subset 一覧と並べたもの。emitMesh は subset 順に primitive を出し、除外 subset は primitive を出さないため、両列は（テクスチャ, 三角形数）の並びで対応づく。obj 2 subset 6（tex38, 630 三角形）の primitive が GLB 側にあれば v81 の表示復帰は発火している（v76〜v80 では除外され primitive は無かった）");
+  var parsed = ein06GlbParse(glb);
+  if (!parsed) {
+    lines.push("  （GLB の解析に失敗）");
+    return lines.join("\n");
+  }
+  var gj = parsed.json;
+  [2, 16, 31].forEach(function (oid) {
+    var meshIndex = -1, meshName = "";
+    (gj.nodes || []).forEach(function (node) {
+      if (meshIndex >= 0 || !node || typeof node.name !== "string") return;
+      var m = /_obj_(\d+)$/.exec(node.name);
+      if (m && Number(m[1]) === oid && node.mesh !== undefined && node.mesh !== null) {
+        meshIndex = node.mesh;
+        meshName = node.name;
+      }
+    });
+    var mesh = meshIndex >= 0 && gj.meshes ? gj.meshes[meshIndex] : null;
+    var modelMesh = null;
+    try { modelMesh = readMesh(model, oid, true); } catch (e) { modelMesh = null; }
+    var subList = (modelMesh && modelMesh.subsets) ? modelMesh.subsets.map(function (sub, si) {
+      return "subset " + si + " tex" + linedBaseTexture(sub[0]) + " " + ((sub[1] || []).length / 3) + "三角形";
+    }).join(" / ") : "（readMesh 取得失敗）";
+    lines.push("  obj " + oid + " のモデル subset: " + subList);
+    if (!mesh || !mesh.primitives) {
+      lines.push("  obj " + oid + " の GLB メッシュ: なし（ノードなし — この bake では描画されていない）");
+      return;
+    }
+    var prims = mesh.primitives.map(function (prim, pi) {
+      var mat = (prim.material !== undefined && prim.material !== null && gj.materials) ? gj.materials[prim.material] : null;
+      var tex = "?";
+      if (mat && typeof mat.name === "string") {
+        /* Material names are label + "_" + texture index
+           (plus any _uv / _env / _reflection suffix); the
+           label here is the stem itself, so strip the
+           exact "tin09_" prefix before reading the index
+           (a bare digit scan would read the stem's own
+           trailing digits instead). */
+        var nm = mat.name;
+        if (nm.indexOf("tin09_") === 0) nm = nm.slice(6);
+        var tm = /^(\d+)/.exec(nm);
+        if (tm) tex = tm[1];
+      }
+      var acc = (prim.indices !== undefined && prim.indices !== null && gj.accessors) ? gj.accessors[prim.indices] : null;
+      var tris = acc && typeof acc.count === "number" ? acc.count / 3 : -1;
+      return "primitive " + pi + " tex" + tex + " " + tris + "三角形";
+    });
+    lines.push("  obj " + oid + " の GLB メッシュ（\"" + meshName + "\", primitives=" + mesh.primitives.length + "）: " + prims.join(" / "));
+  });
+  return lines.join("\n");
+}
 /* detectEin06Obj4RegionSpecs: ein06 ONLY (DOA2U アイン衣装06),
    obj 4 ONLY — the single exception to the table-stem gate
    above. ein06 IS in ULTIMATE_LINED_SKIRTS
@@ -9953,6 +10512,61 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
       self._linedDiagReport += "\n\n" + formatEin06CrossObjectRaySection(self.model, parts, slot, tick);
     } catch (ignore) { /* the report so far still stands */ }
   }
+  /* tin09 posed cape-area measurement (2026-12-28, see
+     formatTin09PosedSection above): append the posed
+     centroid / ranges of objs 2 / 16 / 31's tex11 / 37 /
+     38 subsets to this session's diagnostic report, on
+     the same conditions as ein06's section above (the
+     bake that assembled the report, the posed parts the
+     emit below is about to write). tin09 only, and only
+     while the report is still held; measurement only —
+     a failure keeps the report accumulated so far. */
+  if (self.ultimate && (self.stem || "").toLowerCase() === "tin09" && self._linedDiagReport) {
+    try {
+      self._linedDiagReport += "\n\n" + formatTin09PosedSection(parts, slot, tick);
+    } catch (ignore) { /* the report so far still stands */ }
+  }
+  /* tin09 obj 16 tex11 colour-region split (2026-12-28,
+     see tin09Obj16TexSplit above): computed from this
+     bake's parts and model for every tin09 bake — the
+     emit below drops only the obj 16 tex11 triangles
+     whose sampled tex11 colour is the white frame, so
+     the black part between the frame and the flag cloth
+     renders again, and hides obj 16 subset 1 whole when
+     its position set is identical to obj 2 subset 8's.
+     On the report-holding bake the split is recorded in
+     the report as well. A null result (unexpected
+     layout / missing part / tex11 decode failure) makes
+     the emit loop fall back to the v78 subset-level
+     hide. */
+  var tin09Split = null;
+  if (self.ultimate && (self.stem || "").toLowerCase() === "tin09") {
+    try { tin09Split = tin09Obj16TexSplit(parts, self.model); } catch (ignore) { tin09Split = null; }
+    if (self._linedDiagReport) {
+      try {
+        self._linedDiagReport += "\n\n" + formatTin09TexSplitSection(tin09Split, slot, tick);
+      } catch (ignore) { /* the report so far still stands */ }
+    }
+  }
+  /* tin09 tex38 colour measurement (2026-12-28, see
+     tin09Tex38Colour above): computed from this bake's
+     parts and model for every tin09 bake and recorded
+     in the report on the report-holding bake — the
+     sampled colour / luminance distribution of obj 2
+     subset 6's triangles against the decoded tex38,
+     the texture v76 excluded on statistics alone with
+     its colour never measured. Measurement only: the
+     emit below restores subset 6 unconditionally and
+     never reads this result. */
+  var tin09Tex38 = null;
+  if (self.ultimate && (self.stem || "").toLowerCase() === "tin09") {
+    try { tin09Tex38 = tin09Tex38Colour(parts, self.model); } catch (ignore) { tin09Tex38 = null; }
+    if (self._linedDiagReport) {
+      try {
+        self._linedDiagReport += "\n\n" + formatTin09Tex38Section(tin09Tex38, slot, tick);
+      } catch (ignore) { /* the report so far still stands */ }
+    }
+  }
   var doc = new Document();
   delete doc.json.skins;
   var mats = new Map();
@@ -9960,7 +10574,110 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
     var attrs = { POSITION: doc.accessor(p.positions, "VEC3", 5126, 34962, true),
       NORMAL: doc.accessor(p.normals, "VEC3", 5126, 34962),
       TEXCOORD_0: doc.accessor(p.uvs, "VEC2", 5126, 34962) };
-    emitMesh(doc, self.stem, p.obj, p.mesh, attrs, mats, undefined, flipsByObj[p.obj]);
+    /* tin09 (DOA2U Tina costume 09) cape-frame exclusion
+       (2026-12-27, user-asked 「マントの外側に長いマントの枠だけ
+       重複してるのでその部品だけ除外する」): obj 2 subset 6
+       (tex38) is the closed frame tracing the long cape's
+       outline outside the cape itself (obj 2 subsets 5 / 10,
+       tex37) — measured on the device's real ISO by the runtime
+       census (mesh diagnostic ids 170 / 213): 630 triangles over
+       315 unique positions (triangles = 2 × positions exactly,
+       the closed tube/frame signature; the cape sheets measure
+       1.69 / 1.63), radial-outward only 377/630 (60 %, a frame's
+       inner + outer walls), and its span exceeds the cape's on
+       both ends (Y [-1.107, 0.310] against the cape's
+       [-1.053, 0.285]). Excluded at display time only, gated on
+       the exact stem + object + subset, so nothing else in
+       tin09 — and no other stem — changes. The same tex38 mesh
+       also sits in obj 31 subset 10, but obj 31 has no node in
+       the bake and is never drawn, so it needs no gate.
+       SECOND BAND (2026-12-28, mesh diagnostic id 220): the
+       v77 report settled both open questions. The GLB-side
+       inventory shows obj 2's GLB mesh carries 16 primitives
+       with NO tex38 — the subset 6 exclusion above fired, and
+       the frame the user still saw is not tex38. The posed
+       section (slot 602 / tick 0) separates the two tex11
+       sheet copies against the cape body (obj 2 subsets 5 /
+       10, tex37, posed Y [0.283, 1.425]): obj 2's own sheet
+       (subset 7, Y [0.239, 1.456]) and its bottom band
+       (subset 8, Y [0.218, 0.313]) sit at the cape's hem —
+       the cape's own part, kept. Obj 16's copy hangs off the
+       cape: subset 0 (442 triangles) reaches Y 0.033 with X
+       out to -0.415, and its bottom band subset 1 (84
+       triangles) lies at floor level, Y [0.004, 0.110] —
+       exactly the user's 「外枠が左右両側に残っている。右側の
+       帯は床まで伸びている」. Obj 16's subset layout
+       duplicates obj 2's whole trim group, so obj 16 subsets
+       0 / 1 are the duplicated frame band and are excluded
+       the same display-side way. Obj 16's tex12 subsets
+       (2–7) were NOT in the posed measurement (it covered
+       base textures 11 / 37 / 38 only), so they are not
+       excluded on a guess; obj 31 is not drawn (no node).
+       COLOUR-REGION REFINEMENT (2026-12-28, v80): the v79
+       triangle-level split by posed distance (threshold
+       0.10 from the staying cape) only added material —
+       the user reported spike-like protrusions at the hem
+       where the distance cut tore the tex11 sheet
+       (「余計なものが増えただけだね」) — and the user then
+       identified what is actually missing: the BLACK part
+       between the white frame and the flag cloth
+       (「白い枠と星条旗の布の間の黒い部分だよ、抜けてるのは」).
+       The distance split is removed. Obj 16's tex11 sheet
+       is now split by tex11's own sampled colour
+       (tin09Split, tin09Obj16TexSplit above, computed from
+       this bake's model): triangles sampling dark
+       (luminance <= 85) are the black part and stay;
+       brighter triangles are the white frame and are
+       dropped. Obj 16 subset 1, whose bind-pose position
+       set the split verifies identical to obj 2 subset
+       8's, stays hidden whole as a pure duplicate (it is
+       carried in tin09Split.hide alongside the drops);
+       only a non-identical subset 1 would be colour-split
+       too. Only when that computation returns null does
+       the v78 subset-level hide below apply.
+       TEX38 RESTORED (2026-12-28, v81): the v80 bake's
+       own report (mesh diagnostic ids 224 / 226) measured
+       tex11 end to end and found NO black in it at all —
+       obj 16 subset 0's 442 sampled triangles span
+       luminance 156.3–221.7 with zero at or under the 85
+       line, and obj 2 subsets 7 / 8 (the cape's own
+       tex11) show the identical distribution: tex11 is
+       an all-white fur texture, so the v80 split dropped
+       every obj 16 tex11 triangle and the display was
+       exactly the v78 result — the user's 「変わらないね」.
+       The black part between the white frame and the
+       flag cloth is therefore not in tex11, and of the
+       parts ever excluded — obj 2 subset 6 (tex38, v76)
+       and obj 16 subsets 0 / 1 (tex11, v78), nothing
+       else; the tex12 subsets still draw — the only
+       remaining candidate is tex38. Subset 6 was
+       excluded in v76 from census statistics alone
+       (triangles = 2 × unique positions) with its colour
+       never measured, and its posed extent is a shell
+       one step larger than the cloth (obj 2 subsets
+       5 / 10) in every direction — the lining shell
+       between the cloth and the frame, which is where
+       the user put the black part. FIX: obj 2 subset 6
+       is no longer hidden — it emits its primitive
+       again exactly as authored; the obj 16 exclusion
+       above is unchanged. Whether tex38 is actually
+       dark is no longer left to inference either:
+       tin09Tex38Colour (above) samples subset 6's
+       triangles against the decoded tex38 on every
+       tin09 bake, and the report's tex38 section
+       records the sampled colour / luminance
+       distribution. */
+    var hideSubsets = null, dropTriangles = null;
+    if (self.ultimate && (self.stem || "").toLowerCase() === "tin09") {
+      if (p.obj === 16) {
+        if (tin09Split) {
+          dropTriangles = tin09Split.drops;
+          if (tin09Split.hide && (tin09Split.hide[0] || tin09Split.hide[1])) hideSubsets = tin09Split.hide;
+        }
+        else hideSubsets = { 0: true, 1: true };
+      }
+    }
+    emitMesh(doc, self.stem, p.obj, p.mesh, attrs, mats, undefined, flipsByObj[p.obj], hideSubsets, dropTriangles);
   });
   return addMaterials(doc, self.stem, self.model, mats).then(function () {
     var cullDiag = self._linedDiagReport ? [] : null;
@@ -10016,6 +10733,23 @@ FightingSession.prototype.bakeFrame = function (slot, tick, blink, collect) {
             report += "\n\n" + formatEin06Obj33GlbSection(glbBytes, self.model, obj33Targets);
           } catch (ignore) { /* the report so far still stands */ }
         }
+      }
+      /* tin09 GLB-side primitive inventory (2026-12-28,
+         see formatTin09GlbSection above): appended here,
+         after packGlb, beside ein06's obj-33 GLB section —
+         which subsets of objs 2 / 16 / 31 actually reached
+         a primitive in the GLB this bake wrote (in
+         particular whether obj 2's tex38 primitive is
+         present again, i.e. the v81 restoration fired).
+         tin09 only,
+         measurement only: the GLB bytes and every
+         rendering decision are exactly as before, and a
+         formatting failure keeps the report accumulated
+         so far rather than breaking the bake. */
+      if ((self.stem || "").toLowerCase() === "tin09") {
+        try {
+          report += "\n\n" + formatTin09GlbSection(glbBytes, self.model);
+        } catch (ignore) { /* the report so far still stands */ }
       }
       var sendDiagReport = function (text) {
         try {

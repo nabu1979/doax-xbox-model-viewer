@@ -575,6 +575,22 @@
         border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
         font-size: 1rem; line-height: 1;
       }
+      /* 素体だけ toggle: directly below the close button on the
+         stage's left edge, in the same button skin. Icon-only like
+         the favourite stars — its name lives in its aria-label —
+         and the on state is the white border frame, the same
+         pressed treatment as the rail toggles. The toggle covers
+         every DOAX character, so the button shows whenever the
+         closet does (see closetSyncBodyOnly in app.js). */
+      .closet-bodyonly {
+        position: absolute; z-index: 200;
+        left: 10px; top: calc(max(10px, env(safe-area-inset-top)) + 46px);
+        width: 40px; height: 40px; min-height: 40px; padding: 0;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(18, 19, 23, 0.52); color: #e8e6df;
+        border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
+      }
+      .closet-bodyonly[aria-pressed="true"] { border-color: #ffffff; }
       /* The strip does not clip: the costumes render at 3x the
          column width (user's request, 2026-12-07 — the column
          keeps its width, the images spill out of it over the
